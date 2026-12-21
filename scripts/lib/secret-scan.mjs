@@ -153,6 +153,37 @@ export function scanText(text, { identities = [] } = {}) {
   return hits.sort((a, b) => a.line - b.line || a.column - b.column || a.rule.localeCompare(b.rule));
 }
 
+const HUNK_START = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/**
+ * Collect the lines a unified diff adds, as printed by `git log -p -U0`; each
+ * line keeps its new-side number in the commit that added it (not its line in
+ * the final file). Removed lines are ignored, a deleted file adds nothing.
+ * @returns {Array<{file: string, text: string, lineNumbers: number[]}>}
+ */
+export function addedLinesFromDiff(diff) {
+  const files = new Map();
+  let current;
+  let lineNo = 0;
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++ ')) {
+      // `+++ b/path`; git appends a tab to a name that contains spaces.
+      const name = line.slice(4).trim().replace(/^b\//, '');
+      current = name === '/dev/null' ? undefined : name;
+      if (current && !files.has(current)) files.set(current, { file: current, lines: [], lineNumbers: [] });
+    } else if (HUNK_START.test(line)) {
+      lineNo = Number(HUNK_START.exec(line)[1]);
+    } else if (current && line.startsWith('+')) {
+      const entry = files.get(current);
+      entry.lines.push(line.slice(1));
+      entry.lineNumbers.push(lineNo++);
+    } else if (current && line.startsWith(' ')) {
+      lineNo++;
+    }
+  }
+  return [...files.values()].map(({ file, lines, lineNumbers }) => ({ file, text: lines.join('\n'), lineNumbers }));
+}
+
 /** Human-readable hint for a rule id. */
 export function ruleHint(ruleId) {
   return RULE_BY_ID.get(ruleId)?.hint ?? ruleId;

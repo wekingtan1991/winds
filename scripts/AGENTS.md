@@ -10,7 +10,7 @@
 - `lib/ps1-lint.mjs`：PowerShell 脚本 ASCII 检查纯引擎；规则背景见 `tools/AGENTS.md`。
 - `ps1-ascii.mjs`：ASCII 检查入口；`verify.mjs` 把 `.ps1` 改动映射到这里。
 - `lib/secret-scan.mjs`：敏感信息扫描纯引擎；凭据规则覆盖常用令牌家族，隐私规则对齐 `docs/development/security.md` 的「日志与隐私」，身份值由调用方运行时传入。
-- `secret-scan.mjs`：扫描入口；无参数时扫描全部已跟踪文件，显式传文件时只扫这些文件。输出只含位置、规则与长度，不回显命中原文；`verify.mjs` 与 CI 的 docs-lint job 调用它。
+- `secret-scan.mjs`：扫描入口，三种来源：无参数时扫描全部已跟踪文件，显式传文件时只扫这些文件，`--staged` 扫暂存区内容，`--diff <范围>` 扫区间内各提交新增的行。输出只含位置、规则与长度，不回显命中原文；`verify.mjs` 与 CI 的 docs-lint job 调用它。
 - `selftest.mjs`：脚本自检，覆盖各 lint 引擎、secret-scan 引擎与 verify 映射，并保证每条 lint 规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
 - `module-cycles.mjs`：检查各 crate 顶层模块之间的依赖环，发现环时退出码 1。
 - `dev-hold.mjs`：`on [原因] | off | status`，开关 `.scratch/dev-hold`；存在时暂停 dev-watch 重建。
