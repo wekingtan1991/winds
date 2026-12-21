@@ -83,8 +83,8 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 - 首行写用户能看懂的变化；正文补充原因、影响与必要的实现细节。常规检查、测试或构建通过结果不写入提交信息。
 - 不兼容改动（数据格式、协议、删除功能或快捷键、命令行参数）在首行冒号前加 `!`，并写 `BREAKING CHANGE:` 页脚。
 - 需要把同一文件的不同改动拆进多个提交时，用 `node scripts/stage-part.mjs <文件>` 列出各 hunk，再 `node scripts/stage-part.mjs <文件> <块号,…>` 只暂存选中块；它不改动工作区。提交前用 `git diff --cached` 核对暂存内容。
-- 一票一 PR，trunk-based + 短命分支（≤1 天）+ 小 PR（≤8 文件 或 ≤400 行）。
-- docs-only 改动允许直推 main；CI 红先修实现再重跑，连续 3 轮不绿停下上报。
+- 一票一 PR，trunk-based + 短命分支（≤1 天）+ 小 PR（改动行数 ≤400，新增与删除都计入，自动生成文件不计，不限文件数）。
+- docs-only 改动允许直推 main（范围见 `docs/coding-standards.md` 的「Commit 规范」）；CI 红先修实现再重跑，连续 3 轮不绿停下上报。
 
 ## 日志与隐私
 
