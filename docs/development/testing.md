@@ -54,6 +54,7 @@ git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 | probe 全套视觉 | 受影响步骤 | 无 | 是 | 是 |
 | UI 改后截图 | PR 正文附（模板强制） | 无 | 无 | 无 |
 | cargo audit | 无 | 是 | 是 | 是 |
+| secret-scan | 是（verify 每次调用） | 是（docs-lint job） | 无 | 无 |
 | 安装、卸载、升级冒烟 | 无 | 无 | 无 | 是 |
 | commitlint | 无 | 是（required） | 无 | 无 |
 

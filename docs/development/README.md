@@ -28,9 +28,10 @@
 | `node scripts/verify.mjs <文件…>` | 按改动文件映射最小检查集 |
 | `node scripts/verify.mjs --plan <文件…>` | 只列出要运行的检查，不运行 |
 | `node scripts/docs-lint.mjs <文件…>` | 文档检查；无参数时检查全部文档 |
-| `node scripts/selftest.mjs` | 脚本自检：docs-lint 规则与 verify 映射的一致性 |
+| `node scripts/selftest.mjs` | 脚本自检：各 lint 引擎、secret-scan 引擎与 verify 映射 |
 | `node scripts/commit-lint.mjs <消息文件…>`、`--git-log <范围>`、`--title <文本>` | 校验提交信息符合 Conventional Commits |
 | `node scripts/ps1-ascii.mjs <文件…>` | 校验 PowerShell 脚本为纯 ASCII |
+| `node scripts/secret-scan.mjs [<文件…>]` | 敏感信息扫描；无参数时扫描全部已跟踪文件 |
 | `node scripts/module-cycles.mjs` | 检查 crate 顶层模块之间的依赖环 |
 | `start.bat` | 启动 dev-watch 的自动重建循环 |
 | `node scripts/dev-hold.mjs on [原因]`、`off`、`status` | 暂停、恢复或查看自动重建 |
@@ -44,6 +45,7 @@
 
 | 改动文件 | 运行的检查 |
 | --- | --- |
+| 任意文件，每次调用的第一步 | `node scripts/secret-scan.mjs`，无参数时扫描全部已跟踪文件 |
 | `crates/` 下的 Rust 文件 | `cargo test -p <crate>`，仅识别 `winds-core`、`winds-view-logic`、`winds-app` |
 | `src-gpui/` 下的文件 | `cargo check -p winds` |
 | `docs/` 下的 `.md` 与根 `README.md` | `node scripts/docs-lint.mjs`，并提示手工核对项 |
@@ -52,7 +54,7 @@
 | `scripts/` 或 `tools/` 下的 `.ps1` 文件 | `node scripts/ps1-ascii.mjs` |
 | `Cargo.toml`、`resources/` 下的文件 | `cargo check --workspace` |
 
-传入 `--plan` 时只打印映射结果，不执行命令；没有任何映射时以成功退出并提示无自动检查。新增目录或新增文件类型时，需要同步更新 `scripts/verify.mjs` 的映射。CI 与发布层级的完整说明见[测试分层](testing.md)。
+传入 `--plan` 时只打印映射结果，不执行命令。新增目录或新增文件类型时，需要同步更新 `scripts/verify.mjs` 的映射。CI 与发布层级的完整说明见[测试分层](testing.md)。
 
 ## 模块依赖环
 
@@ -99,7 +101,7 @@ node scripts/dev-hold.mjs off
 
 - `tools/winds-probe/ui-smoke.mjs` 的截图、步骤文件、帧计时与像素对照；当前除 `--help` 外直接以非零状态退出。
 - `tools/perf/perf-check.ps1` 与 `new-fixture.ps1` 的性能门禁与夹具生成。
-- `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy 与文档检查。
+- `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描与文档检查。
 - GPUI 依赖与真实窗口界面；等待 ADR-0001 的 spike 定版。
 
 新增工具或命令时，同步更新本页、`package.json` 的脚本入口（如需要）与 `verify.mjs` 的映射。

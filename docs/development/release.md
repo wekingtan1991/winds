@@ -12,7 +12,7 @@
 | `.github/workflows/nightly.yml` | 每日定时与 `workflow_dispatch` | release 构建与全量测试；fps 门禁、探针全套与 `cargo audit` 尚未接入 |
 | `.github/workflows/release.yml` | 推送 `v*` 标签与 `workflow_dispatch` | echo 占位；没有构建、安装包或发布步骤 |
 
-`ci.yml` 在 Windows 上运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo nextest run --workspace`；另有 `commit-lint` job（校验 PR 内提交信息与 PR 标题）与 `docs-lint` job。
+`ci.yml` 在 Windows 上运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo nextest run --workspace`；另有 `commit-lint` job（校验 PR 内提交信息与 PR 标题）与 `docs-lint` job（敏感信息扫描、脚本自检与文档检查）。
 
 macOS runner 对 `winds-core`、`winds-view-logic`、`winds-app` 运行 `cargo clippy --target aarch64-apple-darwin`，并取消同组旧任务。
 
