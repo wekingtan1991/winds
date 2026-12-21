@@ -59,5 +59,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
+      - run: node scripts/secret-scan.mjs
       - run: node scripts/selftest.mjs
       - run: node scripts/docs-lint.mjs
