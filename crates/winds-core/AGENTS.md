@@ -1,0 +1,19 @@
+# crates/winds-core
+
+文件操作、分页枚举与撤销语义。路径拼装与文件系统 IO 集中在本 crate。
+
+## 改了什么要做什么
+
+- **分页或枚举接口**：保持单页上限 `MAX_PAGE_SIZE`（500），不得新增一次性返回整目录的 API；改这个常数等于改口径，先问用户（当前测试基线就是 500）。
+- **过滤、排序、排序键快照**：实现与校验都在这里，视图层不重做。
+- **路径处理**：join / normalize / 扩展名 / 盘符 / UNC / 占位文件判定用 `std::path::Path` / `PathBuf`；对外只接收逻辑标识（`EntryId`、`DirTarget` 或相对片段 + 根节点 id）和操作意图，不接收路径字符串。
+- **撤销**：Transaction 是撤销的最小回滚粒度；Undo Scope 会话内、每窗口独立、默认 20 步。实现细节随文件操作票落地。
+- **错误上下文**：文件操作失败保留足够上下文（路径 + 操作名 + 错误源）供本地诊断，但路径不得进入日志、遥测或错误文案。
+
+## 约束
+
+- 不引入 GPUI 或窗口依赖；`cargo test -p winds-core` 必须能脱离窗口直接跑。
+- 文件系统相关测试用真实临时目录；禁止用合成 mock 替代真实 IO 行为。
+- 路径相关逻辑必须有 Windows 真实路径测试（含 UNC 与中文路径）。
+- 当前骨架只有 `contract.rs` 与 `MAX_PAGE_SIZE` 占位；新增逻辑先写测试再实现（全项目规则见 `docs/coding-standards.md` 的「测试组织」）。
+- 验证：`cargo test -p winds-core`；或 `node scripts/verify.mjs crates/winds-core/src/<改动文件>`。

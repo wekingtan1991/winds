@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/winds-core",
+    "crates/winds-view-logic",
+    "crates/winds-app",
+    "src-gpui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+
+# Dev builds keep optimization for local profiling; `quick` is a light check build.
+[profile.dev]
+opt-level = 2
+
+[profile.quick]
+inherits = "dev"
+opt-level = 1
+
+[profile.test]
+opt-level = 0
+
+# Public items require `///` doc comments (see docs/coding-standards.md「lint 覆盖范围」).
+[workspace.lints.rust]
+missing_docs = "warn"

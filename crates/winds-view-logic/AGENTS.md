@@ -1,0 +1,17 @@
+# crates/winds-view-logic
+
+选区、键盘、列定义与布局数学的纯逻辑层。
+
+## 改了什么要做什么
+
+- **纯逻辑计算**（选区 / 键盘 / 列定义 / 布局数学 / 可见窗口换算）放这里，无 GPUI 依赖；`cargo test -p winds-view-logic` 直测，不起窗口。
+- `VisibleRange` 等类型只表示视图持有的可见窗口；视图层只持可见窗口，不持有全量列表。
+- 过滤与排序的权威数据操作在 `winds-core`；本 crate 只放无副作用的状态换算与请求描述，不重做全量过滤或排序。
+- 目前只有 `selection.rs` 占位。
+
+## 约束
+
+- 不依赖 GPUI、窗口或文件系统 IO。
+- 不写全局可变状态；测试不依赖执行顺序。
+- 新增模块用 `#[cfg(test)]` 就近写测试；测试名描述可观察行为（如现有 `clamp_keeps_the_visible_window_inside_total`）。
+- 验证：`cargo test -p winds-view-logic`。

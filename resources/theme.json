@@ -1,0 +1,51 @@
+{
+  "_note": "设计 tokens 唯一真相源。默认主题暖石墨（深色）；画布与四级 surface 为已拍板值（ADR-0003），主题模型见 ADR-0008。",
+  "default": "warm-graphite",
+  "themes": {
+    "warm-graphite": {
+      "mode": "dark",
+      "color": {
+        "canvas": "#010102",
+        "surface-1": "#0f1011",
+        "surface-2": "#141516",
+        "surface-3": "#18191a",
+        "surface-4": "#191a1b",
+        "fg": "#ece8e2",
+        "fg-muted": "#b5afa6",
+        "fg-faint": "#8b867d",
+        "line": "#211f1d",
+        "line-strong": "#34302c",
+        "accent": "#f2b84b",
+        "accent-hover": "#f6c468",
+        "accent-active": "#e3a63a",
+        "on-accent": "#010102",
+        "danger": "#ef7370",
+        "on-danger": "#010102",
+        "success": "#6cc493",
+        "warn": "#f2b84b",
+        "caption-close": "#c42b1c",
+        "on-caption": "#ffffff"
+      },
+      "tint": { "selection": 15, "focus": 23, "scrim": 70 },
+      "font": {
+        "ui": ["Noto Sans SC", "Microsoft YaHei UI", "PingFang SC"],
+        "mono": ["JetBrains Mono", "Cascadia Mono", "Consolas", "Microsoft YaHei UI"]
+      },
+      "type": {
+        "fs-xs": 12, "lh-xs": 18,
+        "fs-sm": 14, "lh-sm": 22,
+        "fs-md": 15, "lh-md": 22,
+        "fs-lg": 18, "lh-lg": 26,
+        "fs-xl": 22, "lh-xl": 30,
+        "fs-2xl": 32
+      },
+      "size": {
+        "ctl-h": 32, "ctl-h-sm": 26, "ctl-px": 14, "seg-px": 10,
+        "row-h": 36, "status-h": 28,
+        "icon": 18, "icon-stroke": 1.25
+      },
+      "radius": { "ctl": 6, "pop": 10, "pane": 8 },
+      "motion": { "fast": 120, "base": 200, "enter": 240 }
+    }
+  }
+}
