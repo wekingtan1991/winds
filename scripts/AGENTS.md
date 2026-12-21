@@ -10,8 +10,10 @@
 - `lib/ps1-lint.mjs`：PowerShell 脚本 ASCII 检查纯引擎；规则背景见 `tools/AGENTS.md`。
 - `ps1-ascii.mjs`：ASCII 检查入口；`verify.mjs` 把 `.ps1` 改动映射到这里。
 - `lib/secret-scan.mjs`：敏感信息扫描纯引擎；凭据规则覆盖常用令牌家族，隐私规则对齐 `docs/development/security.md` 的「日志与隐私」，身份值由调用方运行时传入。
-- `secret-scan.mjs`：扫描入口，三种来源：无参数时扫描全部已跟踪文件，显式传文件时只扫这些文件，`--staged` 扫暂存区内容，`--diff <范围>` 扫区间内各提交新增的行。输出只含位置、规则与长度，不回显命中原文；`verify.mjs` 与 CI 的 docs-lint job 调用它。
-- `selftest.mjs`：脚本自检，覆盖各 lint 引擎、secret-scan 引擎与 verify 映射，并保证每条 lint 规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
+- `secret-scan.mjs`：扫描入口，三种来源：无参数时扫描全部已跟踪文件，显式传文件时只扫这些文件，`--staged` 扫暂存区内容，`--diff <范围>` 扫区间内各提交新增的行。输出只含位置、规则与长度，不回显命中原文；`verify.mjs`、CI 的 docs-lint job 与 git 钩子调用它。
+- `lib/git-hooks.mjs`：git 钩子的纯逻辑（docs-only 判定、`pre-push` 输入解析、暂存脚本分组）；docs-only 的定义以 `docs/coding-standards.md`「Commit 规范」为准，改一处须同步另一处。
+- `git-hooks.mjs`：钩子入口，由 `.githooks/` 的 sh 垫片按钩子名调用；垫片只做转发，逻辑不写进垫片。
+- `selftest.mjs`：脚本自检，覆盖各 lint 引擎、secret-scan 引擎、git 钩子纯逻辑与 verify 映射，并保证每条 lint 规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
 - `module-cycles.mjs`：检查各 crate 顶层模块之间的依赖环，发现环时退出码 1。
 - `dev-hold.mjs`：`on [原因] | off | status`，开关 `.scratch/dev-hold`；存在时暂停 dev-watch 重建。
 - `dev-watch.mjs`：监听 `crates/`、`src-gpui/`、`Cargo.toml` 的变更并运行 `cargo build -p winds`；`start.bat` 调用它。
@@ -23,6 +25,7 @@
 - 改脚本后至少跑 `node --check <脚本>`；改 `verify.mjs` 映射时用 `node scripts/verify.mjs --plan <样例文件…>` 核对。
 - 改 `lib/` 下的引擎或映射后运行 `node scripts/selftest.mjs`；新增 lint 规则时同步 `docs/development/docs-style.md` 的「检查方式」并补自检用例。
 - 新增 secret 规则时补一正一反自检用例；自检夹具用运行时拼接构造假令牌，源码里不得出现可被规则命中的字面量。误报用行内 `secret-scan:allow` 豁免，豁免随 diff 可见。
+- 改钩子逻辑后运行 `node scripts/selftest.mjs`，并在真实分支上演练对应的拦截（不合规的提交信息、暂存区的假令牌、含非文档改动的直推）；演练用的假令牌运行时生成，收口即删。钩子按暂存区与提交区间取内容，不改成读工作区。
 - 新增被检查的目录（如新的脚本目录）时同步更新 `verify.mjs` 的映射与说明。
 - 写交互式脚本或静默执行破坏性操作都不行；参数错误时退出非 0 并打印用法。
 - `stage-part.mjs` 只改 Git index，不改工作区。

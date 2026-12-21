@@ -8,6 +8,7 @@
 import { isMergeMessage, validateCommitMessage, validateSubject } from './lib/commit-lint.mjs';
 import { lintDoc, slugify, headingSlugs, RULES, CONFIG } from './lib/docs-lint.mjs';
 import { findNonAscii } from './lib/ps1-lint.mjs';
+import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.mjs';
 import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
 
@@ -192,6 +193,11 @@ check(
   withoutSecret(['start.bat']).length === 1 && withoutSecret(['start.bat'])[0].type === 'note',
   JSON.stringify(stepSummary(['start.bat']))
 );
+check(
+  'plan: hook shim maps to note only',
+  withoutSecret(['.githooks/pre-commit']).length === 1 && withoutSecret(['.githooks/pre-commit'])[0].type === 'note',
+  JSON.stringify(stepSummary(['.githooks/pre-commit']))
+);
 let threw = false;
 try {
   plan(['crates/unknown/src/lib.rs']);
@@ -338,6 +344,29 @@ check('diff: empty diff adds nothing', addedLinesFromDiff('').length === 0);
 check(
   'diff: a token on an added line is a hit',
   scanText(addedLinesFromDiff(['+++ b/config.env', '@@ -0,0 +1 @@', `+TOKEN=${cat('gh', 'p_', 'A'.repeat(36))}`].join('\n'))[0].text).length === 1
+);
+
+// --- git hook helpers -------------------------------------------------------
+check(
+  'docs-only: every docs path counts, an empty range too',
+  isDocsOnly(['docs/a.md', 'docs/x/AGENTS.md', 'README.md', 'GLOSSARY.md', 'crates/w/AGENTS.md']) && isDocsOnly([])
+);
+check(
+  'docs-only: any other file fails the range',
+  !isDocsOnly(['docs/a.md', 'scripts/git-hooks.mjs']) && !isDocsOnly(['README.md.bak']) && !isDocsOnly(['x/README.md'])
+);
+const updates = parsePushUpdates(
+  ['refs/heads/feature 1a2b3c4d refs/heads/feature 0000000000', 'refs/heads/gone 0000000000 refs/heads/gone 5a6b7c8d', '', 'x'].join('\r\n')
+);
+check(
+  'push updates: parsed, deletions and malformed lines dropped',
+  updates.length === 1 && updates[0].localSha === '1a2b3c4d' && updates[0].remoteRef === 'refs/heads/feature',
+  JSON.stringify(updates)
+);
+check(
+  'syntax checks: staged scripts split by kind',
+  JSON.stringify(syntaxCheckFiles(['scripts/a.mjs', 'tools/b.ps1', 'docs/c.md', 'lib/d.js'])) ===
+    JSON.stringify({ mjs: ['scripts/a.mjs', 'lib/d.js'], ps1: ['tools/b.ps1'] })
 );
 
 // --- rule coverage (reverse completeness) -----------------------------------

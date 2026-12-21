@@ -1,0 +1,4 @@
+#!/bin/sh
+# Thin shim: the logic lives in scripts/git-hooks.mjs (zero-dependency Node).
+command -v node >/dev/null 2>&1 || { echo "git-hooks: node not found on PATH; commit from a terminal where Node.js is installed" >&2; exit 1; }
+exec node scripts/git-hooks.mjs commit-msg "$@"

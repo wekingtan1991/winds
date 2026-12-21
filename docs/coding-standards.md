@@ -145,10 +145,11 @@
 
 - Conventional Commits：`type(scope): 简短描述`。
 - 常用 type：`feat`、`fix`、`docs`、`refactor`、`test`、`chore`、`perf`；scope 建议 `core`、`view-logic`、`app`、`gpui`、`fs`、`undo`、`ci`、`docs`。
-- trunk-based + 短命分支（不超过 1 天）+ 小 PR（不超过 8 文件或 400 行），超了拆票。
+- trunk-based + 短命分支（不超过 1 天）+ 小 PR（改动行数不超过 400：新增与删除都计入，自动生成文件如 `Cargo.lock` 不计，不限文件数），超了拆票。
 - 分支命名：`<票号>-<短名>`（如 `WND-12-rename-undo`），小写连字符；无票的 docs-only 改动用 `docs-<短名>`；spike 分支例外，用 `spike/<短名>`（见 [ADR-0001](adr/0001-tech-stack.md)）。
-- 默认分支为 `main`；代码改动经 PR 合入，docs-only 改动可直推。
-- 合并默认 squash：一票一 PR 压成一个提交，提交信息即 PR 标题（过 commit-lint 校验）；PR 内过程提交不进 main。
+- 默认分支为 `main`；代码改动经 PR 合入，docs-only 改动可直推。docs-only 指 `docs/**`、根 `README.md`、`GLOSSARY.md` 与任意层级的 `AGENTS.md`。
+- 合并方式只有 squash（仓库设置只开放这一种）：一票一 PR 压成一个提交，提交标题取 PR 标题、正文取 PR 描述（标题过 commit-lint 校验）；PR 内过程提交不进 main。
+- 本地钩子把检查提前到提交与推送之前，启用方式与职责见[开发指南](development/README.md#git-钩子)。钩子拦下时改内容，不绕过；`--no-verify` 只用于该节列出的场景，并在提交说明里写明原因。
 - 一票一 PR；CI 全绿不等于授权合并，合并须用户明说。
 
 ## 本文的维护
