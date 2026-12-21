@@ -1,0 +1,32 @@
+# winds-core
+
+本页说明 `crates/winds-core` 的职责、边界与主题划分。`winds-core` 是文件操作与路径处理的权威来源。
+
+## 职责
+
+`winds-core` 负责以下范围：
+
+- 文件操作：新建、重命名、复制、剪切、粘贴、删除与回收站。
+- 分页枚举与过滤、排序、排序键快照。
+- 路径拼装、规范化、扩展名、盘符、UNC 与占位文件判定。
+- 撤销语义与 Transaction 的回滚边界。
+- 对外的逻辑标识契约：`EntryId`、`DirTarget` 与分页上限。
+
+## 边界
+
+- 路径只在 `winds-core` 内拼装；视图层只传逻辑标识与操作意图，不传路径字符串。
+- 不依赖 GPUI、窗口或界面类型；`cargo test -p winds-core` 可脱离窗口直接运行。
+- 文件系统相关测试使用真实临时目录；路径逻辑必须有 Windows 真实路径测试，含 UNC 与中文路径。
+- 单页返回上限是 `MAX_PAGE_SIZE`（500）；禁止新增一次性返回整目录的 API。
+
+## 主题页面
+
+- [分页与文件列表](core/listing.md)：单页上限、枚举、过滤与排序的分工。
+- [文件操作](core/operations.md)：文件操作与安全约束。
+- [撤销语义](core/undo.md)：Transaction、Undo Scope 与默认深度。
+- [路径与标识](core/paths.md)：逻辑标识、路径拼装与边界。
+- [数据契约](core/contract.md)：当前已定义的类型与常数。
+
+## 当前实现
+
+`crates/winds-core` 目前只有 `MAX_PAGE_SIZE` 与 `contract.rs` 的占位类型及基础测试；文件操作与撤销按对应票补齐。

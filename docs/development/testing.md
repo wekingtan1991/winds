@@ -1,0 +1,75 @@
+# 测试分层
+
+本页定义 Winds 从本地内环到发布链的五层检查、命令与提交前清单；测试按改动面成比例执行，反馈环在前，重活在 nightly 与 release。
+
+## 五层总表
+
+各层的时机、检查内容与失败处理如下：
+
+| 层 | 时机 | 检查内容 | 目标 | 失败处理 |
+| --- | --- | --- | --- | --- |
+| L0 内环 | 写码中随手 | `cargo check -p winds-core -p winds-view-logic`；`cargo test -p <改动crate>` | 秒级 | 自修 |
+| L1 提交前 | `git commit` 前 | 按改动面跑最小充分检查（范围见根 `AGENTS.md` 的「验证范围与频率」）；UI 票加跑探针冒烟 | 10 秒–2 分钟 | 先修实现并重跑全绿；连续 3 轮不绿停下上报 |
+| L2 PR CI | 开 PR | fmt、clippy（双 target）、`cargo nextest run --workspace` 与 commitlint | 热缓存 < 5 分钟 | 红则阻塞合并；CI 全绿不等于授权合并 |
+| L3 nightly | 每日 | release 构建与全量测试；fps 门禁（typical-500）、探针全套与 `cargo audit` 待接入 | 不阻塞任何人 | 红了开跟踪票，不就地放宽 |
+| L4 release | tag | 干净双架构构建、NSIS 安装包校验、静默安装、卸载与升级冒烟（工作流当前为占位） | 只在发版存在 | 阻塞发版 |
+
+- L1 按改动面选择检查集，不做每次全量；UI 票额外运行 `node tools/winds-probe/ui-smoke.mjs --steps <受影响步骤>`，探针接入前该命令仍是占位。
+- L2 在 Windows 上运行 fmt、clippy 与测试；macOS 只对 `winds-core`、`winds-view-logic`、`winds-app` 运行 clippy。工作流使用 rust-cache 缓存，并用 concurrency 取消同组旧任务。
+- nextest 版本在 ci.yml 精确锁版（0.x 精确锁版纪律的季度审查范围）；本地 L1 提交前仍用 `cargo test`，无需安装 nextest。commit-lint 同时校验 PR 内提交信息与 PR 标题，merge 提交跳过。
+- FS 测试临时目录统一用 `tempfile` dev-dependency（`winds-core`）；Drop 自动清理，断言失败路径同样清理。
+- docs-only 直推 main 的提交不经过 commit-lint job（该 job 仅 PR 触发），靠提交前清单第 6 步自查。
+- L3 的 fps 门禁（待接入）按 [ADR-0006](../adr/0006-performance-methodology.md)：500 项夹具、动画全开，连续 3 次达标。
+- docs-only 改动只跑 lint job，允许直推 main；代码改动一律一票一 PR。
+
+## 提交前清单
+
+完整清单如下；广泛变更、发布前或用户要求全检时逐条执行，其余改动按根 `AGENTS.md` 的「验证范围与频率」选择最小充分检查。
+
+```bash
+# 1. 格式
+cargo fmt --all -- --check
+# 2. Lints（含 -D warnings，warning 即失败）
+cargo clippy --workspace --all-targets -- -D warnings
+# 3. 全量测试（view-logic 纯逻辑测试占大头，不起真窗口）
+cargo test --workspace
+# 4. UI/视觉票追加：probe 冒烟
+node tools/winds-probe/ui-smoke.mjs --steps <票面对应的步骤文件>
+# 5. 按改动面映射（--plan 可只看会跑什么，不执行）
+node scripts/verify.mjs <改动文件>
+# 6. 提交信息（提交后自查，不合规则 amend；docs-only 直推 main 时是唯一关口）
+git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
+```
+
+## 本地与 GitHub 分工
+
+本地与各环境的目标检查分工如下；nightly 与 release 当前只接入表中部分检查，未接入项以上方五层总表的「待接入」标注为准：
+
+| 检查项 | 本地提交前 | PR CI | nightly | release |
+| --- | --- | --- | --- | --- |
+| fmt 与 clippy | 是 | 是（required） | 无 | 是 |
+| 全量测试 | 是 | 是（nextest，required） | 是 | 是 |
+| release 构建 | 无 | 不在 PR 运行 | 是 | 是 |
+| fps 硬门禁 | UI 与本地票 | 不在 PR 运行 | 是 | 是 |
+| probe 全套视觉 | 受影响步骤 | 无 | 是 | 是 |
+| UI 改后截图 | PR 正文附（模板强制） | 无 | 无 | 无 |
+| cargo audit | 无 | 是 | 是 | 是 |
+| 安装、卸载、升级冒烟 | 无 | 无 | 无 | 是 |
+| commitlint | 无 | 是（required） | 无 | 无 |
+
+## 测试金字塔的四个抓手
+
+四类测试按由内到外的顺序如下：
+
+- **逻辑**：`cargo test` 覆盖 `winds-core` 与 `winds-view-logic`，验证分页、排序、选区、撤销与过滤，纯逻辑测试不起真窗口。
+- **UI 行为**：gpui-kit `#[gpui_kit::test]` headless，真实点击、输入、滚动、拖拽与 IME，使用 ElementId 定位与无障碍树断言（随 GPUI 接入生效）。Windows 可用（官方 CI 含 Windows）；离屏像素验证在 Windows 跳过。
+- **视觉与帧率**：`winds-probe` 使用隔离测试实例、fixture 快照与 JSON steps，负责截图对照、滚动帧率 p95 与像素 parity。
+- **发布冒烟**：静默安装、卸载、升级，以及二进制在真机上的渲染校验。
+
+## 纪律
+
+- 测试红时先修实现，不是先改测试；修完重跑全绿才推。
+- 连续 3 轮不绿时停下上报，并附失败输出。
+- 数值判据不允许改阈值凑绿：性能预算、回归容差、帧率预算或夹具规模的调整必须新 ADR 并经用户拍板（见 [ADR-0006](../adr/0006-performance-methodology.md)）。
+- 最小测试设施先建好，业务测试随功能票补齐；不引入浏览器 CDP 或端到端测试链。
+- 测试夹具规模不超过 500 项；结构性断言、真机基准等豁免与规模调整规则见 ADR-0006。

@@ -1,0 +1,105 @@
+# 开发指南
+
+本页说明 Winds 的开发环境要求、常用命令、按改动运行检查、模块依赖环与开发版重建方式。部分命令与工具是占位，文中会明确标注。
+
+## 环境要求
+
+在 Windows 上开发，需要以下工具：
+
+- Rust：stable 版 MSVC 工具链，最低版本见 `Cargo.toml` 的 `rust-version`。
+- Node.js：版本见 `.node-version`。
+- Visual Studio 的 C++ 生成工具：提供 MSVC 链接器与 Windows SDK。
+- Windows PowerShell：使用系统自带版本，不依赖 pwsh。
+
+只需 `x86_64-pc-windows-msvc` target。使用 macOS target 做分层检查前，运行 `rustup target add aarch64-apple-darwin`。工具链与环境坑的细节见[开发环境](environment.md)与根 `AGENTS.md` 的「环境与工具」。
+
+## 常用命令
+
+下表列出当前骨架可运行的命令，均在仓库根目录运行。
+
+| 命令 | 用途 |
+| --- | --- |
+| `cargo check --workspace` | 编译检查 |
+| `cargo check -p winds-core -p winds-view-logic` | 内环编译检查，不检查宿主 |
+| `cargo test --workspace` | 全部测试 |
+| `cargo fmt --all -- --check` | 格式检查 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | Lint，警告即错误 |
+| `cargo run -q -p winds` | 运行占位宿主 |
+| `node scripts/verify.mjs <文件…>` | 按改动文件映射最小检查集 |
+| `node scripts/verify.mjs --plan <文件…>` | 只列出要运行的检查，不运行 |
+| `node scripts/docs-lint.mjs <文件…>` | 文档检查；无参数时检查全部文档 |
+| `node scripts/selftest.mjs` | 脚本自检：docs-lint 规则与 verify 映射的一致性 |
+| `node scripts/commit-lint.mjs <消息文件…>`、`--git-log <范围>`、`--title <文本>` | 校验提交信息符合 Conventional Commits |
+| `node scripts/ps1-ascii.mjs <文件…>` | 校验 PowerShell 脚本为纯 ASCII |
+| `node scripts/module-cycles.mjs` | 检查 crate 顶层模块之间的依赖环 |
+| `start.bat` | 启动 dev-watch 的自动重建循环 |
+| `node scripts/dev-hold.mjs on [原因]`、`off`、`status` | 暂停、恢复或查看自动重建 |
+| `node scripts/stage-part.mjs <文件>` | 列出或暂存单个文件的部分 hunk，不改工作区 |
+| `node tools/dev/clean-temp.ps1 [-DryRun]` | 清理 `.scratch/` 一次性产物，保留 README 与 `dev-hold` 暂停标记 |
+| `node tools/winds-probe/ui-smoke.mjs --help` | 窗口探针入口，当前仅支持 `--help` |
+
+## 按改动运行检查
+
+`node scripts/verify.mjs <文件…>` 按改动文件映射最小检查集，规则定义在 `scripts/lib/verify.mjs` 内；无自动检查的改动会输出对应的手工核对提示。当前映射如下：
+
+| 改动文件 | 运行的检查 |
+| --- | --- |
+| `crates/` 下的 Rust 文件 | `cargo test -p <crate>`，仅识别 `winds-core`、`winds-view-logic`、`winds-app` |
+| `src-gpui/` 下的文件 | `cargo check -p winds` |
+| `docs/` 下的 `.md` 与根 `README.md` | `node scripts/docs-lint.mjs`，并提示手工核对项 |
+| 各级 `AGENTS.md`、`GLOSSARY.md`、`locales/` 与未被映射的路径 | 无自动检查；输出对应的核对提示 |
+| `scripts/` 或 `tools/` 下的 `.mjs` 文件 | `node --check <文件>`，并运行 `node scripts/selftest.mjs` |
+| `scripts/` 或 `tools/` 下的 `.ps1` 文件 | `node scripts/ps1-ascii.mjs` |
+| `Cargo.toml`、`resources/` 下的文件 | `cargo check --workspace` |
+
+传入 `--plan` 时只打印映射结果，不执行命令；没有任何映射时以成功退出并提示无自动检查。新增目录或新增文件类型时，需要同步更新 `scripts/verify.mjs` 的映射。CI 与发布层级的完整说明见[测试分层](testing.md)。
+
+## 模块依赖环
+
+`node scripts/module-cycles.mjs` 检查各 crate 顶层模块之间的依赖环，覆盖 `crates/*` 与 `src-gpui`。
+
+脚本的做法如下：
+
+- 读取每个 crate 根部的 `lib.rs` 或 `main.rs`，收集顶层 `mod` 声明，定位到对应的 `name.rs` 或 `name/mod.rs`。
+- 递归读取模块文件（含子目录）中的 `crate::<模块名>` 引用，建立顶层模块之间的有向图。
+- 从各模块做深度优先遍历，发现环时输出 `cycle in <crate>: A -> B -> A` 并以退出码 1 结束。
+
+每个 crate 正常时输出 `ok (N top-level modules)`。脚本基于文本匹配，不做完整语法与错误分析，结果作为依赖结构的下限；要新增跨模块依赖时先跑此脚本。存在环时把共用类型移到更低层模块或反向依赖一个方向，不把环写进基线。
+
+## 开发版与自动重建
+
+`start.bat` 调用 `node scripts/dev-watch.mjs`：
+
+- 监听 `crates/`、`src-gpui/`（递归）的文件变化与 `Cargo.toml`，忽略路径中包含 `target` 或 `.scratch` 的事件。
+- 变更事件后等待约 300 ms 再执行 `cargo build -p winds`，避免同一批保存触发多次构建。
+- 构建进行中收到新变更时记录 `pending`，本次构建结束后再调度一次构建。
+- 当前构建的是占位宿主，构建完成后不会自动启动或显示窗口；窗口生命周期待宿主实现票确定。
+
+### 暂停自动重建
+
+一次改动涉及多个文件，或中途无法编译时，先暂停自动重建，改完后再恢复：
+
+```powershell
+node scripts/dev-hold.mjs on 修改跨模块类型
+node scripts/dev-hold.mjs status
+node scripts/dev-hold.mjs off
+```
+
+暂停状态保存在 `.scratch/dev-hold`，内容为写入时间与原因。文件存在时 `dev-watch` 不执行构建并把变更记为待处理；文件删除后，`dev-watch` 在 500 ms 轮询中发现状态解除，随后调度一次构建。
+
+## 文档
+
+文档规范见[文档规范](docs-style.md)，全部文档入口见 `docs/README.md`。`node scripts/docs-lint.mjs` 检查标题结构、导语、链接与禁词，自动与手工检查的分工见文档规范的「检查方式」；脚本管不到的事实、格式语义与排版仍需手工核对。
+
+编码规则见[编码规范](../coding-standards.md)；架构与模块边界见[架构](../architecture/README.md)；发布与 CI 的规则见[测试分层](testing.md)与[发布](release.md)。
+
+## 尚未接入
+
+以下能力尚未实现，不要在文档或脚本中当作可用命令使用：
+
+- `tools/winds-probe/ui-smoke.mjs` 的截图、步骤文件、帧计时与像素对照；当前除 `--help` 外直接以非零状态退出。
+- `tools/perf/perf-check.ps1` 与 `new-fixture.ps1` 的性能门禁与夹具生成。
+- `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy 与文档检查。
+- GPUI 依赖与真实窗口界面；等待 ADR-0001 的 spike 定版。
+
+新增工具或命令时，同步更新本页、`package.json` 的脚本入口（如需要）与 `verify.mjs` 的映射。
