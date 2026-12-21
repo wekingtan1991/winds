@@ -32,6 +32,7 @@
 | `node scripts/selftest.mjs` | 脚本自检：各 lint 引擎、secret-scan 引擎与 verify 映射 |
 | `node scripts/commit-lint.mjs <消息文件…>`、`--git-log <范围>`、`--title <文本>` | 校验提交信息符合 Conventional Commits |
 | `node scripts/ps1-ascii.mjs <文件…>` | 校验 PowerShell 脚本为纯 ASCII |
+| `node scripts/workflow-lint.mjs [<文件…>]` | 检查 workflow 文件：不做 YAML 解析，只查推送后 GitHub 才报错的写法与未固定 SHA 的 action；无参数时检查全部 workflow |
 | `node scripts/secret-scan.mjs [<文件…>]`、`--staged`、`--diff <范围>` | 敏感信息扫描；无参数时扫描全部已跟踪文件，`--staged` 扫暂存区内容，`--diff` 扫区间内提交新增的行 |
 | `node scripts/module-cycles.mjs` | 检查 crate 顶层模块之间的依赖环 |
 | `start.bat` | 启动 dev-watch 的自动重建循环 |
@@ -54,6 +55,7 @@
 | `.githooks/` 下的钩子垫片 | 无自动检查；输出核对提示，逻辑在 `scripts/git-hooks.mjs` |
 | `scripts/` 或 `tools/` 下的 `.mjs` 文件 | `node --check <文件>`，并运行 `node scripts/selftest.mjs` |
 | `scripts/` 或 `tools/` 下的 `.ps1` 文件 | `node scripts/ps1-ascii.mjs` |
+| `.github/workflows/` 下的 `.yml` 文件 | `node scripts/workflow-lint.mjs` |
 | `Cargo.toml`、`resources/` 下的文件 | `cargo check --workspace` |
 
 传入 `--plan` 时只打印映射结果，不执行命令。新增目录或新增文件类型时，需要同步更新 `scripts/verify.mjs` 的映射。CI 与发布层级的完整说明见[测试分层](testing.md)。
@@ -124,7 +126,7 @@ node scripts/dev-hold.mjs off
 
 - `tools/winds-probe/ui-smoke.mjs` 的截图、步骤文件、帧计时与像素对照；当前除 `--help` 外直接以非零状态退出。
 - `tools/perf/perf-check.ps1` 与 `new-fixture.ps1` 的性能门禁与夹具生成。
-- `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描与文档检查。
+- `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
 - GPUI 依赖与真实窗口界面；等待 ADR-0001 的 spike 定版。
 
 新增工具或命令时，同步更新本页、`package.json` 的脚本入口（如需要）与 `verify.mjs` 的映射。

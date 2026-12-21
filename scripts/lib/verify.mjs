@@ -29,6 +29,7 @@ export function plan(files) {
   const docFiles = [];
   const nodeCheckFiles = [];
   const ps1Files = [];
+  const workflowFiles = [];
   const hostFiles = [];
   const crateFiles = new Map();
   let workspaceCheck = false;
@@ -48,6 +49,10 @@ export function plan(files) {
     }
     if (p.startsWith('.githooks/')) {
       addNote(NOTES.githooks, file);
+      continue;
+    }
+    if (p.startsWith('.github/workflows/') && /\.ya?ml$/.test(p)) {
+      workflowFiles.push(p);
       continue;
     }
     if (p.endsWith('.md')) {
@@ -110,6 +115,9 @@ export function plan(files) {
   }
   if (ps1Files.length) {
     commands.push({ type: 'command', cmd: 'node', args: ['scripts/ps1-ascii.mjs', ...ps1Files], files: [...ps1Files] });
+  }
+  if (workflowFiles.length) {
+    commands.push({ type: 'command', cmd: 'node', args: ['scripts/workflow-lint.mjs', ...workflowFiles], files: [...workflowFiles] });
   }
   for (const [crate, list] of crateFiles) {
     commands.push({ type: 'command', cmd: 'cargo', args: ['test', '-p', crate], files: list });

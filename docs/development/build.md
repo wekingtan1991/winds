@@ -6,7 +6,7 @@
 
 - Rust 版本约束见 `Cargo.toml` 的 `workspace.package.rust-version`；`edition` 同样以 `Cargo.toml` 为准。
 - 仓库使用 MSVC 工具链，只需 `x86_64-pc-windows-msvc` target。使用 macOS target 做分层检查前，运行 `rustup target add aarch64-apple-darwin`。
-- 分层检查命令为 `cargo clippy --target aarch64-apple-darwin -p winds-core -p winds-view-logic -p winds-app -- -D warnings`，由 CI 的 macOS job 运行。
+- 分层检查命令为 `cargo clippy --target aarch64-apple-darwin -p winds-core -p winds-view-logic -p winds-app -- -D warnings`，由 CI 在 Linux runner 上运行；检查范围由目标 triple 决定，与主机系统无关。
 - 目标平台仅 Windows；Winds 不提供其他系统的构建产物。
 
 ## 工作区
