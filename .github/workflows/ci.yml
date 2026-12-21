@@ -46,7 +46,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-      - run: node scripts/commit-lint.mjs --git-log "origin/${{ github.base_ref }}..HEAD"
+      # pull_request checks out GitHub's test merge commit; lint the PR's own commits instead.
+      - run: node scripts/commit-lint.mjs --git-log "origin/${{ github.base_ref }}..${{ github.event.pull_request.head.sha }}"
       - env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: node scripts/commit-lint.mjs --title-env PR_TITLE

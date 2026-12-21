@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Self-test for the zero-dependency script logic: the docs-lint engine
-// (scripts/lib/docs-lint.mjs), the commit-lint engine (scripts/lib/commit-lint.mjs)
-// and the verify mapping (scripts/lib/verify.mjs).
+// (scripts/lib/docs-lint.mjs), the commit-lint engine (scripts/lib/commit-lint.mjs),
+// the secret-scan engine (scripts/lib/secret-scan.mjs) and the verify mapping
+// (scripts/lib/verify.mjs).
 // Also enforces reverse completeness: every registered lint rule must be
 // exercised by at least one assertion here. Run: node scripts/selftest.mjs
 import { isMergeMessage, validateCommitMessage, validateSubject } from './lib/commit-lint.mjs';
 import { lintDoc, slugify, headingSlugs, RULES, CONFIG } from './lib/docs-lint.mjs';
 import { findNonAscii } from './lib/ps1-lint.mjs';
+import { ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
 
 let passed = 0;
@@ -112,73 +114,82 @@ function stepSummary(files) {
     step.type === 'command' ? `${step.cmd} ${step.args.join(' ')}` : `note:${step.message.slice(0, 12)}`
   );
 }
+const SECRET = 'node scripts/secret-scan.mjs';
+const isSecretStep = (step) => step.type === 'command' && step.args[0] === 'scripts/secret-scan.mjs';
+const withoutSecret = (files) => plan(files).filter((step) => !isSecretStep(step));
+check(
+  'plan: every call starts with the whole-tree secret scan',
+  ['AGENTS.md', 'docs/a.md', 'scripts/a.mjs', 'start.bat', 'crates/winds-core/src/lib.rs'].every(
+    (file) => stepSummary([file])[0] === SECRET
+  )
+);
 check(
   'plan: docs file maps to docs-lint + manual note',
   JSON.stringify(stepSummary(['docs/a.md'])) ===
-    JSON.stringify(['node scripts/docs-lint.mjs docs/a.md', 'note:文档改动：docs-li']),
+    JSON.stringify([SECRET, 'node scripts/docs-lint.mjs docs/a.md', 'note:文档改动：docs-li']),
   JSON.stringify(stepSummary(['docs/a.md']))
 );
 check(
   'plan: multiple docs files share one docs-lint call',
   JSON.stringify(stepSummary(['docs/a.md', 'docs/b.md'])) ===
-    JSON.stringify(['node scripts/docs-lint.mjs docs/a.md docs/b.md', 'note:文档改动：docs-li']),
+    JSON.stringify([SECRET, 'node scripts/docs-lint.mjs docs/a.md docs/b.md', 'note:文档改动：docs-li']),
   JSON.stringify(stepSummary(['docs/a.md', 'docs/b.md']))
 );
 check(
   'plan: AGENTS.md maps to note only',
-  plan(['AGENTS.md']).every((step) => step.type === 'note') && plan(['AGENTS.md']).length === 1,
+  withoutSecret(['AGENTS.md']).every((step) => step.type === 'note') && withoutSecret(['AGENTS.md']).length === 1,
   JSON.stringify(stepSummary(['AGENTS.md']))
 );
 check(
   'plan: docs/AGENTS.md maps to note only',
-  plan(['docs/AGENTS.md']).length === 1 && plan(['docs/AGENTS.md'])[0].type === 'note',
+  withoutSecret(['docs/AGENTS.md']).length === 1 && withoutSecret(['docs/AGENTS.md'])[0].type === 'note',
   JSON.stringify(stepSummary(['docs/AGENTS.md']))
 );
 check(
   'plan: GLOSSARY.md maps to glossary note',
-  plan(['GLOSSARY.md']).length === 1 && plan(['GLOSSARY.md'])[0].type === 'note',
+  withoutSecret(['GLOSSARY.md']).length === 1 && withoutSecret(['GLOSSARY.md'])[0].type === 'note',
   JSON.stringify(stepSummary(['GLOSSARY.md']))
 );
 check(
   'plan: script maps to node --check + selftest',
   JSON.stringify(stepSummary(['scripts/foo.mjs'])) ===
-    JSON.stringify(['node --check scripts/foo.mjs', 'node scripts/selftest.mjs']),
+    JSON.stringify([SECRET, 'node --check scripts/foo.mjs', 'node scripts/selftest.mjs']),
   JSON.stringify(stepSummary(['scripts/foo.mjs']))
 );
 check(
   'plan: two scripts dedupe selftest',
   JSON.stringify(stepSummary(['scripts/a.mjs', 'scripts/b.mjs'])) ===
-    JSON.stringify(['node --check scripts/a.mjs', 'node --check scripts/b.mjs', 'node scripts/selftest.mjs']),
+    JSON.stringify([SECRET, 'node --check scripts/a.mjs', 'node --check scripts/b.mjs', 'node scripts/selftest.mjs']),
   JSON.stringify(stepSummary(['scripts/a.mjs', 'scripts/b.mjs']))
 );
 check(
   'plan: ps1 maps to ps1-ascii',
-  JSON.stringify(stepSummary(['tools/x.ps1'])) === JSON.stringify(['node scripts/ps1-ascii.mjs tools/x.ps1']),
+  JSON.stringify(stepSummary(['tools/x.ps1'])) === JSON.stringify([SECRET, 'node scripts/ps1-ascii.mjs tools/x.ps1']),
   JSON.stringify(stepSummary(['tools/x.ps1']))
 );
 check(
   'plan: rust crate maps to cargo test',
-  JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs'])) === JSON.stringify(['cargo test -p winds-core']),
+  JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs'])) === JSON.stringify([SECRET, 'cargo test -p winds-core']),
   JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs']))
 );
 check(
   'plan: src-gpui maps to cargo check -p winds',
-  JSON.stringify(stepSummary(['src-gpui/main.rs'])) === JSON.stringify(['cargo check -p winds']),
+  JSON.stringify(stepSummary(['src-gpui/main.rs'])) === JSON.stringify([SECRET, 'cargo check -p winds']),
   JSON.stringify(stepSummary(['src-gpui/main.rs']))
 );
 check(
   'plan: Cargo.toml maps to workspace check',
-  JSON.stringify(stepSummary(['Cargo.toml'])) === JSON.stringify(['cargo check --workspace']),
+  JSON.stringify(stepSummary(['Cargo.toml'])) === JSON.stringify([SECRET, 'cargo check --workspace']),
   JSON.stringify(stepSummary(['Cargo.toml']))
 );
 check(
   'plan: locales maps to note only',
-  plan(['locales/zh-CN/x.json']).length === 1 && plan(['locales/zh-CN/x.json'])[0].type === 'note',
+  withoutSecret(['locales/zh-CN/x.json']).length === 1 && withoutSecret(['locales/zh-CN/x.json'])[0].type === 'note',
   JSON.stringify(stepSummary(['locales/zh-CN/x.json']))
 );
 check(
   'plan: unmapped path maps to note only',
-  plan(['start.bat']).length === 1 && plan(['start.bat'])[0].type === 'note',
+  withoutSecret(['start.bat']).length === 1 && withoutSecret(['start.bat'])[0].type === 'note',
   JSON.stringify(stepSummary(['start.bat']))
 );
 let threw = false;
@@ -238,12 +249,86 @@ check(
 );
 check('ps1: column reported', findNonAscii('x y 中文')[0].column === 5);
 
+// --- secret-scan engine -----------------------------------------------------
+// Fixtures are assembled at run time so no literal in this file trips the scanner.
+// Each case is [name, text or thunk, rule, expected hits, identities?]; most rows put
+// one matchable and one harmless value in the same text and expect exactly one hit.
+const cat = (...parts) => parts.join('');
+const alphabet = Array.from({ length: 62 }, (_, i) => String.fromCharCode(i < 26 ? 65 + i : i < 52 ? 71 + i : i - 4));
+const noisy = Array.from({ length: 40 }, (_, i) => alphabet[(i * 17 + 5) % 62]).join('');
+const SECRET_CASES = [
+
+  ['private key', () => cat('-----BEGIN ', 'RSA ', 'PRIVATE KEY-----', ' / ', '-----BEGIN CERTIFICATE-----'), 'private-key', 1],
+  ['github token', () => cat('gh', 'p_', 'A'.repeat(36), ' ok ', 'ghp_short'), 'github-token', 1],
+  ['github fine-grained token', () => cat('github_pat_', 'a'.repeat(24)), 'github-token', 1],
+  ['openai-style key', () => cat('s', 'k-', 'x'.repeat(24), ' task-list-items-are-fine'), 'openai-style-key', 1],
+  ['aws key', () => cat('AK', 'IA', 'ABCDEF0123456789', ' AKIA-short'), 'aws-access-key', 1],
+  ['linear key', () => cat('lin', '_api_', 'a'.repeat(20), ' lin_api_short'), 'linear-key', 1],
+  ['zhipu key', () => cat('0123456789abcdef'.repeat(2), '.abcdefghijklmnop 0123456789abcdef.abcdefghijklmnop'), 'zhipu-key', 1],
+  ['jwt', () => cat('eyJ', 'a'.repeat(10), '.', 'b'.repeat(10), '.', 'c'.repeat(10), ' eyJshort.x.y'), 'jwt', 1],
+  ['url credentials', () => cat('postgres://', 'user', ':', 'pass', '@db.example.com/x https://example.com/path'), 'url-credentials', 1],
+  ['token in query', () => cat('https://example.com/cb?token=', 'a'.repeat(12), '&x=1 https://example.com/cb?token='), 'secret-in-query', 1],
+  ['literal assignment', () => cat(['password', ' = "', 'hunter2hunter2', '"'].join(''), ' | password = process.env.PASSWORD'), 'secret-assignment', 1],
+  ['high-entropy run', () => cat(noisy, ' winds_view_logic_selection_state_manager'), 'high-entropy', 1],
+  ['hex digest is not noisy', () => '0123456789abcdef'.repeat(4), 'high-entropy', 0],
+
+  // Privacy red line.
+  ['identity value', 'author: zhangsan-dev', 'identity-literal', 1, ['zhangsan-dev']],
+  ['identity not requested', 'author: zhangsan-dev', 'identity-literal', 0],
+  ['identity needs a boundary', 'zhangsan-developer', 'identity-literal', 0, ['zhangsan-dev']],
+  ['profile path', () => ['C:', '\\', 'Users', '\\', 'someone', '\\', 'Documents', ' ', '%LOCALAPPDATA%', '\\', 'Winds'].join(''), 'profile-path', 1],
+  ['unc path', () => ['\\\\', 'FILESRV01', '\\', 'share ', '//example.com/x'].join(''), 'unc-path', 1],
+  ['mac address', () => cat(['00', '1A', '2B', '3C', '4D', '5E'].join(':'), ' at 12:30:00'), 'mac-address', 1],
+  ['ipv4', () => cat([203, 0, 113, 7].join('.'), ' loopback 127.0.0.1 version 1.99.0'), 'ipv4-address', 1],
+  ['ipv6', () => cat(['2001', '0db8', '85a3', '0000', '0000', '8a2e', '0370', '7334'].join(':'), ' fe80::1'), 'ipv6-address', 1],
+  ['phone', () => cat(['138', '0013', '8000'].join(''), ' ', ['138', '0013', '800'].join('')), 'phone-cn', 1],
+  ['longer number is not a phone', () => ['138', '0013', '8000', '1'].join(''), 'phone-cn', 0],
+  ['id card', () => cat('110101', '1990', '03', '07', '001', 'X 11010119900307001'), 'id-card-cn', 1],
+  ['domain sid', () => cat('S-1-5-21-', '1001', '-2002', '-3003', ' S-1-5-18'), 'windows-sid', 1],
+  ['machine name', () => cat('DESKTOP-', 'ABC12345', ' desktop-abc12345 x86_64-pc-windows-msvc'), 'machine-name', 1],
+  ['product key', () => cat('ABCDE', '-FGHIJ', '-KLMNO', '-PQRST', '-UVW12'), 'product-key', 1],
+  ['letter-only groups are not a key', () => cat('ABCDE', '-FGHIJ', '-KLMNO', '-PQRST', '-UVWXY'), 'product-key', 0],
+];
+
+const coveredSecretRules = new Set();
+for (const [name, text, rule, expected, identities] of SECRET_CASES) {
+  const got = scanText(typeof text === 'function' ? text() : text, { identities }).filter((hit) => hit.rule === rule).length;
+  if (got > 0) coveredSecretRules.add(rule);
+  check(`secret: ${name}`, got === expected, `expected ${expected} ${rule} hit(s), got ${got}`);
+}
+check('secret: allow marker exempts the line', scanText(cat(ALLOW_MARKER, ' token: ', 'gh', 'p_', 'A'.repeat(36))).length === 0);
+const tokenHits = scanText(cat('gh', 'p_', noisy.slice(0, 36)));
+check('secret: one span reported once', tokenHits.length === 1 && tokenHits[0].rule === 'github-token', JSON.stringify(tokenHits));
+
+check('secret: sample is masked', mask('abcdefghijklmnop') === '16 字符');
+const positioned = scanText(cat('x', ' DESKTOP-', 'ABC12345'))[0];
+check('secret: position is 1-based', positioned?.line === 1 && positioned?.column === 3, JSON.stringify(positioned));
+const identities = identityValues({
+  names: ['Zhang San-dev', 'root'],
+  emails: ['12345678+zhangsan@example.com'],
+  username: 'zs',
+  homeDir: ['C:', '\\', 'Users', '\\', 'zs'].join(''),
+  hostname: 'dev',
+});
+check(
+  'secret: identity values filtered',
+  JSON.stringify(identities) ===
+    JSON.stringify(['12345678+zhangsan@example.com', 'Zhang San-dev', '12345678', 'zhangsan']),
+  JSON.stringify(identities)
+);
+
 // --- rule coverage (reverse completeness) -----------------------------------
 const missingCoverage = RULES.map((rule) => rule.id).filter((id) => !coveredRules.has(id));
 check(
   'coverage: every lint rule has at least one assertion',
   missingCoverage.length === 0,
   `rules without coverage: ${missingCoverage.join(', ') || 'none'}`
+);
+const uncoveredSecretRules = SECRET_RULES.map((rule) => rule.id).filter((id) => !coveredSecretRules.has(id));
+check(
+  'coverage: every secret rule has a positive assertion',
+  uncoveredSecretRules.length === 0,
+  `rules without coverage: ${uncoveredSecretRules.join(', ') || 'none'}`
 );
 
 if (failures.length > 0) {

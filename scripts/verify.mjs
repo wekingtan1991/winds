@@ -41,10 +41,6 @@ for (const step of steps) {
 }
 
 const commands = steps.filter((step) => step.type === 'command');
-if (commands.length === 0) {
-  console.log('No automated checks mapped for the given files (see the notes above).');
-  process.exit(0);
-}
 if (planOnly) process.exit(0);
 
 for (const step of commands) {
