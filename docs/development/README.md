@@ -1,6 +1,6 @@
 # 开发指南
 
-本页说明 Winds 的开发环境要求、常用命令、按改动运行检查、模块依赖环与开发版重建方式。部分命令与工具是占位，文中会明确标注。
+本页说明 Winds 的开发环境要求、常用命令、按改动运行检查、Git 钩子、模块依赖环与开发版重建方式。部分命令与工具是占位，文中会明确标注。
 
 ## 环境要求
 
@@ -10,6 +10,7 @@
 - Node.js：版本见 `.node-version`。
 - Visual Studio 的 C++ 生成工具：提供 MSVC 链接器与 Windows SDK。
 - Windows PowerShell：使用系统自带版本，不依赖 pwsh。
+- 仓库钩子：克隆后执行一次 `git config core.hooksPath .githooks`，职责与例外见[Git 钩子](#git-钩子)。
 
 只需 `x86_64-pc-windows-msvc` target。使用 macOS target 做分层检查前，运行 `rustup target add aarch64-apple-darwin`。工具链与环境坑的细节见[开发环境](environment.md)与根 `AGENTS.md` 的「环境与工具」。
 
@@ -50,11 +51,33 @@
 | `src-gpui/` 下的文件 | `cargo check -p winds` |
 | `docs/` 下的 `.md` 与根 `README.md` | `node scripts/docs-lint.mjs`，并提示手工核对项 |
 | 各级 `AGENTS.md`、`GLOSSARY.md`、`locales/` 与未被映射的路径 | 无自动检查；输出对应的核对提示 |
+| `.githooks/` 下的钩子垫片 | 无自动检查；输出核对提示，逻辑在 `scripts/git-hooks.mjs` |
 | `scripts/` 或 `tools/` 下的 `.mjs` 文件 | `node --check <文件>`，并运行 `node scripts/selftest.mjs` |
 | `scripts/` 或 `tools/` 下的 `.ps1` 文件 | `node scripts/ps1-ascii.mjs` |
 | `Cargo.toml`、`resources/` 下的文件 | `cargo check --workspace` |
 
 传入 `--plan` 时只打印映射结果，不执行命令。新增目录或新增文件类型时，需要同步更新 `scripts/verify.mjs` 的映射。CI 与发布层级的完整说明见[测试分层](testing.md)。
+
+## Git 钩子
+
+仓库在 `.githooks/` 放三个 sh 垫片，逻辑在零依赖的 `scripts/git-hooks.mjs`。`core.hooksPath` 不随仓库入库，每个克隆执行一次启用命令：
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+启用后的行为如下：
+
+| 钩子 | 时机 | 检查内容 | 被拦下时 |
+| --- | --- | --- | --- |
+| `commit-msg` | 提交信息写入历史前 | 提交信息符合 Conventional Commits；merge 提交跳过 | 按提示改写信息后重新提交 |
+| `pre-commit` | 提交写入历史前 | 对暂存区内容运行 `node scripts/secret-scan.mjs --staged`，对暂存的 `.mjs` 做 `node --check`、`.ps1` 做 ASCII 检查；不运行 cargo | 改掉命中的内容后重新暂存 |
+| `pre-push` | 推送传输前 | 对 `<远端>..<本地>` 区间的改动文件运行 `node scripts/verify.mjs`，对区间内新增的行运行 secret-scan；直推 `main` 且含非文档改动时拒绝 | 检查红先修实现；直推被拒改为推送分支并开 PR |
+
+- 钩子按暂存区与提交区间取内容，不看工作区：只暂存了一部分的文件按将要提交的内容检查。推送新分支时，区间起点取与 `origin/main` 的分叉点。
+- 垫片需要 `node` 在 `PATH` 上。从找不到 Node 的图形工具提交会明确报错，不会静默放行；此时改在配好环境的终端提交。
+- 钩子拦下时改内容，不绕过。`--no-verify` 只用于向空远端的首次推送（没有基线可比，`pre-push` 会把全部文件当作本次改动），并在提交或 PR 说明里写明原因。
+- `git revert` 生成的默认信息不合规范，会被 `commit-msg` 拦下；用 `git revert --no-commit` 后手写信息提交。
 
 ## 模块依赖环
 

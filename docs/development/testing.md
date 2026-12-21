@@ -18,9 +18,9 @@
 - L2 在 Windows 上运行 fmt、clippy 与测试；macOS 只对 `winds-core`、`winds-view-logic`、`winds-app` 运行 clippy。工作流使用 rust-cache 缓存，并用 concurrency 取消同组旧任务。
 - nextest 版本在 ci.yml 精确锁版（0.x 精确锁版纪律的季度审查范围）；本地 L1 提交前仍用 `cargo test`，无需安装 nextest。commit-lint 同时校验 PR 内提交信息与 PR 标题，merge 提交跳过。
 - FS 测试临时目录统一用 `tempfile` dev-dependency（`winds-core`）；Drop 自动清理，断言失败路径同样清理。
-- docs-only 直推 main 的提交不经过 commit-lint job（该 job 仅 PR 触发），靠提交前清单第 6 步自查。
+- docs-only 直推 main 的提交不经过 commit-lint job（该 job 仅 PR 触发），由 `commit-msg` 钩子把关；未启用钩子时靠提交前清单第 6 步自查。
 - L3 的 fps 门禁（待接入）按 [ADR-0006](../adr/0006-performance-methodology.md)：500 项夹具、动画全开，连续 3 次达标。
-- docs-only 改动只跑 lint job，允许直推 main；代码改动一律一票一 PR。
+- docs-only 改动只跑 lint job，允许直推 main；代码改动一律一票一 PR，`pre-push` 钩子拒绝含非文档改动的直推（启用方式见[开发指南](README.md#git-钩子)）。
 
 ## 提交前清单
 
@@ -37,7 +37,7 @@ cargo test --workspace
 node tools/winds-probe/ui-smoke.mjs --steps <票面对应的步骤文件>
 # 5. 按改动面映射（--plan 可只看会跑什么，不执行）
 node scripts/verify.mjs <改动文件>
-# 6. 提交信息（提交后自查，不合规则 amend；docs-only 直推 main 时是唯一关口）
+# 6. 提交信息（commit-msg 钩子自动校验；未启用钩子时提交后自查，不合规则 amend）
 git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 ```
 
@@ -54,9 +54,9 @@ git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 | probe 全套视觉 | 受影响步骤 | 无 | 是 | 是 |
 | UI 改后截图 | PR 正文附（模板强制） | 无 | 无 | 无 |
 | cargo audit | 无 | 是 | 是 | 是 |
-| secret-scan | 是（verify 每次调用） | 是（docs-lint job） | 无 | 无 |
+| secret-scan | 是（verify 每次调用；pre-commit 钩子扫暂存区） | 是（docs-lint job） | 无 | 无 |
 | 安装、卸载、升级冒烟 | 无 | 无 | 无 | 是 |
-| commitlint | 无 | 是（required） | 无 | 无 |
+| commitlint | 是（commit-msg 钩子） | 是（required） | 无 | 无 |
 
 ## 测试金字塔的四个抓手
 
