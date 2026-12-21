@@ -1,0 +1,14 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  release-placeholder:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "L4 release chain (NSIS installer, silent install/uninstall/upgrade smoke) is built in the release phase."
