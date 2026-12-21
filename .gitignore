@@ -1,0 +1,23 @@
+# 构建产物
+/target/
+
+# 临时区：一次性产物收口即删，不进仓库
+/.scratch/
+*.local
+
+# 会话记忆：本地状态，不进仓库
+/.workbuddy/
+
+# AI 代理本地状态（会话计划等）
+/.zcode/
+
+# 本机密钥与环境变量；依赖目录；日志
+.env
+.env.*
+/node_modules/
+*.log
+
+# 系统文件
+Thumbs.db
+desktop.ini
+.DS_Store

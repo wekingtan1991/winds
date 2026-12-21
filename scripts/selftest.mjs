@@ -1,0 +1,254 @@
+#!/usr/bin/env node
+// Self-test for the zero-dependency script logic: the docs-lint engine
+// (scripts/lib/docs-lint.mjs), the commit-lint engine (scripts/lib/commit-lint.mjs)
+// and the verify mapping (scripts/lib/verify.mjs).
+// Also enforces reverse completeness: every registered lint rule must be
+// exercised by at least one assertion here. Run: node scripts/selftest.mjs
+import { isMergeMessage, validateCommitMessage, validateSubject } from './lib/commit-lint.mjs';
+import { lintDoc, slugify, headingSlugs, RULES, CONFIG } from './lib/docs-lint.mjs';
+import { findNonAscii } from './lib/ps1-lint.mjs';
+import { plan } from './lib/verify.mjs';
+
+let passed = 0;
+const failures = [];
+const coveredRules = new Set();
+
+function check(name, cond, detail) {
+  if (cond) {
+    passed++;
+  } else {
+    failures.push(`${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+function lint(docPath, text, files = {}) {
+  const resolvers = {
+    exists: (rel) => rel === docPath || Object.hasOwn(files, rel),
+    slugs: (rel) => (Object.hasOwn(files, rel) ? headingSlugs(files[rel]) : new Set()),
+  };
+  const violations = lintDoc({ path: docPath, text }, resolvers);
+  for (const v of violations) coveredRules.add(v.rule);
+  return violations;
+}
+
+function countOf(violations, rule) {
+  return violations.filter((v) => v.rule === rule).length;
+}
+
+/** Assert that a document produces exactly `expected` violations of `rule`. */
+function expectRule(name, rule, docPath, text, expected, files) {
+  coveredRules.add(rule);
+  const got = countOf(lint(docPath, text, files), rule);
+  check(name, got === expected, `expected ${expected} violation(s) of ${rule}, got ${got}`);
+}
+
+// --- slugify (GitHub-compatible anchors, CJK preserved) ---------------------
+check('slug: chinese heading', slugify('分步') === '分步', slugify('分步'));
+check('slug: numbered heading', slugify('1. 五层总表') === '1-五层总表', slugify('1. 五层总表'));
+check('slug: ascii+CJK lowercased', slugify('L0 内环') === 'l0-内环', slugify('L0 内环'));
+check('slug: dots stripped', slugify('Node.js') === 'nodejs', slugify('Node.js'));
+check('slug: punctuation to double dash', slugify('A — B') === 'a--b', slugify('A — B'));
+
+// --- lead -------------------------------------------------------------------
+expectRule('lead: ok page', 'lead', 'docs/a.md', '# 标题\n\n这是导语。\n\n## 小节\n\n正文。\n', 0);
+expectRule('lead: missing after H1', 'lead', 'docs/a.md', '# 标题\n\n## 小节\n\n正文。\n', 1);
+expectRule('lead: too long', 'lead', 'docs/a.md', `# 标题\n\n${'字'.repeat(CONFIG.leadMaxChars + 1)}\n`, 1);
+expectRule('lead: at limit', 'lead', 'docs/a.md', `# 标题\n\n${'字'.repeat(CONFIG.leadMaxChars)}\n`, 0);
+expectRule('lead: list before lead', 'lead', 'docs/a.md', '# 标题\n\n- 条目\n\n正文。\n', 1);
+expectRule('lead: alert before lead', 'lead', 'docs/a.md', '# 标题\n\n> [!NOTE]\n> 内容\n\n正文。\n', 1);
+
+// --- headings ---------------------------------------------------------------
+expectRule('headings: single H1 ok', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## 小节\n\n正文。\n', 0);
+expectRule('headings: two H1', 'headings', 'docs/a.md', '# 一\n\n导语。\n\n# 二\n', 1);
+expectRule('headings: starts at H2', 'headings', 'docs/a.md', '## 一\n\n导语。\n', 2);
+expectRule('headings: level skip', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n### 三级\n', 1);
+expectRule('headings: depth beyond 4', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## 二\n\n### 三\n\n#### 四\n\n##### 五\n', 1);
+expectRule('headings: duplicate name', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## 同名\n\n## 同名\n', 1);
+expectRule('headings: trailing punctuation', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## 结尾。\n', 1);
+expectRule('headings: link inside heading', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## 看[文档](b.md)\n', 1);
+expectRule('headings: whole-bold heading', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## **加粗**\n', 1);
+expectRule('headings: mixed numbering', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## 1. 甲\n\n## 乙\n', 1);
+expectRule('headings: numbering gap', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## 1. 甲\n\n## 3. 丙\n', 1);
+expectRule('headings: numbered steps ok', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## 1. 甲\n\n## 2. 乙\n\n## 3. 丙\n', 0);
+expectRule('headings: H1 excluded from sibling numbering', 'headings', 'docs/a.md', '# 标题\n\n导语。\n\n## 1. 甲\n\n### 裸小节\n\n## 2. 乙\n', 0);
+
+// --- wording ----------------------------------------------------------------
+expectRule('wording: pronoun in prose', 'wording', 'docs/a.md', '# 标题\n\n你可以这样操作。\n', 1);
+expectRule('wording: colloquial term', 'wording', 'docs/a.md', '# 标题\n\n这个任务很容易搞定。\n', 1);
+expectRule('wording: repeated word counts', 'wording', 'docs/a.md', '# 标题\n\n其实这个其实那个。\n', 2);
+expectRule('wording: fenced code exempt', 'wording', 'docs/a.md', '# 标题\n\n导语。\n\n```text\n你\n```\n', 0);
+expectRule('wording: inline code exempt', 'wording', 'docs/a.md', '# 标题\n\n运行 `echo 你好` 命令。\n', 0);
+
+// --- links ------------------------------------------------------------------
+const LINK_FILES = { 'docs/b.md': '# 目标\n\n正文。\n' };
+expectRule('links: ok relative', 'links', 'docs/a.md', '# 标题\n\n导语见[目标](b.md)。\n', 0, LINK_FILES);
+expectRule('links: missing file', 'links', 'docs/a.md', '# 标题\n\n见[页面](missing.md)。\n', 1, LINK_FILES);
+expectRule('links: ok anchor', 'links', 'docs/a.md', '# 标题\n\n见[目标](b.md#目标)。\n', 0, LINK_FILES);
+expectRule('links: missing anchor', 'links', 'docs/a.md', '# 标题\n\n见[目标](b.md#不存在)。\n', 1, LINK_FILES);
+expectRule('links: self anchor ok', 'links', 'docs/a.md', '# 标题\n\n导语。\n\n## 分步\n\n见[分步](#分步)。\n', 0);
+expectRule('links: self anchor missing', 'links', 'docs/a.md', '# 标题\n\n导语。\n\n见[无](#不存在)。\n', 1);
+expectRule('links: banned text 这里', 'links', 'docs/a.md', '# 标题\n\n说明见[这里](b.md)。\n', 1, LINK_FILES);
+expectRule('links: external skipped for existence', 'links', 'docs/a.md', '# 标题\n\n见 [Diátaxis](https://diataxis.fr/)。\n', 0);
+expectRule('links: fenced code exempt', 'links', 'docs/a.md', '# 标题\n\n导语。\n\n```text\n[页面](missing.md)\n```\n', 0);
+expectRule('links: inline code exempt', 'links', 'docs/a.md', '# 标题\n\n示例 `[页面](missing.md)` 不算链接。\n', 0);
+expectRule('links: parent-relative path', 'links', 'docs/guide/c.md', '# 标题\n\n见[目标](../b.md)。\n', 0, { 'docs/b.md': '# 目标\n' });
+expectRule('dup-link: twice in one paragraph', 'dup-link', 'docs/a.md', '# 标题\n\n先看[目标](b.md)，再看[目标](b.md)。\n', 1, LINK_FILES);
+expectRule('dup-link: separate paragraphs ok', 'dup-link', 'docs/a.md', '# 标题\n\n先看[目标](b.md)。\n\n再看[目标](b.md)。\n', 0, LINK_FILES);
+
+// --- filename ---------------------------------------------------------------
+expectRule('filename: bad file name', 'filename', 'docs/Bad_Name.md', '# 标题\n\n导语。\n', 1);
+expectRule('filename: bad dir name', 'filename', 'docs/Guide/x.md', '# 标题\n\n导语。\n', 1);
+expectRule('filename: README exempt', 'filename', 'docs/README.md', '# 标题\n\n导语。\n', 0);
+expectRule('filename: root README out of rule', 'filename', 'README.md', '# 标题\n\n导语。\n', 0);
+
+// --- disable-comment --------------------------------------------------------
+expectRule('disable: without reason flagged', 'disable-comment', 'docs/a.md', '<!-- docs-lint disable=wording -->\n\n# 标题\n\n你可以这样操作。\n', 1);
+expectRule('disable: unknown rule id', 'disable-comment', 'docs/a.md', '<!-- docs-lint disable=nonexistent 原因 -->\n\n# 标题\n\n导语。\n', 1);
+expectRule('disable: suppresses within range', 'wording', 'docs/a.md', '<!-- docs-lint disable=wording 引用禁词原文 -->\n\n# 标题\n\n你可以这样操作。\n\n<!-- docs-lint enable=wording -->\n\n你不再被豁免。\n', 1);
+
+// --- verify plan() ----------------------------------------------------------
+function stepSummary(files) {
+  return plan(files).map((step) =>
+    step.type === 'command' ? `${step.cmd} ${step.args.join(' ')}` : `note:${step.message.slice(0, 12)}`
+  );
+}
+check(
+  'plan: docs file maps to docs-lint + manual note',
+  JSON.stringify(stepSummary(['docs/a.md'])) ===
+    JSON.stringify(['node scripts/docs-lint.mjs docs/a.md', 'note:文档改动：docs-li']),
+  JSON.stringify(stepSummary(['docs/a.md']))
+);
+check(
+  'plan: multiple docs files share one docs-lint call',
+  JSON.stringify(stepSummary(['docs/a.md', 'docs/b.md'])) ===
+    JSON.stringify(['node scripts/docs-lint.mjs docs/a.md docs/b.md', 'note:文档改动：docs-li']),
+  JSON.stringify(stepSummary(['docs/a.md', 'docs/b.md']))
+);
+check(
+  'plan: AGENTS.md maps to note only',
+  plan(['AGENTS.md']).every((step) => step.type === 'note') && plan(['AGENTS.md']).length === 1,
+  JSON.stringify(stepSummary(['AGENTS.md']))
+);
+check(
+  'plan: docs/AGENTS.md maps to note only',
+  plan(['docs/AGENTS.md']).length === 1 && plan(['docs/AGENTS.md'])[0].type === 'note',
+  JSON.stringify(stepSummary(['docs/AGENTS.md']))
+);
+check(
+  'plan: GLOSSARY.md maps to glossary note',
+  plan(['GLOSSARY.md']).length === 1 && plan(['GLOSSARY.md'])[0].type === 'note',
+  JSON.stringify(stepSummary(['GLOSSARY.md']))
+);
+check(
+  'plan: script maps to node --check + selftest',
+  JSON.stringify(stepSummary(['scripts/foo.mjs'])) ===
+    JSON.stringify(['node --check scripts/foo.mjs', 'node scripts/selftest.mjs']),
+  JSON.stringify(stepSummary(['scripts/foo.mjs']))
+);
+check(
+  'plan: two scripts dedupe selftest',
+  JSON.stringify(stepSummary(['scripts/a.mjs', 'scripts/b.mjs'])) ===
+    JSON.stringify(['node --check scripts/a.mjs', 'node --check scripts/b.mjs', 'node scripts/selftest.mjs']),
+  JSON.stringify(stepSummary(['scripts/a.mjs', 'scripts/b.mjs']))
+);
+check(
+  'plan: ps1 maps to ps1-ascii',
+  JSON.stringify(stepSummary(['tools/x.ps1'])) === JSON.stringify(['node scripts/ps1-ascii.mjs tools/x.ps1']),
+  JSON.stringify(stepSummary(['tools/x.ps1']))
+);
+check(
+  'plan: rust crate maps to cargo test',
+  JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs'])) === JSON.stringify(['cargo test -p winds-core']),
+  JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs']))
+);
+check(
+  'plan: src-gpui maps to cargo check -p winds',
+  JSON.stringify(stepSummary(['src-gpui/main.rs'])) === JSON.stringify(['cargo check -p winds']),
+  JSON.stringify(stepSummary(['src-gpui/main.rs']))
+);
+check(
+  'plan: Cargo.toml maps to workspace check',
+  JSON.stringify(stepSummary(['Cargo.toml'])) === JSON.stringify(['cargo check --workspace']),
+  JSON.stringify(stepSummary(['Cargo.toml']))
+);
+check(
+  'plan: locales maps to note only',
+  plan(['locales/zh-CN/x.json']).length === 1 && plan(['locales/zh-CN/x.json'])[0].type === 'note',
+  JSON.stringify(stepSummary(['locales/zh-CN/x.json']))
+);
+check(
+  'plan: unmapped path maps to note only',
+  plan(['start.bat']).length === 1 && plan(['start.bat'])[0].type === 'note',
+  JSON.stringify(stepSummary(['start.bat']))
+);
+let threw = false;
+try {
+  plan(['crates/unknown/src/lib.rs']);
+} catch {
+  threw = true;
+}
+check('plan: unknown crate throws', threw);
+
+// --- commit-lint engine -----------------------------------------------------
+function expectCommit(name, fn, text, rule, expected) {
+  const got = fn(text).filter((violation) => violation.rule === rule).length;
+  check(name, got === expected, `expected ${expected} ${rule} violation(s), got ${got}`);
+}
+
+expectCommit(
+  'commit: valid message',
+  validateCommitMessage,
+  'feat(core): 支持分页枚举\n\n正文说明。\n',
+  'format',
+  0
+);
+expectCommit('commit: valid message without body', validateCommitMessage, 'feat(core): 支持分页枚举', 'breaking', 0);
+expectCommit('commit: unknown type', validateCommitMessage, 'build: 重新组织依赖', 'format', 1);
+expectCommit('commit: missing colon', validateCommitMessage, 'feat(core) 支持分页', 'format', 1);
+expectCommit('commit: empty subject', validateCommitMessage, 'feat(core):', 'format', 1);
+expectCommit('commit: no scope ok', validateCommitMessage, 'fix: 修复选区越界', 'format', 0);
+expectCommit('commit: bang without footer', validateCommitMessage, 'feat!: 重构数据契约\n\n说明。\n', 'breaking', 1);
+expectCommit(
+  'commit: footer without bang',
+  validateCommitMessage,
+  'feat: 重构数据契约\n\nBREAKING CHANGE: 字段改名\n',
+  'breaking',
+  1
+);
+expectCommit(
+  'commit: bang with footer ok',
+  validateCommitMessage,
+  'feat!: 重构数据契约\n\nBREAKING CHANGE: 字段改名\n',
+  'breaking',
+  0
+);
+expectCommit('commit: CRLF normalized', validateCommitMessage, 'feat(core): 支持分页\r\n\r\n正文。\r\n', 'format', 0);
+expectCommit('subject: valid PR title', validateSubject, 'feat(gpui): 文件列表虚拟化', 'format', 0);
+expectCommit('subject: plain title rejected', validateSubject, '更新一些文件', 'format', 1);
+check('merge: merge commit detected', isMergeMessage('Merge pull request #3 from a/b\n\n正文') === true);
+check('merge: normal commit not merge', isMergeMessage('feat: 正常提交') === false);
+
+// --- ps1-ascii engine -------------------------------------------------------
+check('ps1: ascii ok', findNonAscii('param([string]$Path)\r\nWrite-Host $Path\r\n').length === 0);
+const ps1Hits = findNonAscii('# 清理临时目录\nWrite-Host "完成"\n');
+check(
+  'ps1: non-ascii per line',
+  ps1Hits.length === 2 && ps1Hits[0].line === 1 && ps1Hits[1].line === 2,
+  JSON.stringify(ps1Hits)
+);
+check('ps1: column reported', findNonAscii('x y 中文')[0].column === 5);
+
+// --- rule coverage (reverse completeness) -----------------------------------
+const missingCoverage = RULES.map((rule) => rule.id).filter((id) => !coveredRules.has(id));
+check(
+  'coverage: every lint rule has at least one assertion',
+  missingCoverage.length === 0,
+  `rules without coverage: ${missingCoverage.join(', ') || 'none'}`
+);
+
+if (failures.length > 0) {
+  console.error(`selftest: ${failures.length} of ${passed + failures.length} checks failed:`);
+  for (const failure of failures) console.error(`  - ${failure}`);
+  process.exit(1);
+}
+console.log(`selftest: ${passed} checks passed.`);
