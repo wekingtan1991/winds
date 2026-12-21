@@ -31,7 +31,7 @@
 | `node scripts/selftest.mjs` | 脚本自检：各 lint 引擎、secret-scan 引擎与 verify 映射 |
 | `node scripts/commit-lint.mjs <消息文件…>`、`--git-log <范围>`、`--title <文本>` | 校验提交信息符合 Conventional Commits |
 | `node scripts/ps1-ascii.mjs <文件…>` | 校验 PowerShell 脚本为纯 ASCII |
-| `node scripts/secret-scan.mjs [<文件…>]` | 敏感信息扫描；无参数时扫描全部已跟踪文件 |
+| `node scripts/secret-scan.mjs [<文件…>]`、`--staged`、`--diff <范围>` | 敏感信息扫描；无参数时扫描全部已跟踪文件，`--staged` 扫暂存区内容，`--diff` 扫区间内提交新增的行 |
 | `node scripts/module-cycles.mjs` | 检查 crate 顶层模块之间的依赖环 |
 | `start.bat` | 启动 dev-watch 的自动重建循环 |
 | `node scripts/dev-hold.mjs on [原因]`、`off`、`status` | 暂停、恢复或查看自动重建 |

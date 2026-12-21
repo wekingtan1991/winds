@@ -8,7 +8,7 @@
 import { isMergeMessage, validateCommitMessage, validateSubject } from './lib/commit-lint.mjs';
 import { lintDoc, slugify, headingSlugs, RULES, CONFIG } from './lib/docs-lint.mjs';
 import { findNonAscii } from './lib/ps1-lint.mjs';
-import { ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
+import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
 
 let passed = 0;
@@ -315,6 +315,29 @@ check(
   JSON.stringify(identities) ===
     JSON.stringify(['12345678+zhangsan@example.com', 'Zhang San-dev', '12345678', 'zhangsan']),
   JSON.stringify(identities)
+);
+
+// Lines a commit range added: the input of `secret-scan --diff`.
+const added = addedLinesFromDiff(
+  [
+    '+++ b/new.mjs', '@@ -1 +1,2 @@', '-old', '+const a = 2;', '+const b = 3;',
+    '+++ /dev/null', '@@ -1 +0,0 @@', '-removed',
+    '+++ b/two.txt', '@@ -10,0 +11 @@', '+first', '\\ No newline at end of file', '@@ -20,0 +22,2 @@', '+third', '+fourth',
+  ].join('\n')
+);
+check(
+  'diff: added lines per file with their new-side numbers',
+  JSON.stringify(added) ===
+    JSON.stringify([
+      { file: 'new.mjs', text: 'const a = 2;\nconst b = 3;', lineNumbers: [1, 2] },
+      { file: 'two.txt', text: 'first\nthird\nfourth', lineNumbers: [11, 22, 23] },
+    ]),
+  JSON.stringify(added)
+);
+check('diff: empty diff adds nothing', addedLinesFromDiff('').length === 0);
+check(
+  'diff: a token on an added line is a hit',
+  scanText(addedLinesFromDiff(['+++ b/config.env', '@@ -0,0 +1 @@', `+TOKEN=${cat('gh', 'p_', 'A'.repeat(36))}`].join('\n'))[0].text).length === 1
 );
 
 // --- rule coverage (reverse completeness) -----------------------------------
