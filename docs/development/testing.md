@@ -15,7 +15,7 @@
 | L4 release | tag | 干净双架构构建、NSIS 安装包校验、静默安装、卸载与升级冒烟（工作流当前为占位） | 只在发版存在 | 阻塞发版 |
 
 - L1 按改动面选择检查集，不做每次全量；UI 票额外运行 `node tools/winds-probe/ui-smoke.mjs --steps <受影响步骤>`，探针接入前该命令仍是占位。
-- L2 在 Windows 上运行 fmt、clippy 与测试；macOS 只对 `winds-core`、`winds-view-logic`、`winds-app` 运行 clippy。工作流使用 rust-cache 缓存，并用 concurrency 取消同组旧任务。
+- L2 在 Windows 上运行 fmt、clippy 与测试；Linux 上只对 `winds-core`、`winds-view-logic`、`winds-app` 运行 macOS target 的 clippy。工作流使用 rust-cache 缓存，并用 concurrency 取消同组旧任务。
 - nextest 版本在 ci.yml 精确锁版（0.x 精确锁版纪律的季度审查范围）；本地 L1 提交前仍用 `cargo test`，无需安装 nextest。commit-lint 同时校验 PR 内提交信息与 PR 标题，merge 提交跳过。
 - FS 测试临时目录统一用 `tempfile` dev-dependency（`winds-core`）；Drop 自动清理，断言失败路径同样清理。
 - docs-only 直推 main 的提交不经过 commit-lint job（该 job 仅 PR 触发），由 `commit-msg` 钩子把关；未启用钩子时靠提交前清单第 6 步自查。
@@ -57,6 +57,7 @@ git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 | secret-scan | 是（verify 每次调用；pre-commit 钩子扫暂存区） | 是（docs-lint job） | 无 | 无 |
 | 安装、卸载、升级冒烟 | 无 | 无 | 无 | 是 |
 | commitlint | 是（commit-msg 钩子） | 是（required） | 无 | 无 |
+| workflow-lint | 是（verify 每次调用） | 是（docs-lint job） | 无 | 无 |
 
 ## 测试金字塔的四个抓手
 

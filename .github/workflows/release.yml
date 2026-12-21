@@ -6,9 +6,14 @@ on:
       - "v*"
   workflow_dispatch:
 
+# Nothing here writes to the repository: the token only needs to read it.
+permissions:
+  contents: read
+
 jobs:
   release-placeholder:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned like ci.yml; see the note there.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: echo "L4 release chain (NSIS installer, silent install/uninstall/upgrade smoke) is built in the release phase."

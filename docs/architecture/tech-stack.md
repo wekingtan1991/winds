@@ -19,7 +19,7 @@
 - 起步不 vendor；只有被上游缺陷阻断时才建立 `vendor/` 并逐条登记补丁与移除条件。
 - 工程胶水不引入 pnpm 或 `node_modules`，脚本只用 Node 内置模块。
 - 新增依赖属于需要用户逐项拍板的事项。
-- 已接入依赖清单（季度审查盘点对象）：工具 `cargo-nextest`（版本锁在 `ci.yml`）；dev-dependency `tempfile`（`winds-core`，FS 测试临时目录）与 `futures-lite`（`winds-app`，异步测试驱动，见 ADR-0007）。版本以各 `Cargo.toml` 的精确锁版为准，本页不复制版本号。
+- 已接入依赖清单（季度审查盘点对象）：工具 `cargo-nextest`（版本锁在 `ci.yml`）；CI 使用的 GitHub Actions（固定到完整 commit SHA，规则见 `.github/AGENTS.md`）；dev-dependency `tempfile`（`winds-core`，FS 测试临时目录）与 `futures-lite`（`winds-app`，异步测试驱动，见 ADR-0007）。版本以各 `Cargo.toml` 的精确锁版与各 workflow 的 SHA 注释为准，本页不复制版本号。
 - 已拍板、尚未接入：`thiserror`（领域错误枚举，见[编码规范](../coding-standards.md)的「错误处理」）；接入时精确锁版并纳入季度审查。
 
 ## 参考

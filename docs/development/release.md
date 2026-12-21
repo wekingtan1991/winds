@@ -8,13 +8,15 @@
 
 | 工作流 | 触发条件 | 当前内容 |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | `pull_request`、push 到 `main` | Windows 运行 fmt、clippy、nextest；macOS 检查三个逻辑 crate；另有 commit-lint 与 docs-lint job；带 concurrency |
+| `.github/workflows/ci.yml` | `pull_request`、push 到 `main` | Windows 运行 fmt、clippy、nextest；Linux 上对 macOS target 检查三个逻辑 crate；另有 commit-lint 与 docs-lint job；带 concurrency |
 | `.github/workflows/nightly.yml` | 每日定时与 `workflow_dispatch` | release 构建与全量测试；fps 门禁、探针全套与 `cargo audit` 尚未接入 |
 | `.github/workflows/release.yml` | 推送 `v*` 标签与 `workflow_dispatch` | echo 占位；没有构建、安装包或发布步骤 |
 
-`ci.yml` 在 Windows 上运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo nextest run --workspace`；另有 `commit-lint` job（校验 PR 内提交信息与 PR 标题）与 `docs-lint` job（敏感信息扫描、脚本自检与文档检查）。
+`ci.yml` 在 Windows 上运行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 `cargo nextest run --workspace`；另有 `commit-lint` job（校验 PR 内提交信息与 PR 标题）与 `docs-lint` job（敏感信息扫描、脚本自检、workflow 检查与文档检查）。
 
-macOS runner 对 `winds-core`、`winds-view-logic`、`winds-app` 运行 `cargo clippy --target aarch64-apple-darwin`，并取消同组旧任务。
+Linux runner 对 `winds-core`、`winds-view-logic`、`winds-app` 运行 `cargo clippy --target aarch64-apple-darwin`，并取消同组旧任务。检查范围由目标 triple 决定，与主机系统无关；放在 Linux 上是因为 macOS runner 常因容量排队。
+
+三条工作流都把 `permissions` 限定为 `contents: read`。全部 action 固定到完整 commit SHA，版本写在行尾注释里，季度审查时手工更新，不接 Dependabot；盘点清单见[技术栈](../architecture/tech-stack.md)的「依赖约束」。
 
 CI 当前未接入 `cargo audit`；nextest 与 commit-lint 已接入，检查分层见[测试分层](testing.md)。
 

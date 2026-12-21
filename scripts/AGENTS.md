@@ -9,6 +9,8 @@
 - `commit-lint.mjs`：提交信息校验入口，支持消息文件、`--git-log <范围>`（跳过 merge 提交）、`--stdin`（管道单条消息）、`--title <文本>` 与 `--title-env <变量>`（PR 标题）；CI 的 commit-lint job 调用它。
 - `lib/ps1-lint.mjs`：PowerShell 脚本 ASCII 检查纯引擎；规则背景见 `tools/AGENTS.md`。
 - `ps1-ascii.mjs`：ASCII 检查入口；`verify.mjs` 把 `.ps1` 改动映射到这里。
+- `lib/workflow-lint.mjs`：workflow 检查纯引擎（一行两个映射、action 未固定到完整 commit SHA）；不是 YAML 解析器，规则镜像 `.github/AGENTS.md`。
+- `workflow-lint.mjs`：检查入口，无参数时检查 `.github/workflows/` 下全部文件；`verify.mjs` 把 workflow 改动映射到这里，CI 的 docs-lint job 也运行它。
 - `lib/secret-scan.mjs`：敏感信息扫描纯引擎；凭据规则覆盖常用令牌家族，隐私规则对齐 `docs/development/security.md` 的「日志与隐私」，身份值由调用方运行时传入。
 - `secret-scan.mjs`：扫描入口，三种来源：无参数时扫描全部已跟踪文件，显式传文件时只扫这些文件，`--staged` 扫暂存区内容，`--diff <范围>` 扫区间内各提交新增的行。输出只含位置、规则与长度，不回显命中原文；`verify.mjs`、CI 的 docs-lint job 与 git 钩子调用它。
 - `lib/git-hooks.mjs`：git 钩子的纯逻辑（docs-only 判定、`pre-push` 输入解析、暂存脚本分组）；docs-only 的定义以 `docs/coding-standards.md`「Commit 规范」为准，改一处须同步另一处。

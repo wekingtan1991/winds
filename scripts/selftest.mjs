@@ -11,6 +11,7 @@ import { findNonAscii } from './lib/ps1-lint.mjs';
 import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.mjs';
 import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
+import { nestedMappingLines, unpinnedActions } from './lib/workflow-lint.mjs';
 
 let passed = 0;
 const failures = [];
@@ -167,6 +168,12 @@ check(
   'plan: ps1 maps to ps1-ascii',
   JSON.stringify(stepSummary(['tools/x.ps1'])) === JSON.stringify([SECRET, 'node scripts/ps1-ascii.mjs tools/x.ps1']),
   JSON.stringify(stepSummary(['tools/x.ps1']))
+);
+check(
+  'plan: workflow maps to workflow-lint',
+  JSON.stringify(stepSummary(['.github/workflows/ci.yml'])) ===
+    JSON.stringify([SECRET, 'node scripts/workflow-lint.mjs .github/workflows/ci.yml']),
+  JSON.stringify(stepSummary(['.github/workflows/ci.yml']))
 );
 check(
   'plan: rust crate maps to cargo test',
@@ -367,6 +374,29 @@ check(
   'syntax checks: staged scripts split by kind',
   JSON.stringify(syntaxCheckFiles(['scripts/a.mjs', 'tools/b.ps1', 'docs/c.md', 'lib/d.js'])) ===
     JSON.stringify({ mjs: ['scripts/a.mjs', 'lib/d.js'], ps1: ['tools/b.ps1'] })
+);
+
+// --- workflow-lint engine ---------------------------------------------------
+const nested = ['jobs:', 'permissions: contents: read', '  - run: echo "Error: x"', '  # a: b: c', "  - run: 'a: b'"].join('\n');
+check(
+  'workflow: two mappings on one line',
+  JSON.stringify(nestedMappingLines(nested)) === '[2]',
+  JSON.stringify(nestedMappingLines(nested))
+);
+const uses = [
+  '- uses: actions/checkout@v4 # v4',
+  '- uses: owner/action@1234567',
+  '- uses: ./local',
+  '- uses: a/b@0123456789abcdef0123456789abcdef01234567 # v1',
+].join('\n');
+check(
+  'workflow: actions must be pinned to a full SHA',
+  JSON.stringify(unpinnedActions(uses)) ===
+    JSON.stringify([
+      { line: 1, ref: 'actions/checkout@v4' },
+      { line: 2, ref: 'owner/action@1234567' },
+    ]),
+  JSON.stringify(unpinnedActions(uses))
 );
 
 // --- rule coverage (reverse completeness) -----------------------------------

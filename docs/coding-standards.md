@@ -136,6 +136,7 @@
 | `cargo clippy` | Rust 惯用法、常见逻辑错误与性能陷阱 | `cargo clippy --workspace --all-targets -- -D warnings` |
 | `missing_docs`（rustc lint） | `pub` 项缺 `///` doc comment，含结构体字段 | workspace lints，随 clippy 的 `-D warnings` 一起生效 |
 | `node scripts/ps1-ascii.mjs` | PowerShell 脚本纯 ASCII | verify 已把 `.ps1` 改动映射到该脚本 |
+| `node scripts/workflow-lint.mjs` | workflow 文件里一行两个映射的写法、action 未固定到完整 commit SHA | verify 已把 `.github/workflows/` 下 `.yml` 的改动映射到该脚本；它不是完整的 YAML 校验，那部分仍以 GitHub 为准 |
 
 - **警告即错误**：clippy 用 `-D warnings`，警告债不滚雪球。
 - 明确不在机器覆盖内的条款才进入人工评审，不存在既非机器判、又不人工判的悬空规则。

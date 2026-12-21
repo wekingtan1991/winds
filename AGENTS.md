@@ -72,7 +72,7 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 | 界面样式 / 布局 | 复用 dev 构建，核对受影响画面与相关 probe 步骤 |
 | 广泛变更 / 发布前 | 才跑完整的提交前清单（fmt、clippy、全量测试） |
 
-- `node scripts/verify.mjs <文件…>` 按文件映射最小检查集（`--plan` 只列不跑），已实测；每次调用先对全部已跟踪文件跑一次 `node scripts/secret-scan.mjs`，再按当前映射：`crates/` 下 Rust 改 → `cargo test -p <crate>`，`src-gpui` → `cargo check -p winds`，`scripts/`、`tools/` 下 `.mjs` → `node --check` 加 `node scripts/selftest.mjs`，`scripts/`、`tools/` 下 `.ps1` → `node scripts/ps1-ascii.mjs`，`Cargo.toml`、`resources/` → `cargo check --workspace`，`docs/` 与根 `README.md` → `node scripts/docs-lint.mjs`，其余文档与各级 `AGENTS.md` → 无自动检查、脚本输出手工核对提示。新增目录时同步改脚本映射。
+- `node scripts/verify.mjs <文件…>` 按文件映射最小检查集（`--plan` 只列不跑），已实测；每次调用先对全部已跟踪文件跑一次 `node scripts/secret-scan.mjs`，再按当前映射：`crates/` 下 Rust 改 → `cargo test -p <crate>`，`src-gpui` → `cargo check -p winds`，`scripts/`、`tools/` 下 `.mjs` → `node --check` 加 `node scripts/selftest.mjs`，`scripts/`、`tools/` 下 `.ps1` → `node scripts/ps1-ascii.mjs`，`.github/workflows/` 下的 `.yml` → `node scripts/workflow-lint.mjs`，`Cargo.toml`、`resources/` → `cargo check --workspace`，`docs/` 与根 `README.md` → `node scripts/docs-lint.mjs`，其余文档与各级 `AGENTS.md` → 无自动检查、脚本输出手工核对提示。新增目录时同步改脚本映射。
 - 已有检查覆盖当前改动时复用结果；后续只改文档、注释或提交信息时不重跑代码检查。完整检查只用于用户明确要求全检、正式发布前，或公共接口 / 数据格式 / 依赖 / 构建链广泛变更。
 - 验证通过后即可收尾，回复简要说明实际完成的验证及与本次改动直接相关的遗漏。
 
