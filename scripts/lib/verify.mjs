@@ -89,6 +89,11 @@ export function plan(files) {
   }
 
   const commands = [];
+  // Every run first scans the whole tree for secrets and identity values: it is
+  // cheap, and a secret is not tied to whichever files happen to be listed.
+  if (files.length > 0) {
+    commands.push({ type: 'command', cmd: 'node', args: ['scripts/secret-scan.mjs'], files: ['(全部已跟踪文件)'] });
+  }
   if (docFiles.length) {
     commands.push({ type: 'command', cmd: 'node', args: ['scripts/docs-lint.mjs', ...docFiles], files: [...docFiles] });
   }

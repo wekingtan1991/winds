@@ -1,0 +1,159 @@
+// Pure secret and privacy scanning engine. No I/O here: scripts/secret-scan.mjs
+// reads files and local identity values, then calls scanText(). Credential rules
+// cover the token families this project is likely to handle plus catch-alls for
+// unknown shapes; privacy rules mirror the last bullet of
+// docs/development/security.md「日志与隐私」.
+
+/** Inline marker that exempts its line from every rule; it stays visible in diffs. */
+export const ALLOW_MARKER = 'secret-scan:allow';
+
+// High-entropy runs must be at least this long and average at least this many
+// bits per character. Hex hashes top out at 4 bits, so they never qualify.
+const ENTROPY_MIN_LENGTH = 32;
+const ENTROPY_MIN_BITS = 4.5;
+
+// Identity values that name a role or a tool rather than a person; matching
+// them would flag ordinary documentation.
+const GENERIC_IDENTITIES = new Set([
+  'user', 'users', 'admin', 'administrator', 'root', 'git', 'runner', 'runneradmin',
+  'github', 'github-actions', 'winds', 'node', 'main', 'master', 'test', 'default', 'home',
+]);
+
+// Addresses that carry no identifying information.
+const HARMLESS_IPV4 = new Set(['127.0.0.1', '0.0.0.0', '255.255.255.255']);
+
+function entropy(text) {
+  const counts = new Map();
+  for (const ch of text) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let bits = 0;
+  for (const count of counts.values()) {
+    const p = count / text.length;
+    bits -= p * Math.log2(p);
+  }
+  return bits;
+}
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Word lists shared by rules whose alternatives would not fit on one line.
+const SECRET_WORDS = 'password|passwd|secret|api[_-]?key|access[_-]?key|auth[_-]?token|client[_-]?secret|private[_-]?key';
+const QUERY_WORDS = 'access_token|apikey|api_key|secret|sig|signature|password|token';
+
+export const RULES = Object.freeze([
+  // Credential families. Order matters: a specific rule claims a span before the
+  // catch-alls see it.
+  { id: 'private-key', hint: '私钥块', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g },
+  { id: 'github-token', hint: 'GitHub 令牌', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b/g },
+  { id: 'openai-style-key', hint: 'OpenAI 风格密钥', re: /\bsk-(?:ant-|or-v1-|proj-)?[A-Za-z0-9_-]{20,}\b/g },
+  { id: 'aws-access-key', hint: 'AWS 访问密钥', re: /\b(?:AKIA|ASIA)[0-9A-F]{16}\b/g },
+  { id: 'linear-key', hint: 'Linear API 密钥', re: /\blin_api_[A-Za-z0-9_]{16,}\b/g },
+  { id: 'zhipu-key', hint: '智谱 API 密钥', re: /(?<![0-9A-Fa-f])[0-9a-f]{32}\.[A-Za-z0-9]{16}(?![A-Za-z0-9])/g },
+  { id: 'jwt', hint: 'JWT', re: /(?<![\w-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![\w.-])/g },
+  { id: 'url-credentials', hint: 'URL 内嵌账号密码', re: /[a-z][a-z0-9+.-]*:\/\/[^\s/:@"'`]+:[^\s/:@"'`]+@[A-Za-z0-9]/g },
+  { id: 'secret-in-query', hint: 'URL 查询串里的令牌', re: new RegExp(`[?&](?:${QUERY_WORDS})=[A-Za-z0-9._~+/=-]{8,}`, 'g') },
+  { id: 'secret-assignment', hint: '凭据字面量赋值', re: new RegExp(`\\b(?:${SECRET_WORDS})\\b["']?\\s*[:=]\\s*["'][^"'\\s]{8,}["']`, 'gi') },
+  // Privacy red line. identity-literal has no static pattern: scanText() builds
+  // it from the identity values passed by the caller.
+  { id: 'identity-literal', hint: '本机身份值', re: null },
+  { id: 'profile-path', hint: '用户目录绝对路径', re: /(?<![A-Za-z0-9_%$])[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^\s"'<>|*?)]+/g },
+  { id: 'unc-path', hint: 'UNC 路径', re: /\\\\[A-Za-z0-9][A-Za-z0-9_.-]*\\[A-Za-z0-9_$][^\s"'`<>|*?]*/g },
+  { id: 'mac-address', hint: 'MAC 地址', re: /(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])/g },
+  { id: 'ipv4-address', hint: 'IPv4 地址', exempt: HARMLESS_IPV4,
+    re: /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])/g },
+  { id: 'ipv6-address', hint: 'IPv6 地址', re: /(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f:])/g },
+  { id: 'phone-cn', hint: '手机号', re: /(?<![\d.])1[3-9]\d{9}(?![\d.])/g },
+  { id: 'id-card-cn', hint: '身份证号', re: /(?<!\d)[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dXx])/g },
+  { id: 'windows-sid', hint: 'Windows 域 SID', re: /(?<![A-Za-z0-9-])S-1-5-21-\d+(?:-\d+)+/g },
+  { id: 'machine-name', hint: '计算机名', re: /(?<![A-Za-z0-9])(?:DESKTOP|LAPTOP)-[A-Z0-9]{6,}(?![A-Za-z0-9])/g },
+  { id: 'product-key', hint: '产品密钥', test: (value) => /\d/.test(value),
+    re: /(?<![A-Z0-9])[A-Z0-9]{5}(?:-[A-Z0-9]{5}){4}(?![A-Z0-9])/g },
+  { id: 'high-entropy', hint: '高熵随机串', test: (value) => entropy(value) >= ENTROPY_MIN_BITS,
+    re: new RegExp(`[A-Za-z0-9+/=_-]{${ENTROPY_MIN_LENGTH},}`, 'g') },
+]);
+
+const RULE_BY_ID = new Map(RULES.map((rule) => [rule.id, rule]));
+
+/** Mask a hit for reporting: its length only. Even a prefix can narrow a value down. */
+export function mask(sample) {
+  return `${sample.length} 字符`;
+}
+
+/**
+ * Reduce what the machine knows about its user to the literals worth searching
+ * for. Values that are too short or generic are dropped so ordinary
+ * documentation does not trip the scanner.
+ * @param {{names?: string[], emails?: string[], username?: string, homeDir?: string,
+ *          hostname?: string}} source
+ * @returns {string[]} distinct identity literals, longest first
+ */
+export function identityValues({ names = [], emails = [], username = '', homeDir = '', hostname = '' } = {}) {
+  const values = new Set();
+  const keep = (raw) => {
+    const value = String(raw ?? '').trim();
+    if (!value || GENERIC_IDENTITIES.has(value.toLowerCase())) return;
+    const numericOnly = /^[\d.]+$/.test(value);
+    if (value.length < 4 || (numericOnly && value.length < 5)) return;
+    values.add(value);
+  };
+
+  for (const name of names) keep(name);
+  for (const email of emails) {
+    keep(email);
+    for (const part of email.split('@')[0].split(/[.+_-]/)) keep(part);
+  }
+  keep(username);
+  keep(homeDir.split(/[\\/]/).pop());
+  keep(hostname);
+
+  return [...values].sort((a, b) => b.length - a.length);
+}
+
+function identityPattern(identities) {
+  if (identities.length === 0) return null;
+  // Longest first so a value that extends another wins; boundaries keep short
+  // numeric values from matching inside longer numbers.
+  const source = identities.map(escapeRegExp).join('|');
+  return new RegExp(`(?<![A-Za-z0-9])(?:${source})(?![A-Za-z0-9])`, 'gi');
+}
+
+/**
+ * Scan one text for credentials and identity values.
+ * @param {string} text file content
+ * @param {{identities?: string[]}} options identity literals from identityValues()
+ * @returns {Array<{rule: string, line: number, column: number, sample: string}>}
+ *   one hit per non-overlapping match, 1-based positions, masked sample
+ */
+export function scanText(text, { identities = [] } = {}) {
+  const hits = [];
+  const identity = identityPattern(identities);
+  const rules = RULES.map((rule) =>
+    rule.id === 'identity-literal' && identity ? { ...rule, re: identity } : rule
+  );
+
+  text.split(/\r?\n/).forEach((line, index) => {
+    if (line.includes(ALLOW_MARKER)) return;
+    const spans = [];
+    for (const rule of rules) {
+      if (!rule.re) continue;
+      for (const match of line.matchAll(rule.re)) {
+        const value = match[0];
+        if (rule.exempt?.has(value)) continue;
+        if (rule.test && !rule.test(value)) continue;
+        const start = match.index;
+        const end = start + value.length;
+        // An earlier rule already reported this span (for example a token that
+        // is also a high-entropy run).
+        if (spans.some(([s, e]) => start >= s && end <= e)) continue;
+        spans.push([start, end]);
+        hits.push({ rule: rule.id, line: index + 1, column: start + 1, sample: mask(value) });
+      }
+    }
+  });
+
+  return hits.sort((a, b) => a.line - b.line || a.column - b.column || a.rule.localeCompare(b.rule));
+}
+
+/** Human-readable hint for a rule id. */
+export function ruleHint(ruleId) {
+  return RULE_BY_ID.get(ruleId)?.hint ?? ruleId;
+}
