@@ -6,7 +6,7 @@
 
 | 编号 | 决策 | 内容 |
 | --- | --- | --- |
-| [0001](0001-tech-stack.md) | 技术栈选择与 0.x 依赖豁免 | Rust + GPUI Kit、精确锁版、alpha 豁免与 spike 验收 |
+| [0001](0001-tech-stack.md) | 技术栈选择与 0.x 依赖豁免 | Rust + GPUI Kit、定版版本、精确锁版与依赖治理、spike 验收与实测 |
 | [0002](0002-shell-integration.md) | Shell 集成 | 裸文件系统枚举与自绘界面，只选择性调用 Shell API |
 | [0003](0003-visual-tokens.md) | 视觉 tokens 与主题约束 | 画布、四级 surface、发丝边框与渲染约束 |
 | [0004](0004-undo-semantics.md) | 撤销与事务语义 | 撤销范围、事务边界、Undo Scope 与覆盖暂存区 |

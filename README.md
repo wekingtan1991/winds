@@ -8,7 +8,7 @@ Windows 文件管理器：Rust + GPUI Kit 原生界面。仓库骨架已搭好�
 
 ## 当前构建状态
 
-`cargo test --workspace` 与 `cargo check --workspace` 可运行；宿主 `src-gpui` 仅为占位，GPUI 依赖待 spike 定版（ADR-0001）。
+`cargo test --workspace` 与 `cargo check --workspace` 可运行；宿主 `src-gpui` 仅为占位，GPUI 版本已定版（ADR-0001）、尚未接入。
 
 ## English
 

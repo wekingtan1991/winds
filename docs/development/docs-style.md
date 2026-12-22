@@ -224,7 +224,7 @@ set WINDS_LOCALE=zh-CN
 <details>
 <summary>为什么现在的宿主还不能显示窗口？</summary>
 
-宿主 `src-gpui` 仍是占位，GPUI 依赖待 spike 定版后接入。
+宿主 `src-gpui` 仍是占位，GPUI 版本已定版、尚未接入。
 
 </details>
 ```

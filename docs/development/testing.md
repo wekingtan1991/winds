@@ -19,7 +19,7 @@
 - nextest 版本在 ci.yml 精确锁版（0.x 精确锁版纪律的季度审查范围）；本地 L1 提交前仍用 `cargo test`，无需安装 nextest。commit-lint 同时校验 PR 内提交信息与 PR 标题，merge 提交跳过。
 - FS 测试临时目录统一用 `tempfile` dev-dependency（`winds-core`）；Drop 自动清理，断言失败路径同样清理。
 - docs-only 直推 main 的提交不经过 commit-lint job（该 job 仅 PR 触发），由 `commit-msg` 钩子把关；未启用钩子时靠提交前清单第 6 步自查。
-- L3 的 fps 门禁（待接入）按 [ADR-0006](../adr/0006-performance-methodology.md)：500 项夹具、动画全开，连续 3 次达标。
+- L3 的 fps 门禁（待接入）按 [ADR-0006](../adr/0006-performance-methodology.md)：500 项夹具、动画全开，帧工作耗时 p95 连续 3 次达标。
 - docs-only 改动只跑 lint job，允许直推 main；代码改动一律一票一 PR，`pre-push` 钩子拒绝含非文档改动的直推（启用方式见[开发指南](README.md#git-钩子)）。
 
 ## 提交前清单

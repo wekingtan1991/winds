@@ -40,4 +40,4 @@
 
 ## 当前实现状态
 
-上表列出的 crate、模块与占位文件均已建立，测试与命令见[开发指南](../development/README.md)。GPUI 依赖待 spike 定版，见 [ADR-0001](../adr/0001-tech-stack.md)。
+上表列出的 crate、模块与占位文件均已建立，测试与命令见[开发指南](../development/README.md)。GPUI 版本已由 [ADR-0001](../adr/0001-tech-stack.md) 定版，尚未接入。

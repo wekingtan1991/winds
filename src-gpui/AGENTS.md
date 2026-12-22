@@ -1,6 +1,6 @@
 # src-gpui（包名 winds）
 
-原生宿主、窗口、主题与界面入口。GPUI 依赖待 ADR-0001 的 spike 定版后接入，当前为占位宿主。
+原生宿主、窗口、主题与界面入口。GPUI 版本已由 ADR-0001 定版，尚未接入 main，当前为占位宿主。
 
 ## 改了什么要做什么
 
@@ -14,6 +14,6 @@
 
 - 界面用户可见文字只进 `locales/`；不在代码里硬编码文案。
 - 视图层只持可见窗口；不持有全量列表，不做文件监听；监听只声明 `DirTarget`。
-- 不引入 GPUI / gpui-kit 依赖，直到用户拍板并确定精确版本（见 ADR-0001，spike 回填前不定稿）。
+- 接入 GPUI / gpui-kit 前需用户拍板；定版版本与接入时的工具链要求以 ADR-0001 为准。
 - 当前可跑：`cargo check -p winds`、`cargo run -q -p winds`；测试 `cargo test -p winds`。
 - 窗口探针、截图与步骤文件当前只有占位（`tools/winds-probe/ui-smoke.mjs`）。
