@@ -1,12 +1,22 @@
 #!/usr/bin/env node
 // Self-test for the zero-dependency script logic: the docs-lint engine
 // (scripts/lib/docs-lint.mjs), the commit-lint engine (scripts/lib/commit-lint.mjs),
-// the secret-scan engine (scripts/lib/secret-scan.mjs) and the verify mapping
-// (scripts/lib/verify.mjs).
+// the secret-scan engine (scripts/lib/secret-scan.mjs), the verify mapping
+// (scripts/lib/verify.mjs) and the frame-timing engine (scripts/lib/frame-timing.mjs).
 // Also enforces reverse completeness: every registered lint rule must be
 // exercised by at least one assertion here. Run: node scripts/selftest.mjs
 import { isMergeMessage, validateCommitMessage, validateSubject } from './lib/commit-lint.mjs';
 import { lintDoc, slugify, headingSlugs, RULES, CONFIG } from './lib/docs-lint.mjs';
+import {
+  assertCriterion,
+  calibrate,
+  FALLBACK_REFRESH_NS,
+  pairFrames,
+  parseTrace,
+  percentile,
+  phaseAt,
+  summarize,
+} from './lib/frame-timing.mjs';
 import { findNonAscii } from './lib/ps1-lint.mjs';
 import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.mjs';
 import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
@@ -399,6 +409,182 @@ check(
     ]),
   JSON.stringify(unpinnedActions(uses))
 );
+
+// --- frame-timing engine (ADR-0006) ------------------------------------------
+const PERIOD_NS = 16_666_667;
+const WARMUP_NS = 1e9;
+
+/**
+ * A synthetic probe trace: `staticFrames` still frames `staticPeriodNs` apart,
+ * then `scenarioFrames` animated ones whose frame work is `workNs`.
+ * `staticDropEvery` and `dropEvery` leave every n-th refresh of that phase
+ * without a frame; `hiddenAt` and `activeAt` mark one scenario render where the
+ * window was hidden or had focus.
+ */
+function syntheticTrace({
+  staticFrames = 150,
+  staticPeriodNs = PERIOD_NS,
+  staticDropEvery = 0,
+  scenarioFrames = 200,
+  workNs = 3e6,
+  dropEvery = 0,
+  hiddenAt = -1,
+  activeAt = -1,
+  platformNs = PERIOD_NS,
+} = {}) {
+  const draws = [];
+  const presents = [];
+  const samples = [];
+  const push = (signal, drawNs, sample) => {
+    const dirty = signal + 1e6;
+    const start = dirty + 3e4;
+    const end = start + drawNs;
+    presents.push({ start: end + 1e4, end: end + 1e4 + 8e5 });
+    draws.push({ start, end, dirty, signal, invalidations: 1, refreshNs: PERIOD_NS, phasesNs: [drawNs / 2, drawNs / 4, drawNs / 4] });
+    if (sample) samples.push({ at: start, ...sample });
+  };
+  for (let index = 0; index < staticFrames; index += 1) {
+    const signal = WARMUP_NS + 1e6 + index * staticPeriodNs;
+    if (signal >= WARMUP_NS + 2.5e9) break;
+    if (staticDropEvery && index % staticDropEvery === 0) continue;
+    push(signal, 1e6, null);
+  }
+  const scenarioStart = WARMUP_NS + 2.5e9 + 1e6;
+  for (let index = 0; index < scenarioFrames; index += 1) {
+    if (dropEvery && index % dropEvery === 0) continue;
+    push(
+      scenarioStart + index * PERIOD_NS,
+      Math.max(1e5, workNs - 4e4),
+      { visible: index !== hiddenAt, active: index === activeAt }
+    );
+  }
+  return {
+    format: 1,
+    kind: 'winds-frame-timing',
+    testId: 'winds-test-selftest',
+    build: { debugAssertions: true },
+    fixture: { profile: 'typical-500', entries: 500, dirs: 75 },
+    window: { width: 1500, height: 1000, scaleFactor: 1.25, rowHeight: 36, listHeight: 736 },
+    tokens: {},
+    scenario: {},
+    environment: { refreshIntervalNs: platformNs, reduceMotion: false, powerMode: 'HighPower', thermalState: 'Nominal' },
+    timeline: { warmupNs: WARMUP_NS, calibrationNs: 2.5e9, scenarioNs: 10e9 },
+    draws,
+    presents,
+    samples,
+  };
+}
+
+check(
+  'frame-timing: nearest-rank percentile',
+  percentile(Array.from({ length: 20 }, (_, i) => i + 1), 0.95) === 19 && percentile([], 0.95) === null
+);
+check(
+  'frame-timing: summary rounds the mean',
+  JSON.stringify(summarize([1, 2, 3, 4])) ===
+    JSON.stringify({ samples: 4, meanNs: 3, p50Ns: 2, p95Ns: 4, p99Ns: 4, maxNs: 4 }),
+  JSON.stringify(summarize([1, 2, 3, 4]))
+);
+check(
+  'frame-timing: a present takes the latest undrawn frame',
+  (() => {
+    const trace = {
+      draws: [
+        { start: 10, end: 20, dirty: 5, signal: 0 },
+        { start: 30, end: 40, dirty: 25, signal: 20 },
+      ],
+      presents: [{ start: 50, end: 60 }, { start: 70, end: 80 }],
+    };
+    const frames = pairFrames(trace);
+    return (
+      frames.length === 3 &&
+      frames[0].present === null &&
+      frames[1].present?.end === 60 &&
+      frames[2].draw === null &&
+      pairFrames({ draws: [], presents: [{ start: 1, end: 2 }] })[0].draw === null
+    );
+  })()
+);
+check(
+  'frame-timing: phases follow the timeline',
+  ['warmup', 'calibration', 'scenario', 'done'].join() ===
+    [0.5, 1, 3, 6]
+      .map((at) => phaseAt({ warmupNs: 1, calibrationNs: 2, scenarioNs: 3 }, at))
+      .join()
+);
+{
+  const trace = syntheticTrace();
+  const calibration = calibrate(pairFrames(trace), trace);
+  check(
+    'frame-timing: the static scene calibrates the refresh period',
+    calibration.trusted &&
+      calibration.method === 'static-scene' &&
+      Math.abs(calibration.refreshNs - PERIOD_NS) < 10 &&
+      calibration.hz === 60 &&
+      calibration.frames === 150 &&
+      calibration.dropped === 0,
+    calibration.reasons.join('; ')
+  );
+  const slowDisplay = syntheticTrace({ platformNs: 33_333_333 });
+  const throttled = calibrate(pairFrames(slowDisplay), slowDisplay);
+  check(
+    'frame-timing: a platform disagreement falls back to 60 hz',
+    !throttled.trusted &&
+      throttled.method === 'fallback-60hz' &&
+      throttled.refreshNs === FALLBACK_REFRESH_NS &&
+      throttled.reasons.length === 1 &&
+      throttled.reasons[0].includes('disagrees'),
+    throttled.reasons.join('; ')
+  );
+  const thin = syntheticTrace({ staticFrames: 20, staticPeriodNs: 100e6 });
+  const short = calibrate(pairFrames(thin), thin);
+  check(
+    'frame-timing: too few static frames fall back to 60 hz',
+    !short.trusted && short.reasons[0].startsWith('only 20 static frames'),
+    short.reasons.join('; ')
+  );
+  const halved = syntheticTrace({ staticPeriodNs: 33_333_333 });
+  const halfRate = calibrate(pairFrames(halved), halved);
+  check(
+    'frame-timing: a window presented at half rate is not a calibration',
+    !halfRate.trusted &&
+      halfRate.measuredNs > 33_000_000 &&
+      halfRate.reasons.length === 1 &&
+      halfRate.reasons[0].includes('disagrees'),
+    halfRate.reasons.join('; ')
+  );
+  const stuttering = syntheticTrace({ staticDropEvery: 16 });
+  const dropping = calibrate(pairFrames(stuttering), stuttering);
+  check(
+    'frame-timing: a static scene that drops frames is not a calibration',
+    !dropping.trusted && dropping.reasons.length === 1 && dropping.reasons[0].includes('dropped'),
+    dropping.reasons.join('; ')
+  );
+
+  let threw = false;
+  try {
+    assertCriterion('fps');
+  } catch {
+    threw = true;
+  }
+  check('frame-timing: an unknown criterion throws', threw && assertCriterion('frameWork') === 'frameWork');
+  let rejected = '';
+  try {
+    parseTrace('{"kind":"other"}');
+  } catch (error) {
+    rejected = error.message;
+  }
+  let untimed = false;
+  try {
+    parseTrace(JSON.stringify({ format: 1, kind: 'winds-frame-timing', draws: [], presents: [], samples: [] }));
+  } catch {
+    untimed = true;
+  }
+  check(
+    'frame-timing: rejects foreign json and untimed traces',
+    rejected.includes('not a winds-frame-timing trace') && untimed && parseTrace(JSON.stringify(trace)).draws.length === 350
+  );
+}
 
 // --- rule coverage (reverse completeness) -----------------------------------
 const missingCoverage = RULES.map((rule) => rule.id).filter((id) => !coveredRules.has(id));
