@@ -4,6 +4,7 @@
 
 ## 改了什么要做什么
 
+- 新增用例或端口之前，先读 `docs/architecture/app.md`；页面仍是占位时，以其中已拍板的边界为准。
 - **用例编排**在本 crate；副作用经端口 trait 隔离。现有四个占位端口：`ShellPort`、`DialogPort`、`UpdatePort`、`SettingsStore`（`src/lib.rs`）。
 - 端口实现由宿主层提供；本 crate 不直接调用系统或平台 API。
 - 文件操作与路径逻辑在 `winds-core`，纯视图计算在 `winds-view-logic`；不要在本 crate 重复实现。

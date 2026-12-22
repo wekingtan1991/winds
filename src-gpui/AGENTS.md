@@ -4,6 +4,7 @@
 
 ## 改了什么要做什么
 
+- 实现界面、宿主或平台模块之前，先读 `docs/architecture/frontend.md`、`docs/architecture/host.md`、`docs/architecture/platform.md` 与 `docs/design/` 的对应页面；页面仍是占位时，以其中已拍板的边界为准。
 - **宿主入口** `src/main.rs`：现在读取 `resources/theme.json` 并打印 canvas / mode；GPUI 接入、窗口、单实例、快捷键随宿主票落地。
 - **主题**：`src/frontend/theme.rs` 是唯一允许出现 `rgb(` 的文件；设计 tokens 真相源是 `resources/theme.json`（见 `resources/AGENTS.md`），其他文件禁止硬编码颜色。
 - **界面模块**：`src/frontend/{regions,tables,pages,dialogs,menus,test_control}` 与 `src/platform/windows.rs` 当前均为占位；文件列表用 `uniform_list` + delegate（随界面票实现）。
