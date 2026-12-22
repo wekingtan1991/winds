@@ -12,7 +12,4 @@
 
 skill 提到某个角色时（例如“打上 AFK-ready 标签”），使用上表对应的本项目标签字符串。
 
-> [!IMPORTANT]
-> Linear 已建 `Winds` 团队，标签尚未在 tracker 中创建。上表是约定的词汇，建库清单执行到「建标签」一步后按此落地；创建前不得据此认定标签已存在。
-
 标签字符串需要调整时，改动“本项目标签”列；team 与标签的落地状态见 `docs/agents/issue-tracker.md`。

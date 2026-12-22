@@ -15,7 +15,7 @@
 
 ## 项目
 
-Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 管文件操作与 undo，`winds-view-logic` 管选区 / 键盘 / 列定义 / 布局数学（纯逻辑、不起窗口），`winds-app` 管用例编排与端口 trait，`src-gpui` 是原生宿主。范围见 `docs/specs/feature-baseline.md`；路线图见 `docs/roadmap.md`，进度与执行序在 Linear（`Rank` 升序、`Phase` 非空）。
+Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 管文件操作与 undo，`winds-view-logic` 管选区 / 键盘 / 列定义 / 布局数学（纯逻辑、不起窗口），`winds-app` 管用例编排与端口 trait，`src-gpui` 是原生宿主。范围见 `docs/specs/feature-baseline.md`；路线图见 `docs/roadmap.md`，进度与执行序在 Linear（阶段标签 `phase:<阶段名>` 与界面的手动排序）。
 
 当前骨架已落地，大部分模块为占位：`cargo test --workspace`、`cargo check --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --check scripts/verify.mjs` 已实测通过。GPUI 版本已由 ADR-0001 定版，尚未接入；未实现的命令不捏造运行结果。
 
@@ -31,8 +31,8 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 - 开工前先看 `git status` 与 `git diff`：以当前工作区为准，识别其他人或其他代理尚未提交的改动，不要悄悄覆盖；构建在没碰过的符号上失败，通常是别人的改动正写到一半，稍后重试或在独立工作树里构建。
 - 破坏性变更（删数据、改 Linear 结构、动本仓库以外的项目）每次都要先征得用户同意；一次同意只对那一项有效。推送、打标签和发布要等用户明确要求。
 - 撞灯即停：留存反面证据（改 wedge 不堆功能 / alpha 依赖失控 / 需改 ADR 或预算），记入 `docs/known-issues.md` 并上报。
-- 范围冻结：阶段开工时锁定票集，新票一律 Backlog，`Phase` 留空，当前阶段收口前不得开工下一批。
-- 顺序是状态，不是文档：执行序只在 Linear `Rank` 字段，禁写进 issue 正文或散文式「修订 N」。
+- 范围冻结：阶段开工时锁定票集，新票一律 Backlog，不带阶段标签，当前阶段收口前不得开工下一批。
+- 顺序是状态，不是文档：执行序只在 Linear 界面的手动排序，禁写进 issue 正文或散文式「修订 N」。
 
 ## 权限与闸门（T0 / T1 / T2）
 
@@ -133,7 +133,7 @@ Linear 管执行序、优先级、阶段、阻塞与派单，GitHub 管代码与
 
 ### Triage labels
 
-五个规范角色映射到本项目的标签字符串，见 `docs/agents/triage-labels.md`；标签本身待 Linear 建库后在 tracker 中创建。
+五个规范角色映射到本项目的标签字符串，见 `docs/agents/triage-labels.md`。
 
 ### Domain docs
 

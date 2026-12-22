@@ -2,18 +2,18 @@
 
 本页约定 Winds 的 issue 与 PR 分工：Linear 管执行序，GitHub 管代码与 PR，外部 issue 单向流入 Linear。
 
-现状：Linear 已建 `Winds` 团队（key `WND`）；自定义字段（`Rank`、`Phase`、`Agent-ready`）、triage 标签、`Triage` 状态、Project 与 GitHub 单向同步待建，按[建库清单](linear-setup.md)逐项执行；建库完成后更新本行。
+现状：Linear 已建 `Winds` 团队（key `WND`）、`Triage` 状态与 Project `Winds`，全部的票归入该 Project；五个 triage 角色标签、分类标签与七个阶段标签已建，阶段用标签表示，执行序用界面的手动排序。Priority 标签改名与 GitHub 单向同步尚未配置，由用户在 Linear 界面操作；建库动作见[建库清单](linear-setup.md)。
 
 ## 结构
 
-- **Linear（真相源）**：issue 状态、优先级、执行序 `Rank`、阶段 `Phase`、Agent-ready、阻塞关系、评论与派单。
+- **Linear（真相源）**：issue 状态、优先级、执行序（界面手动排序）、阶段标签 `phase:<阶段名>`、`ready-for-agent` 标签、阻塞关系、评论与派单。
 - **GitHub（代码面）**：代码、PR、CI、review、merge；未来接收外部用户 issue。
-- **同步方向**：GitHub issue 新建后单向同步为 Linear 副本，绝不开启双向同步。自定义字段、详细状态、Project、Cycle 与 Milestone 不同步；`Rank` 与 `Phase` 只保存在 Linear 内部。
+- **同步方向**：GitHub issue 新建后单向同步为 Linear 副本，绝不开启双向同步。自定义字段、详细状态、Project、Cycle 与 Milestone 不同步；执行序只保存在 Linear 内部。
 
 ## 约定
 
 - 所有 issue 操作走 Linear MCP，不使用 `gh issue`。
-- **读队列**：用 Linear MCP 查 `Phase` 非空、按 `Rank` 升序；待派指 Agent-ready 且没有未解阻塞。
+- **读队列**：用 Linear MCP 读带 `phase:<阶段名>` 标签的票，顺序取界面的手动排序；待派指带 `ready-for-agent` 标签且没有未解阻塞。
 - **建票**：用 Linear `save_issue`；正文写清做什么与验收，不写散文式执行序。
 - **阻塞**：使用 Linear issue relation 的 `blocks`、`related` 与 `duplicate`；一张票可开工当且仅当所有阻塞项已关闭。
 - **子任务**：使用 Linear sub-issues，`/wayfinder` 的 map 与 children 用这个。
@@ -32,7 +32,7 @@
 
 | Skill 动作 | Linear 实现 |
 | --- | --- |
-| publish to issue tracker | Linear `save_issue`（含 Team、Project、Phase 字段） |
+| publish to issue tracker | Linear `save_issue`（含 Team、Project 与阶段标签） |
 | fetch the relevant ticket | Linear `get_issue` 与 `list_issues` |
 | `/to-spec` 发布 | Linear issue 与 spec 文档指针 |
 | `/to-tickets` 拆票 | Linear sub-issues 与 blocks 关系 |
