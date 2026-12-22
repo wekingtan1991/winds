@@ -296,6 +296,7 @@ const SECRET_CASES = [
   ['ipv6', () => cat(['2001', '0db8', '85a3', '0000', '0000', '8a2e', '0370', '7334'].join(':'), ' fe80::1'), 'ipv6-address', 1],
   ['phone', () => cat(['138', '0013', '8000'].join(''), ' ', ['138', '0013', '800'].join('')), 'phone-cn', 1],
   ['longer number is not a phone', () => ['138', '0013', '8000', '1'].join(''), 'phone-cn', 0],
+  ['digits inside a checksum are not a phone', () => cat('checksum = "7eff00be299a', '1', '8769011411', 'c9def0d827e8f2d7bf0c3dbf53633147a8867fd1f"'), 'phone-cn', 0],
   ['id card', () => cat('110101', '1990', '03', '07', '001', 'X 11010119900307001'), 'id-card-cn', 1],
   ['domain sid', () => cat('S-1-5-21-', '1001', '-2002', '-3003', ' S-1-5-18'), 'windows-sid', 1],
   ['machine name', () => cat('DESKTOP-', 'ABC12345', ' desktop-abc12345 x86_64-pc-windows-msvc'), 'machine-name', 1],

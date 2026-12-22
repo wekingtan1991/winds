@@ -61,7 +61,9 @@ export const RULES = Object.freeze([
   { id: 'ipv4-address', hint: 'IPv4 地址', exempt: HARMLESS_IPV4,
     re: /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])/g },
   { id: 'ipv6-address', hint: 'IPv6 地址', re: /(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}(?![0-9A-Fa-f:])/g },
-  { id: 'phone-cn', hint: '手机号', re: /(?<![\d.])1[3-9]\d{9}(?![\d.])/g },
+  // Digits inside a longer alphanumeric run (for example a Cargo.lock checksum)
+  // are not a phone number: boundaries exclude letters as well as digits.
+  { id: 'phone-cn', hint: '手机号', re: /(?<![0-9A-Za-z.])1[3-9]\d{9}(?![0-9A-Za-z.])/g },
   { id: 'id-card-cn', hint: '身份证号', re: /(?<!\d)[1-9]\d{5}(?:18|19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?![\dXx])/g },
   { id: 'windows-sid', hint: 'Windows 域 SID', re: /(?<![A-Za-z0-9-])S-1-5-21-\d+(?:-\d+)+/g },
   { id: 'machine-name', hint: '计算机名', re: /(?<![A-Za-z0-9])(?:DESKTOP|LAPTOP)-[A-Z0-9]{6,}(?![A-Za-z0-9])/g },
