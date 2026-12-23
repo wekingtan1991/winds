@@ -6,7 +6,7 @@
 
 在 Windows 上开发，需要以下工具：
 
-- Rust：stable 版 MSVC 工具链，最低版本见 `Cargo.toml` 的 `rust-version`。
+- Rust：MSVC 工具链，实际版本见 `rust-toolchain.toml`，最低版本见 `Cargo.toml` 的 `rust-version`。
 - Node.js：版本见 `.node-version`。
 - Visual Studio 的 C++ 生成工具：提供 MSVC 链接器与 Windows SDK。
 - Windows PowerShell：使用系统自带版本，不依赖 pwsh。
@@ -128,6 +128,6 @@ node scripts/dev-hold.mjs off
 - `tools/winds-probe/ui-smoke.mjs` 的截图、步骤文件、帧计时与像素对照；当前除 `--help` 外直接以非零状态退出。
 - `tools/perf/perf-check.ps1` 的性能门禁（`new-fixture.ps1` 的夹具生成已实现）。
 - `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
-- GPUI 依赖与真实窗口界面；版本已由 ADR-0001 定版，接入待后续票。
+- GPUI 真实窗口界面与探针；依赖已按 ADR-0001 接入，界面待后续票。
 
 新增工具或命令时，同步更新本页、`package.json` 的脚本入口（如需要）与 `verify.mjs` 的映射。
