@@ -7,6 +7,7 @@
 - `docs-lint.mjs`：文档 lint 入口，无参数时检查 `docs/**/*.md` 与根 `README.md`，各级 `AGENTS.md` 不在范围。
 - `lib/commit-lint.mjs`：提交信息校验纯引擎；允许的 type 镜像 `docs/coding-standards.md` 的「Commit 规范」，改 type 表须两处同步。
 - `commit-lint.mjs`：提交信息校验入口，支持消息文件、`--git-log <范围>`（跳过 merge 提交）、`--stdin`（管道单条消息）、`--title <文本>` 与 `--title-env <变量>`（PR 标题）；CI 的 commit-lint job 调用它。
+- `lib/frame-timing.mjs`：帧计时判定纯引擎，只处理已解析的 trace，不认识窗口与路径：trace 解析、最近秩百分位与汇总、帧配对、阶段划分，以及用静止画面标定刷新周期（不可信时按 60 Hz 兜底并记录原因）；口径定义见 ADR-0006。
 - `lib/ps1-lint.mjs`：PowerShell 脚本 ASCII 检查纯引擎；规则背景见 `tools/AGENTS.md`。
 - `ps1-ascii.mjs`：ASCII 检查入口；`verify.mjs` 把 `.ps1` 改动映射到这里。
 - `lib/workflow-lint.mjs`：workflow 检查纯引擎（一行两个映射、action 未固定到完整 commit SHA）；不是 YAML 解析器，规则镜像 `.github/AGENTS.md`。
@@ -15,7 +16,7 @@
 - `secret-scan.mjs`：扫描入口，三种来源：无参数时扫描全部已跟踪文件，显式传文件时只扫这些文件，`--staged` 扫暂存区内容，`--diff <范围>` 扫区间内各提交新增的行。输出只含位置、规则与长度，不回显命中原文；`verify.mjs`、CI 的 docs-lint job 与 git 钩子调用它。
 - `lib/git-hooks.mjs`：git 钩子的纯逻辑（docs-only 判定、`pre-push` 输入解析、暂存脚本分组）；docs-only 的定义以 `docs/coding-standards.md`「Commit 规范」为准，改一处须同步另一处。
 - `git-hooks.mjs`：钩子入口，由 `.githooks/` 的 sh 垫片按钩子名调用；垫片只做转发，逻辑不写进垫片。
-- `selftest.mjs`：脚本自检，覆盖各 lint 引擎、secret-scan 引擎、git 钩子纯逻辑与 verify 映射，并保证每条 lint 规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
+- `selftest.mjs`：脚本自检，覆盖各 lint 引擎、secret-scan 引擎、帧计时判定引擎、git 钩子纯逻辑与 verify 映射，并保证每条 lint 规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
 - `module-cycles.mjs`：检查各 crate 顶层模块之间的依赖环，发现环时退出码 1。
 - `dev-hold.mjs`：`on [原因] | off | status`，开关 `.scratch/dev-hold`；存在时暂停 dev-watch 重建。
 - `dev-watch.mjs`：监听 `crates/`、`src-gpui/`、`Cargo.toml` 的变更并运行 `cargo build -p winds`；`start.bat` 调用它。
