@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+pub mod trace;
+
 /// Describes this frontend area for the skeleton host output.
 pub fn describe() -> &'static str {
     "test_control: probe argument and fixture parsing"
