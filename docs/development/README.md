@@ -126,7 +126,7 @@ node scripts/dev-hold.mjs off
 以下能力尚未实现，不要在文档或脚本中当作可用命令使用：
 
 - `tools/winds-probe/ui-smoke.mjs` 的截图、步骤文件、帧计时与像素对照；当前除 `--help` 外直接以非零状态退出。
-- `tools/perf/perf-check.ps1` 与 `new-fixture.ps1` 的性能门禁与夹具生成。
+- `tools/perf/perf-check.ps1` 的性能门禁（`new-fixture.ps1` 的夹具生成已实现）。
 - `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
 - GPUI 依赖与真实窗口界面；版本已由 ADR-0001 定版，接入待后续票。
 
