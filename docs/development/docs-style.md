@@ -320,7 +320,7 @@ set WINDS_LOCALE=zh-CN
 
 ## 检查方式
 
-文档的自动检查由 `node scripts/docs-lint.mjs` 执行，规则实现见 `scripts/lib/docs-lint.mjs`；`node scripts/verify.mjs` 把 `docs/` 与根 `README.md` 的改动映射到该脚本。检查项以本表为下限，扩展时同步脚本、本表与 `docs/development/README.md`；不把尚未实现的检查写成已可运行的命令。
+文档的自动检查由 `node scripts/docs-lint.mjs` 执行，规则实现见 `scripts/lib/docs-lint.mjs`；`node scripts/verify.mjs` 把 `docs/` 与根 `README.md` 的改动映射到该脚本。外部链接由 nightly 的 `node scripts/external-links.mjs` 检查，只报警不阻塞，不接入 `verify` 映射；排除项集中在 `scripts/lib/external-links.mjs` 登记并附理由。检查项以本表为下限，扩展时同步脚本、本表与 `docs/development/README.md`；不把尚未实现的检查写成已可运行的命令。
 
 | 检查项 | 方式 | 说明 |
 | --- | --- | --- |
@@ -328,6 +328,7 @@ set WINDS_LOCALE=zh-CN
 | 文件与目录名 | 自动 | 脚本查页面文件名与所在目录名为小写英文单词加连字符 |
 | 导语 | 自动与手工 | 脚本查导语存在、不超过 150 字、导语前无列表、表格或告警块；内容是否说清读者由评审判断 |
 | 跨文件链接 | 自动与手工 | 脚本查相对链接目标存在、锚点与标题一致、链接文字不写“这里”“此处”“链接”、同一段不重复指向同一目标；链接是否指向正确内容由评审判断 |
+| 外部链接 | 自动（nightly） | 脚本采集 `docs/**/*.md` 与根 `README.md` 的 `https://` 链接，去重后发 HEAD 请求；429 与超时退避重试后单列；输出只有位置、主机与状态码，不回显查询串 |
 | 用词与书面语 | 自动与手工 | 脚本查「语气与用词」列出的禁词；无法核实的形容由评审判断 |
 | 格式语义 | 手工 | 行内代码、加粗、引号、界面路径、占位符按本页执行 |
 | 中英文排版 | 手工 | 中英文空格、单位空格、全角标点与引号 |

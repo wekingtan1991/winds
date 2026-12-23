@@ -11,7 +11,7 @@
 | L0 内环 | 写码中随手 | `cargo check -p winds-core -p winds-view-logic`；`cargo test -p <改动crate>` | 秒级 | 自修 |
 | L1 提交前 | `git commit` 前 | 按改动面跑最小充分检查（范围见根 `AGENTS.md` 的「验证范围与频率」）；UI 票加跑探针冒烟 | 10 秒–2 分钟 | 先修实现并重跑全绿；连续 3 轮不绿停下上报 |
 | L2 PR CI | 开 PR | fmt、clippy（双 target）、`cargo nextest run --workspace` 与 commitlint | 热缓存 < 5 分钟 | 红则阻塞合并；CI 全绿不等于授权合并 |
-| L3 nightly | 每日 | release 构建与全量测试；fps 门禁（typical-500）、探针全套与 `cargo audit` 待接入 | 不阻塞任何人 | 红了开跟踪票，不就地放宽 |
+| L3 nightly | 每日 | release 构建与全量测试；外链检查（只报警）；fps 门禁（typical-500）、探针全套与 `cargo audit` 待接入 | 不阻塞任何人 | 红了开跟踪票，不就地放宽 |
 | L4 release | tag | 干净双架构构建、NSIS 安装包校验、静默安装、卸载与升级冒烟（工作流当前为占位） | 只在发版存在 | 阻塞发版 |
 
 - L1 按改动面选择检查集，不做每次全量；UI 票额外运行 `node tools/winds-probe/ui-smoke.mjs --steps <受影响步骤>`，探针接入前该命令仍是占位。
@@ -55,6 +55,7 @@ git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 | UI 改后截图 | PR 正文附（模板强制） | 无 | 无 | 无 |
 | cargo audit | 无 | 是 | 是 | 是 |
 | secret-scan | 是（verify 每次调用；pre-commit 钩子扫暂存区） | 是（docs-lint job） | 无 | 无 |
+| 外链检查 | 无 | 无 | 是（只报警） | 无 |
 | 安装、卸载、升级冒烟 | 无 | 无 | 无 | 是 |
 | commitlint | 是（commit-msg 钩子） | 是（required） | 无 | 无 |
 | workflow-lint | 是（verify 每次调用） | 是（docs-lint job） | 无 | 无 |

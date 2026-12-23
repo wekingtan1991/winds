@@ -5,6 +5,8 @@
 - `verify.mjs`：按文件映射最小检查集，`--plan` 只列不跑；每次调用先跑一次全库 secret-scan；映射纯函数在 `lib/verify.mjs`，无自动检查的改动输出手工核对提示。
 - `lib/docs-lint.mjs`：文档 lint 纯引擎，规则与禁词表对齐 `docs/development/docs-style.md` 的「检查方式」。
 - `docs-lint.mjs`：文档 lint 入口，无参数时检查 `docs/**/*.md` 与根 `README.md`，各级 `AGENTS.md` 不在范围。
+- `lib/external-links.mjs`：外链检查纯引擎，负责链接收集、去重、排除匹配、状态分类、退避计算与报告渲染；不碰文件系统与网络，排除项集中登记并带理由。
+- `external-links.mjs`：外链检查入口，只挂 nightly，不接 `verify` 映射；逐个发 HEAD（被拒退回只取响应头的 GET），带超时、重试与 429 退避；输出只有位置、主机与状态码，不回显查询串。
 - `lib/commit-lint.mjs`：提交信息校验纯引擎；允许的 type 镜像 `docs/coding-standards.md` 的「Commit 规范」，改 type 表须两处同步。
 - `commit-lint.mjs`：提交信息校验入口，支持消息文件、`--git-log <范围>`（跳过 merge 提交）、`--stdin`（管道单条消息）、`--title <文本>` 与 `--title-env <变量>`（PR 标题）；CI 的 commit-lint job 调用它。
 - `lib/frame-timing.mjs`：帧计时判定纯引擎，只处理已解析的 trace，不认识窗口与路径：trace 解析、最近秩百分位与汇总、帧配对、阶段划分、静止标定（不可信时按 60 Hz 兜底并记录原因）、场景四口径测量、有效性检查与连续 3 次判定；口径定义见 ADR-0006，消费者为 `tools/perf/frame-timing.mjs`。
@@ -32,3 +34,4 @@
 - 新增被检查的目录（如新的脚本目录）时同步更新 `verify.mjs` 的映射与说明。
 - 写交互式脚本或静默执行破坏性操作都不行；参数错误时退出非 0 并打印用法。
 - `stage-part.mjs` 只改 Git index，不改工作区。
+- 外链检查只挂 nightly，不接 `verify` 映射，避免本地与 PR 检查依赖网络；`selftest.mjs` 只用纯引擎夹具覆盖收集、去重、状态分类与排除逻辑，不发真实网络请求。新增排除项时登记主机与理由。
