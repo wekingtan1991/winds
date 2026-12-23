@@ -1,7 +1,4 @@
 //! File list table over fixture entries, styled only with theme tokens.
-//! Probe wiring lands with WND-17.
-
-#![allow(dead_code)] // TODO: remove once WND-17 renders the probe list.
 
 use std::time::{Duration, Instant};
 
