@@ -1,13 +1,310 @@
 #!/usr/bin/env node
-// Window probe entry point skeleton. Capture, steps and frame timing land with the probe ticket.
-const args = process.argv.slice(2);
+// Window probe: runs a JSON steps file against isolated instances of winds.
+// Steps file: { "version": 1, "steps": [ { "type": "frame-timing", ... } ] }
+// A frame-timing step runs a `winds --perf-probe` build under a generated
+// `winds-test-<...>` identity: it shows its window without taking focus, writes
+// one trace per run and quits by itself. Step fields (defaults in parentheses):
+//   id ("frame-timing"), fixture ("typical-500"), runs (3), warmupMs (1000),
+//   calibrationMs (2500), scenarioMs (10000), width (1200), height (800),
+//   outDir (.scratch/perf-runs/<stamp>-<id> in the repo).
+// Traces are judged by scripts/lib/frame-timing.mjs. The overall verdict needs
+// --criterion: only frameWork, drawDuration and dirtyToPresent are accepted;
+// presentInterval is observation only (ADR-0006, as in tools/perf/frame-timing.mjs).
+//
+// Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]
+//        [--exe <path>] [--profile dev|quick|release] [--dry-run] [--json]
+// Exit code: 0 PASS, 1 FAIL, 2 MEASURE-FAIL or INCOMPLETE, 3 usage or step error.
+import { randomUUID } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CRITERIA, analyzeTrace, judgeRuns, parseTrace } from '../../scripts/lib/frame-timing.mjs';
+import { formatReportHeader, formatReportNotes, formatReportRow } from '../perf/frame-timing.mjs';
 
-if (args.includes('--help') || args.includes('-h')) {
-  console.log('Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file>');
-  process.exit(0);
+const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
+const PROBE_FLAG = '--perf-probe';
+const PROFILES = ['dev', 'quick', 'release'];
+
+/** The criteria an overall verdict may use; presentInterval is observation only. */
+export const JUDGEMENT_CRITERIA = Object.freeze(CRITERIA.filter((criterion) => criterion !== 'presentInterval'));
+
+const DEFAULTS = Object.freeze({
+  id: 'frame-timing', fixture: 'typical-500', runs: 3, warmupMs: 1000,
+  calibrationMs: 2500, scenarioMs: 10000, width: 1200, height: 800,
+});
+
+const USAGE =
+  'Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]\n' +
+  '       [--exe <path>] [--profile dev|quick|release] [--dry-run] [--json]\n' +
+  `  --criterion  one of ${JUDGEMENT_CRITERIA.join(', ')}; required for an overall verdict;\n` +
+  '               presentInterval is observation only and cannot be used as a criterion';
+
+/** Throws unless `criterion` is one of the three judgement criteria. */
+export function assertJudgementCriterion(criterion) {
+  if (JUDGEMENT_CRITERIA.includes(criterion)) return criterion;
+  if (criterion === 'presentInterval') {
+    throw new Error(`${criterion} is observation only (ADR-0006); choose one of ${JUDGEMENT_CRITERIA.join(', ')}`);
+  }
+  throw new Error(`unknown criterion ${JSON.stringify(criterion)}; expected one of ${JUDGEMENT_CRITERIA.join(', ')}`);
 }
 
-console.error(
-  'winds-probe: not implemented yet (skeleton only; see tools/winds-probe/README.md).',
-);
-process.exit(1);
+// --- steps -----------------------------------------------------------------
+
+/** Reads a steps file and checks every step before anything is started. */
+export function loadSteps(path) {
+  let plan;
+  try {
+    plan = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    throw new Error(`cannot read the steps file: ${error.message}`);
+  }
+  if (plan?.version !== 1 || !Array.isArray(plan.steps) || !plan.steps.length) {
+    throw new Error('the steps file needs "version": 1 and a non-empty "steps" array');
+  }
+  return {
+    name: basename(path).replace(/\.json$/i, ''),
+    steps: plan.steps.map((raw, index) => normalizeStep(raw, index)),
+  };
+}
+
+function normalizeStep(raw, index) {
+  const where = `step ${index + 1}`;
+  if (raw?.type !== 'frame-timing') {
+    throw new Error(`${where}: unsupported step type ${JSON.stringify(raw?.type)}; only "frame-timing" is implemented`);
+  }
+  const step = { type: 'frame-timing' };
+  for (const [key, fallback] of Object.entries(DEFAULTS)) {
+    const value = raw[key] === undefined ? fallback : raw[key];
+    if (typeof fallback === 'number') {
+      if (!Number.isInteger(value) || value <= 0) throw new Error(`${where}: "${key}" must be a positive integer`);
+    } else if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(value)) {
+      throw new Error(`${where}: "${key}" must be lowercase letters, digits and dashes`);
+    }
+    step[key] = value;
+  }
+  if (step.runs > 10) throw new Error(`${where}: "runs" must be at most 10`);
+  step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
+  return step;
+}
+
+function requireText(value, key, where) {
+  if (typeof value !== 'string' || !value) throw new Error(`${where}: "${key}" must be a path`);
+  return value;
+}
+
+/** The executable to probe: `--exe`, else the cargo build of `--profile`. */
+export function locateExe(override, profile) {
+  if (override) {
+    const exe = resolve(override);
+    if (!existsSync(exe)) throw new Error('--exe does not exist');
+    return exe;
+  }
+  const metadata = spawnSync('cargo', ['metadata', '--format-version', '1', '--no-deps'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (metadata.status !== 0) throw new Error('cargo metadata failed; run from the repository with cargo on PATH');
+  const targetDir = JSON.parse(metadata.stdout).target_directory;
+  return join(targetDir, profile === 'dev' ? 'debug' : profile, 'winds.exe');
+}
+
+/** The identity of one isolated instance; the prefix is what the probe demands. */
+export function makeTestId(slug) {
+  const name = slug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'probe';
+  return `winds-test-${name}-${randomUUID().slice(0, 8)}`;
+}
+
+/** The run folder of a step: the given one, else a dated folder under .scratch. */
+export function runFolder(step) {
+  if (step.outDir) return step.outDir;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-');
+  return join(REPO_ROOT, '.scratch', 'perf-runs', `${stamp}-${step.id}`);
+}
+
+// --- running ---------------------------------------------------------------
+
+/** Runs one probe; kills it when it does not quit in time. */
+function runProbe(exe, args, testId, timelineMs) {
+  return new Promise((done) => {
+    let output = '';
+    let timedOut = false;
+    const child = spawn(exe, args, {
+      env: { ...process.env, WINDS_TEST_ID: testId },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const collect = (chunk) => {
+      output = (output + chunk.toString('utf8')).slice(-2000);
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timelineMs + 15000);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      done({ timedOut, error: error.message, output });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      done({ timedOut, code, output });
+    });
+  });
+}
+
+/** Removes whatever the instance left under its own identity. */
+function cleanIdentity(testId) {
+  for (const root of [process.env.APPDATA, process.env.LOCALAPPDATA]) {
+    if (root) rmSync(join(root, testId), { recursive: true, force: true });
+  }
+}
+
+/** Turns a finished probe into a run record: a report, or why there is none. */
+function judgeRun(result, tracePath) {
+  const tail = result.output.trim().split('\n').slice(-5).join('\n');
+  if (result.error) return { status: 'error', detail: result.error, output: tail };
+  if (result.timedOut) return { status: 'timeout', exitCode: result.code, output: tail };
+  if (result.code !== 0) return { status: 'exit', exitCode: result.code, output: tail };
+  if (!existsSync(tracePath)) {
+    const detail = 'the instance wrote no trace: is it a build with the frame-timing probe?';
+    return { status: 'no-trace', exitCode: result.code, output: tail || '(no output)', detail };
+  }
+  try {
+    const label = basename(tracePath, '.json');
+    return { status: 'traced', exitCode: result.code, report: analyzeTrace(parseTrace(readFileSync(tracePath, 'utf8')), label) };
+  } catch (error) {
+    return { status: 'bad-trace', exitCode: result.code, detail: error.message, output: tail };
+  }
+}
+
+async function runStep(step, exe, stepsName) {
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) throw new Error('%LOCALAPPDATA% is not set');
+  const manifest = join(localAppData, 'Winds', 'perf-fixtures', step.fixture, 'manifest.json');
+  if (!existsSync(manifest)) {
+    throw new Error(`the ${step.fixture} fixture manifest does not exist; generate it with tools/perf/new-fixture.ps1`);
+  }
+  const outDir = runFolder(step);
+  mkdirSync(outDir, { recursive: true });
+  const testId = makeTestId(`${stepsName}-${step.id}`);
+  const timelineMs = step.warmupMs + step.calibrationMs + step.scenarioMs;
+  const runs = [];
+  try {
+    for (let run = 1; run <= step.runs; run += 1) {
+      const tracePath = join(outDir, `run${run}.json`);
+      rmSync(tracePath, { force: true });
+      const args = [
+        PROBE_FLAG, '--fixture', manifest, '--trace-out', tracePath,
+        '--warmup-ms', String(step.warmupMs), '--calibration-ms', String(step.calibrationMs),
+        '--scenario-ms', String(step.scenarioMs), '--width', String(step.width), '--height', String(step.height),
+      ];
+      // No --probe-active: the probe window shows without taking focus, and
+      // nothing here captures the desktop.
+      const result = await runProbe(exe, args, testId, timelineMs);
+      runs.push({ label: `run${run}`, ...judgeRun(result, tracePath) });
+    }
+  } finally {
+    cleanIdentity(testId);
+  }
+  return { outDir, testId, runs };
+}
+
+// --- entry point -----------------------------------------------------------
+
+export function parseOptions(argv) {
+  const options = { stepsPath: null, criterion: null, exe: null, profile: 'dev', dryRun: false, json: false };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    const value = () => {
+      if (argv[index + 1] === undefined) throw new Error(`${arg} needs a value\n${USAGE}`);
+      return argv[++index];
+    };
+    if (arg === '--steps') options.stepsPath = value();
+    else if (arg === '--criterion') options.criterion = value();
+    else if (arg === '--exe') options.exe = value();
+    else if (arg === '--profile') options.profile = value();
+    else if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--json') options.json = true;
+    else if (arg === '--help' || arg === '-h') options.help = true;
+    else throw new Error(`unknown option ${arg}\n${USAGE}`);
+  }
+  if (options.help) return options;
+  if (!options.stepsPath) throw new Error(`--steps is required\n${USAGE}`);
+  if (!PROFILES.includes(options.profile)) throw new Error(`--profile must be one of ${PROFILES.join(', ')}`);
+  if (options.criterion !== null) assertJudgementCriterion(options.criterion);
+  return options;
+}
+
+/** Paths stay on this machine: summaries name the run folder relative to the repo. */
+function relativeFor(dir) {
+  return dir.startsWith(REPO_ROOT) ? dir.slice(REPO_ROOT.length).replace(/^[\\/]/, '').replace(/\\/g, '/') : basename(dir);
+}
+
+function printStep(summary, criterion) {
+  console.log(`step ${summary.step.id}: ${summary.runs.length} run(s) -> ${summary.step.outDir}`);
+  console.log(formatReportHeader());
+  for (const run of summary.runs) {
+    if (run.report) {
+      console.log(formatReportRow(run.report));
+      for (const line of formatReportNotes(run.report)) console.log(line);
+    } else {
+      const code = run.exitCode === undefined ? '' : ` (exit ${run.exitCode})`;
+      console.log(`${run.label.padEnd(14)} ${run.status}${code}${run.detail ? ` - ${run.detail}` : ''}`);
+      if (run.output) for (const line of run.output.split('\n')) console.log(`    ${line}`);
+    }
+  }
+  console.log(
+    summary.overall
+      ? `overall (${criterion}): ${summary.overall.verdict} - ${summary.overall.reason}`
+      : `overall: pass --criterion to judge (one of ${JUDGEMENT_CRITERIA.join(', ')})`,
+  );
+}
+
+export async function main(argv) {
+  const options = parseOptions(argv);
+  if (options.help) {
+    console.log(USAGE);
+    return 0;
+  }
+  const { name, steps } = loadSteps(resolve(options.stepsPath));
+  const exe = locateExe(options.exe, options.profile);
+  if (options.dryRun) {
+    for (const step of steps) {
+      console.log(
+        `${step.type} ${step.id}: ${step.runs} run(s), fixture ${step.fixture}, ` +
+          `${step.warmupMs}+${step.calibrationMs}+${step.scenarioMs} ms, ${step.width}x${step.height}, -> ${relativeFor(runFolder(step))}`
+      );
+    }
+    return 0;
+  }
+  if (!existsSync(exe)) throw new Error('the probe binary does not exist; build it with cargo build -p winds');
+
+  const summaries = [];
+  for (const step of steps) {
+    const { outDir, testId, runs } = await runStep(step, exe, name);
+    const reports = runs.filter((run) => run.report).map((run) => run.report);
+    const overall = options.criterion === null ? null : judgeRuns(reports, options.criterion, step.runs);
+    const summary = { steps: name, step: { ...step, outDir: relativeFor(outDir) }, testId, runs, overall };
+    writeFileSync(join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
+    summaries.push(summary);
+    if (!options.json) printStep(summary, options.criterion);
+  }
+  if (options.json) console.log(JSON.stringify(summaries, null, 2));
+
+  const verdicts = summaries.map((summary) => summary.overall?.verdict ?? 'INCOMPLETE');
+  if (verdicts.every((verdict) => verdict === 'PASS')) return 0;
+  if (verdicts.includes('FAIL')) return 1;
+  return 2;
+}
+
+if (process.argv[1] && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+  main(process.argv.slice(2))
+    .then((code) => process.exit(code))
+    .catch((error) => {
+      console.error(`winds-probe: ${error.message}`);
+      process.exit(3);
+    });
+}
