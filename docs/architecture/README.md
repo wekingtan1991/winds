@@ -11,7 +11,7 @@
 | `crates/winds-app` | 用例编排与端口 trait（ShellPort、DialogPort、UpdatePort、SettingsStore） |
 | `src-gpui` | 原生宿主、窗口、主题与界面，包名 `winds` |
 | `resources` | 设计 tokens（`theme.json`）与资源 |
-| `tools` | 窗口探针、性能夹具与开发工具；探针与 perf 占位，`dev/` 工具可用 |
+| `tools` | 窗口探针、性能夹具与开发工具；探针与 `perf-check.ps1` 占位，夹具生成器与 `dev/` 工具可用 |
 | `scripts` | 零依赖 Node `.mjs` 胶水脚本 |
 | `docs` | 面向人的文档，约束 AI 代理的规则在各级 `AGENTS.md` |
 

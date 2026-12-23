@@ -12,4 +12,4 @@
 
 ## 当前状态
 
-`tools/perf/new-fixture.ps1` 与 `tools/perf/perf-check.ps1` 为占位脚本；没有可运行的夹具生成或压力工具。
+`tools/perf/new-fixture.ps1` 已实现 typical-500 确定性夹具生成（500 项、75 目录，稀疏文件仅写元数据）；`tools/perf/perf-check.ps1` 仍为占位脚本，没有可运行的压力工具。
