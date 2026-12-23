@@ -29,6 +29,7 @@
 | `node scripts/verify.mjs <文件…>` | 按改动文件映射最小检查集 |
 | `node scripts/verify.mjs --plan <文件…>` | 只列出要运行的检查，不运行 |
 | `node scripts/docs-lint.mjs <文件…>` | 文档检查；无参数时检查全部文档 |
+| `node scripts/external-links.mjs [--dry-run]` | 外链检查；只挂 nightly 报警，`--dry-run` 只收集与去重，不发网络请求 |
 | `node scripts/selftest.mjs` | 脚本自检：各 lint 引擎、secret-scan 引擎与 verify 映射 |
 | `node scripts/commit-lint.mjs <消息文件…>`、`--git-log <范围>`、`--title <文本>` | 校验提交信息符合 Conventional Commits |
 | `node scripts/ps1-ascii.mjs <文件…>` | 校验 PowerShell 脚本为纯 ASCII |
@@ -58,7 +59,7 @@
 | `.github/workflows/` 下的 `.yml` 文件 | `node scripts/workflow-lint.mjs` |
 | `Cargo.toml`、`resources/` 下的文件 | `cargo check --workspace` |
 
-传入 `--plan` 时只打印映射结果，不执行命令。新增目录或新增文件类型时，需要同步更新 `scripts/verify.mjs` 的映射。CI 与发布层级的完整说明见[测试分层](testing.md)。
+传入 `--plan` 时只打印映射结果，不执行命令。外链检查 `node scripts/external-links.mjs` 不在此映射内，只在 nightly 运行并报警。新增目录或新增文件类型时，需要同步更新 `scripts/verify.mjs` 的映射。CI 与发布层级的完整说明见[测试分层](testing.md)。
 
 ## Git 钩子
 

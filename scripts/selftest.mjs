@@ -8,6 +8,16 @@
 import { isMergeMessage, validateCommitMessage, validateSubject } from './lib/commit-lint.mjs';
 import { lintDoc, slugify, headingSlugs, RULES, CONFIG } from './lib/docs-lint.mjs';
 import {
+  backoffMs,
+  classifyStatus,
+  dedupeLinks,
+  extractLinks,
+  formatReport,
+  isRetryable,
+  matchExclusion,
+  MAX_BACKOFF_MS,
+} from './lib/external-links.mjs';
+import {
   analyzeTrace,
   assertCriterion,
   calibrate,
@@ -651,6 +661,82 @@ check(
   check(
     'frame-timing: rejects foreign json and untimed traces',
     rejected.includes('not a winds-frame-timing trace') && untimed && parseTrace(JSON.stringify(trace)).draws.length === 350
+  );
+}
+
+// --- external-links engine (no network I/O) ---------------------------------
+{
+  const sample = [
+    {
+      path: 'docs/a.md',
+      text: [
+        '# 标题',
+        '',
+        '见 [指南](https://example.org/guide?q=secret#top) 与 <https://example.net/a>。',
+        '重复 [指南](https://example.org/guide?q=secret#top)，图片 ![图](https://img.example.org/p.png)。',
+        '',
+        '```markdown',
+        '[忽略](https://blocked.example.org/x)',
+        '```',
+        '',
+        '行内 `https://inline.example.org` 与 <!-- [注释](https://comment.example.org) --> 不算。',
+        '<!-- 跨行注释开始',
+        '[忽略](https://multiline.example.org)',
+        '跨行注释结束 -->',
+        '末尾 [再访](https://example.org/other?token=hidden)。',
+      ].join('\n'),
+    },
+  ];
+  const links = extractLinks(sample);
+  check(
+    'external-links: collects markdown, image and autolinks with host and line',
+    links.length === 5 &&
+      links[0].line === 3 &&
+      links[0].host === 'example.org' &&
+      links[3].host === 'img.example.org' &&
+      links[4].line === 14,
+    JSON.stringify(links.map((l) => `${l.line}:${l.host}`))
+  );
+  const unique = dedupeLinks(links);
+  check('external-links: dedupes by URL keeping first position', unique.length === 4 && unique[0].line === 3);
+  const exclusions = [{ host: 'example.org', reason: '需要登录' }];
+  check(
+    'external-links: exclusion matches exact and subdomain with reason',
+    matchExclusion('https://example.org/a?q=1', exclusions)?.reason === '需要登录' &&
+      matchExclusion('https://sub.example.org/a', exclusions)?.reason === '需要登录' &&
+      matchExclusion('https://notexample.org/a', exclusions) === null
+  );
+  check(
+    'external-links: retryable statuses and timeout only',
+    isRetryable(429, null) && isRetryable(408, null) && isRetryable(undefined, 'timeout') &&
+      !isRetryable(404, null) && !isRetryable(500, null)
+  );
+  check(
+    'external-links: retry backoff honours Retry-After with a cap',
+    backoffMs(0, '2') === 2000 && backoffMs(1, '999') === MAX_BACKOFF_MS && backoffMs(2) === 2000
+  );
+  check(
+    'external-links: 429 and timeouts are not confirmed breaks',
+    classifyStatus({ status: 200, error: null }) === 'ok' &&
+      classifyStatus({ status: 404, error: null }) === 'broken' &&
+      classifyStatus({ status: 429, error: null }) === 'retry-exhausted' &&
+      classifyStatus({ status: 'TIMEOUT', error: 'timeout' }) === 'retry-exhausted'
+  );
+  const report = formatReport([
+    { file: 'docs/a.md', line: 3, host: 'example.org', status: 404, category: 'broken' },
+    { file: 'docs/a.md', line: 4, host: 'example.net', status: 429, category: 'retry-exhausted' },
+    { file: 'docs/a.md', line: 5, host: 'example.edu', status: 'EXCLUDED', category: 'excluded', reason: '需要登录' },
+    { file: 'docs/a.md', line: 6, host: 'example.com', status: 200, category: 'ok' },
+  ]);
+  check(
+    'external-links: report groups findings and never echoes URLs or query strings',
+    report.counts.broken === 1 &&
+      report.counts['retry-exhausted'] === 1 &&
+      report.text.includes('BROKEN') &&
+      report.text.includes('RETRY-EXHAUSTED') &&
+      report.text.includes('docs/a.md:3  example.org  404') &&
+      !report.text.includes('q=secret') &&
+      !report.text.includes('https://')
   );
 }
 
