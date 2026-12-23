@@ -1,5 +1,389 @@
-//! Test-control hooks placeholder for isolated probe instances.
+//! Test-control hooks for isolated probe instances.
+//!
+//! The frame-timing probe validates its command line and fixture manifest here
+//! before any window opens. Errors carry a summary only: never paths, command
+//! lines or credentials.
 
+#![allow(dead_code)] // TODO: remove once the entry point dispatches the probe (WND-17).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::Value;
+
+/// Describes this frontend area for the skeleton host output.
 pub fn describe() -> &'static str {
-    "test_control: placeholder"
+    "test_control: probe argument and fixture parsing"
+}
+
+/// Command-line flag that selects the probe instead of the skeleton.
+pub const PROBE_FLAG: &str = "--perf-probe";
+/// Environment variable naming the isolated test identity of the instance.
+pub const TEST_ID_ENV: &str = "WINDS_TEST_ID";
+/// Exit code when the probe could not start.
+pub const EXIT_INVALID: i32 = 2;
+/// Exit code when the trace could not be written.
+pub const EXIT_TRACE: i32 = 3;
+
+/// Frames are drawn but discarded until the pipeline has warmed up.
+pub const DEFAULT_WARMUP: Duration = Duration::from_millis(1_000);
+/// Static scene sampled to calibrate the display's refresh period.
+pub const DEFAULT_CALIBRATION: Duration = Duration::from_millis(2_500);
+/// Animated scene that the verdict is computed from.
+pub const DEFAULT_SCENARIO: Duration = Duration::from_secs(10);
+/// Default window width in pixels.
+pub const DEFAULT_WIDTH: u32 = 1_200;
+/// Default window height in pixels.
+pub const DEFAULT_HEIGHT: u32 = 800;
+
+const MIN_CALIBRATION: Duration = Duration::from_millis(500);
+const MIN_SCENARIO: Duration = Duration::from_secs(1);
+const WIDTH_RANGE: (u32, u32) = (320, 7_680);
+const HEIGHT_RANGE: (u32, u32) = (240, 4_320);
+const SHORT_PHASE: &str =
+    "`--calibration-ms` must be at least 500 and `--scenario-ms` at least 1000";
+
+/// The probe's command line, validated before any window opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeArgs {
+    /// Manifest file of the fixture to render.
+    pub fixture: PathBuf,
+    /// File the frame-timing trace is written to.
+    pub trace_out: PathBuf,
+    /// Duration of the warmup phase before frames are recorded.
+    pub warmup: Duration,
+    /// Duration of the static calibration phase.
+    pub calibration: Duration,
+    /// Duration of the animated scenario phase.
+    pub scenario: Duration,
+    /// Window width in pixels.
+    pub width: u32,
+    /// Window height in pixels.
+    pub height: u32,
+    /// Isolated test identity of this instance.
+    pub test_id: String,
+    /// Whether the probe window opens as the active window (`--probe-active`).
+    pub probe_active: bool,
+}
+
+/// Accepts only names that cannot collide with a real instance's identity.
+pub fn validate_test_id(test_id: &str) -> Result<(), String> {
+    let rest = test_id.strip_prefix("winds-test-").unwrap_or("");
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    let first = rest.bytes().next().is_some_and(|b| b != b'-' && plain(b));
+    if rest.len() <= 40 && first && rest.bytes().all(plain) {
+        Ok(())
+    } else {
+        Err("WINDS_TEST_ID must look like winds-test-<name>".to_owned())
+    }
+}
+
+/// Parses and validates the probe arguments; `args` includes [`PROBE_FLAG`].
+///
+/// `test_id` is the value of [`TEST_ID_ENV`]. Errors repeat neither argument
+/// values nor paths.
+pub fn parse_probe_args(args: &[String], test_id: Option<&str>) -> Result<ProbeArgs, String> {
+    let test_id = test_id.ok_or("WINDS_TEST_ID must name an isolated test identity")?;
+    let test_id = test_id.to_owned();
+    validate_test_id(&test_id)?;
+    let mut fixture = None;
+    let mut trace_out = None;
+    let mut warmup = DEFAULT_WARMUP;
+    let mut calibration = DEFAULT_CALIBRATION;
+    let mut scenario = DEFAULT_SCENARIO;
+    let (mut width, mut height) = (DEFAULT_WIDTH, DEFAULT_HEIGHT);
+    let mut probe_active = false;
+
+    let mut flags = args.iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        let mut value = || {
+            flags
+                .next()
+                .filter(|value| !value.starts_with("--"))
+                .ok_or_else(|| format!("`{flag}` needs a value"))
+        };
+        match flag {
+            PROBE_FLAG => {}
+            "--fixture" => fixture = Some(PathBuf::from(value()?)),
+            "--trace-out" => trace_out = Some(PathBuf::from(value()?)),
+            "--warmup-ms" => warmup = Duration::from_millis(parse_millis(flag, value()?)?),
+            "--calibration-ms" => {
+                calibration = Duration::from_millis(parse_millis(flag, value()?)?);
+            }
+            "--scenario-ms" => scenario = Duration::from_millis(parse_millis(flag, value()?)?),
+            "--width" => width = parse_dimension(flag, value()?, WIDTH_RANGE)?,
+            "--height" => height = parse_dimension(flag, value()?, HEIGHT_RANGE)?,
+            "--probe-active" => probe_active = true,
+            _ => return Err("unknown probe argument".to_owned()),
+        }
+    }
+    if calibration < MIN_CALIBRATION || scenario < MIN_SCENARIO {
+        return Err(SHORT_PHASE.to_owned());
+    }
+    Ok(ProbeArgs {
+        fixture: fixture.ok_or("`--fixture` must point at a fixture manifest")?,
+        trace_out: trace_out.ok_or("`--trace-out` must name the trace file")?,
+        warmup,
+        calibration,
+        scenario,
+        width,
+        height,
+        test_id,
+        probe_active,
+    })
+}
+
+fn parse_millis(flag: &str, value: &str) -> Result<u64, String> {
+    value
+        .parse()
+        .map_err(|_| format!("`{flag}` must be a number of milliseconds"))
+}
+
+fn parse_dimension(flag: &str, value: &str, (min, max): (u32, u32)) -> Result<u32, String> {
+    let pixels: u32 = value
+        .parse()
+        .map_err(|_| format!("`{flag}` must be a number of pixels"))?;
+    if (min..=max).contains(&pixels) {
+        Ok(pixels)
+    } else {
+        Err(format!("`{flag}` must be between {min} and {max}"))
+    }
+}
+
+/// One entry of a fixture manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixtureEntry {
+    /// Entry name relative to the fixture's data directory.
+    pub name: String,
+    /// Whether the entry is a directory.
+    pub is_dir: bool,
+    /// Size in bytes; zero for directories.
+    pub size: u64,
+    /// Modification time as the manifest stores it (ISO 8601, UTC).
+    pub mtime_utc: String,
+}
+
+/// The profile name and entries of a fixture manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixture {
+    /// Fixture profile named by the manifest.
+    pub profile: String,
+    /// Entries in manifest order.
+    pub entries: Vec<FixtureEntry>,
+}
+
+/// Reads the manifest `tools/perf/new-fixture.ps1` writes.
+pub fn parse_manifest(text: &str) -> Result<Fixture, String> {
+    let root: Value = serde_json::from_str(text)
+        .map_err(|error| format!("the fixture manifest is not valid json: {error}"))?;
+    let profile = root["profile"].as_str().unwrap_or_default().to_owned();
+    let raw = root["entries"]
+        .as_array()
+        .ok_or("the fixture manifest has no `entries` array")?;
+    let mut entries = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let string = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+        entries.push(FixtureEntry {
+            name: string("name").ok_or("a fixture entry has no string `name`")?,
+            is_dir: entry["kind"] == "dir",
+            size: entry["size"].as_u64().unwrap_or(0),
+            mtime_utc: string("mtimeUtc").ok_or("a fixture entry has no string `mtimeUtc`")?,
+        });
+    }
+    Ok(Fixture { profile, entries })
+}
+
+fn fixtures_root() -> Result<PathBuf, String> {
+    let local = std::env::var_os("LOCALAPPDATA").ok_or("%LOCALAPPDATA% is not set")?;
+    fixtures_root_under(Path::new(&local))
+}
+
+fn fixtures_root_under(local_app_data: &Path) -> Result<PathBuf, String> {
+    let root = local_app_data.join("Winds").join("perf-fixtures");
+    root.canonicalize()
+        .map_err(|_| "the perf-fixtures root does not exist; generate a fixture first".to_owned())
+}
+
+/// Accepts only manifests stored under the fixture root.
+pub fn ensure_fixture_path(path: &Path) -> Result<PathBuf, String> {
+    ensure_fixture_path_under(path, &fixtures_root()?)
+}
+
+fn ensure_fixture_path_under(path: &Path, root: &Path) -> Result<PathBuf, String> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "cannot read the fixture manifest".to_owned())?;
+    if !canonical.starts_with(root) {
+        return Err("the fixture manifest must live under the perf-fixtures root".to_owned());
+    }
+    Ok(canonical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    const GOOD_ID: Option<&str> = Some("winds-test-perf-1");
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    fn with(extra: &[&str]) -> Vec<String> {
+        let mut all = args(&["--perf-probe", "--fixture", "m", "--trace-out", "t"]);
+        all.extend(args(extra));
+        all
+    }
+
+    fn temp_dir() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("winds-wnd15-{}-{id}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn constants_and_test_identity_rules_are_fixed() {
+        assert_eq!(PROBE_FLAG, "--perf-probe");
+        assert_eq!(TEST_ID_ENV, "WINDS_TEST_ID");
+        assert_eq!((EXIT_INVALID, EXIT_TRACE), (2, 3));
+        assert!(validate_test_id("winds-test-perf-1a").is_ok());
+        assert!(validate_test_id(&format!("winds-test-{}", "a".repeat(40))).is_ok());
+        assert!(validate_test_id(&format!("winds-test-{}", "a".repeat(41))).is_err());
+        for bad in ["", "winds-test-", "winds-test-Perf", "winds-test-a_b"] {
+            assert!(validate_test_id(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn parses_defaults_full_flags_and_the_probe_active_switch() {
+        let parsed = parse_probe_args(&with(&[]), GOOD_ID).expect("defaults");
+        assert_eq!(parsed.fixture, PathBuf::from("m"));
+        assert_eq!(parsed.trace_out, PathBuf::from("t"));
+        assert_eq!(parsed.warmup, Duration::from_millis(1_000));
+        assert_eq!(parsed.calibration, Duration::from_millis(2_500));
+        assert_eq!(parsed.scenario, Duration::from_secs(10));
+        assert_eq!((parsed.width, parsed.height), (1_200, 800));
+        assert_eq!(parsed.test_id, "winds-test-perf-1");
+        assert!(!parsed.probe_active);
+        let mut full_args = with(&["--warmup-ms", "0", "--calibration-ms", "500"]);
+        full_args.extend(args(&["--scenario-ms", "1000", "--width", "320"]));
+        full_args.extend(args(&["--height", "4320", "--probe-active"]));
+        let full = parse_probe_args(&full_args, GOOD_ID).expect("full flags");
+        assert_eq!(full.warmup, Duration::ZERO);
+        assert_eq!(full.calibration, Duration::from_millis(500));
+        assert_eq!(full.scenario, Duration::from_millis(1_000));
+        assert_eq!((full.width, full.height), (320, 4_320));
+        assert!(full.probe_active);
+        assert_eq!(parse_millis("--warmup-ms", "250"), Ok(250));
+        assert!(parse_millis("--warmup-ms", "-1").is_err());
+        assert_eq!(parse_dimension("--width", "320", (320, 7_680)), Ok(320));
+        assert!(parse_dimension("--width", "319", (320, 7_680)).is_err());
+        assert!(parse_dimension("--width", "wide", (320, 7_680)).is_err());
+    }
+
+    #[test]
+    fn rejects_broken_command_lines() {
+        assert!(parse_probe_args(&with(&[]), None).is_err());
+        assert!(parse_probe_args(&with(&[]), Some("dev")).is_err());
+        for command in [
+            &["--perf-probe"][..],
+            &["--perf-probe", "--fixture"][..],
+            &["--perf-probe", "--fixture", "--trace-out", "t"][..],
+            &["--perf-probe", "--trace-out", "t"][..],
+            &["--perf-probe", "--fixture", "f"][..],
+        ] {
+            assert!(parse_probe_args(&args(command), GOOD_ID).is_err());
+        }
+        for extra in [
+            &["--bogus"][..],
+            &["--probe-active", "yes"][..],
+            &["--warmup-ms", "soon"][..],
+            &["--calibration-ms", "499"][..],
+            &["--scenario-ms", "999"][..],
+            &["--width", "319"][..],
+            &["--height", "4321"][..],
+        ] {
+            assert!(
+                parse_probe_args(&with(extra), GOOD_ID).is_err(),
+                "{extra:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn error_summaries_do_not_echo_arguments_or_credentials() {
+        let marker = "winds-secret-token-9f3a";
+        let commands = [
+            with(&["--token=winds-secret-token-9f3a"]),
+            args(&["--perf-probe", "--fixture", marker]),
+            args(&["--perf-probe", "--fixture", "--trace-out", marker]),
+        ];
+        for command in &commands {
+            let error = parse_probe_args(command, GOOD_ID).expect_err("must fail");
+            assert!(!error.contains(marker) && !error.contains("--token"));
+        }
+        let error = parse_probe_args(&with(&[]), Some("winds-test-UPPER")).expect_err("bad id");
+        assert!(!error.contains("UPPER"));
+    }
+
+    #[test]
+    fn validates_fixture_paths_with_real_directories() {
+        let temp = temp_dir();
+        let local = temp.join("local");
+        let root_dir = local.join("Winds").join("perf-fixtures");
+        let profile = root_dir.join("typical-500");
+        fs::create_dir_all(&profile).expect("create fixture tree");
+        let manifest = profile.join("manifest.json");
+        fs::write(&manifest, "{}").expect("write manifest");
+        let outside = temp.join("secret-outside.json");
+        fs::write(&outside, "{}").expect("write outside manifest");
+        let sibling = local
+            .join("Winds")
+            .join("perf-fixtures-evil")
+            .join("manifest.json");
+        fs::create_dir_all(sibling.parent().expect("parent")).expect("create sibling");
+        fs::write(&sibling, "{}").expect("write sibling manifest");
+        let missing = profile.join("missing.json");
+        let root = fixtures_root_under(&local).expect("root exists");
+        assert_eq!(root, root_dir.canonicalize().expect("canonical root"));
+        let resolved = ensure_fixture_path_under(&manifest, &root).expect("inside root");
+        assert_eq!(
+            resolved,
+            manifest.canonicalize().expect("canonical manifest")
+        );
+        let temp_text = temp.display().to_string();
+        for rejected in [&outside, &sibling, &missing] {
+            let error = ensure_fixture_path_under(rejected, &root).expect_err("rejected");
+            assert!(!error.contains(&temp_text) && !error.contains("secret-outside"));
+            assert!(!error.contains("perf-fixtures-evil") && !error.contains("missing.json"));
+        }
+        let absent = temp.join("absent-local");
+        let error = fixtures_root_under(&absent).expect_err("missing root");
+        assert!(!error.contains(&temp_text) && !error.contains("absent-local"));
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn reads_a_fixture_manifest() {
+        let text = r#"{"profile":"typical-500","entries":[
+            {"name":"reports","kind":"dir","mtimeUtc":"2026-03-20T02:18:00Z"},
+            {"name":"报表.txt","kind":"file","size":1536,"mtimeUtc":"2025-01-02T03:04:05Z"}]}"#;
+        let fixture = parse_manifest(text).expect("valid manifest");
+        assert_eq!(fixture.profile, "typical-500");
+        assert_eq!(fixture.entries.len(), 2);
+        assert!(fixture.entries[0].is_dir && fixture.entries[0].size == 0);
+        assert_eq!(fixture.entries[1].name, "报表.txt");
+        assert!(!fixture.entries[1].is_dir && fixture.entries[1].size == 1_536);
+        assert_eq!(fixture.entries[1].mtime_utc, "2025-01-02T03:04:05Z");
+        assert!(parse_manifest("[]").is_err());
+        assert!(parse_manifest(r#"{"entries":{}}"#).is_err());
+        assert!(parse_manifest(r#"{"entries":[{"name":1}]}"#).is_err());
+        assert!(parse_manifest(r#"{"entries":[{"name":"a"}]}"#).is_err());
+        let error = parse_manifest("not json winds-secret-token-9f3a").expect_err("bad json");
+        assert!(!error.contains("winds-secret-token-9f3a"));
+    }
 }
