@@ -8,14 +8,18 @@
 import { isMergeMessage, validateCommitMessage, validateSubject } from './lib/commit-lint.mjs';
 import { lintDoc, slugify, headingSlugs, RULES, CONFIG } from './lib/docs-lint.mjs';
 import {
+  analyzeTrace,
   assertCriterion,
   calibrate,
+  CRITERIA,
   FALLBACK_REFRESH_NS,
+  judgeRuns,
   pairFrames,
   parseTrace,
   percentile,
   phaseAt,
   summarize,
+  TOLERANCE_NS,
 } from './lib/frame-timing.mjs';
 import { findNonAscii } from './lib/ps1-lint.mjs';
 import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.mjs';
@@ -561,6 +565,61 @@ check(
     dropping.reasons.join('; ')
   );
 
+  const fast = analyzeTrace(syntheticTrace(), 'fast');
+  check(
+    'frame-timing: fast frames pass every criterion',
+    CRITERIA.every((criterion) => fast.verdicts[criterion] === 'PASS') &&
+      fast.validity.ok &&
+      fast.limitNs === PERIOD_NS + TOLERANCE_NS &&
+      fast.scenario.frames === 200 &&
+      fast.scenario.metrics.frameWork.p95Ns === 3e6 &&
+      fast.scenario.lateFrames === 0,
+    JSON.stringify(fast.verdicts)
+  );
+  const slow = analyzeTrace(syntheticTrace({ workNs: 20e6 }), 'slow');
+  check(
+    'frame-timing: slow frames fail work, draw and latency',
+    slow.verdicts.frameWork === 'FAIL' &&
+      slow.verdicts.drawDuration === 'FAIL' &&
+      slow.verdicts.dirtyToPresent === 'FAIL' &&
+      slow.verdicts.presentInterval === 'PASS' &&
+      slow.scenario.lateFrames === 200 &&
+      slow.scenario.missedRefreshes.one === 200,
+    JSON.stringify(slow.verdicts)
+  );
+  const choppy = analyzeTrace(syntheticTrace({ dropEvery: 10 }), 'choppy');
+  check(
+    'frame-timing: dropped frames fail the interval criterion only',
+    choppy.verdicts.presentInterval === 'FAIL' &&
+      choppy.verdicts.frameWork === 'PASS' &&
+      choppy.scenario.frames === 180 &&
+      choppy.scenario.droppedIntervals === 19 &&
+      choppy.validity.ok,
+    JSON.stringify(choppy.verdicts)
+  );
+  const hidden = analyzeTrace(syntheticTrace({ hiddenAt: 50 }), 'hidden');
+  check(
+    'frame-timing: a hidden window is a measurement failure',
+    hidden.verdicts.frameWork === 'MEASURE-FAIL' &&
+      hidden.validity.problems.length === 1 &&
+      hidden.validity.problems[0].includes('not visible'),
+    hidden.validity.problems.join('; ')
+  );
+  const focused = analyzeTrace(syntheticTrace({ activeAt: 50 }), 'focused');
+  check(
+    'frame-timing: a focused probe window is a measurement failure',
+    focused.verdicts.presentInterval === 'MEASURE-FAIL' && focused.validity.problems[0].includes('active'),
+    focused.validity.problems.join('; ')
+  );
+  check('frame-timing: a dev build is a warning, not a failure', fast.validity.warnings.includes('dev build: debug assertions on'));
+
+  check(
+    'frame-timing: three passes in a row',
+    judgeRuns([slow, fast, fast, fast], 'frameWork').verdict === 'PASS' &&
+      judgeRuns([fast, slow, fast], 'frameWork').verdict === 'FAIL' &&
+      judgeRuns([fast, hidden, fast], 'frameWork').verdict === 'MEASURE-FAIL' &&
+      judgeRuns([fast, fast], 'frameWork').verdict === 'INCOMPLETE'
+  );
   let threw = false;
   try {
     assertCriterion('fps');
@@ -568,6 +627,13 @@ check(
     threw = true;
   }
   check('frame-timing: an unknown criterion throws', threw && assertCriterion('frameWork') === 'frameWork');
+  let badRuns = false;
+  try {
+    judgeRuns([fast], 'fps');
+  } catch {
+    badRuns = true;
+  }
+  check('frame-timing: judgeRuns rejects an unknown criterion', badRuns);
   let rejected = '';
   try {
     parseTrace('{"kind":"other"}');

@@ -187,3 +187,142 @@ export function calibrate(frames, trace) {
     droppedShare,
   };
 }
+
+/**
+ * Every metric of the scenario phase. `refreshNs` is the calibrated period the
+ * late and dropped counts are measured against.
+ */
+export function measureScenario(frames, trace, refreshNs) {
+  const scenarioFrames = frames.filter((frame) => frame.draw && phaseAt(trace.timeline, frameStart(frame.draw)) === 'scenario');
+  const frameWork = [];
+  const drawDuration = [];
+  const dirtyToPresent = [];
+  const presentInterval = [];
+  let lateFrames = 0;
+  let droppedIntervals = 0;
+  let withoutPresent = 0;
+  const missedRefreshes = { none: 0, one: 0, twoOrMore: 0 };
+  let previousEnd = null;
+  for (const { draw, present } of scenarioFrames) {
+    drawDuration.push(draw.end - draw.start);
+    if (!present) {
+      withoutPresent += 1;
+      previousEnd = null;
+      continue;
+    }
+    if (draw.signal !== null && draw.signal !== undefined) {
+      const work = present.start - Math.max(draw.signal, draw.dirty ?? draw.signal);
+      frameWork.push(work);
+      if (work > refreshNs) lateFrames += 1;
+      const missed = Math.max(0, Math.ceil(work / refreshNs) - 1);
+      if (missed === 0) missedRefreshes.none += 1;
+      else if (missed === 1) missedRefreshes.one += 1;
+      else missedRefreshes.twoOrMore += 1;
+    }
+    if (draw.dirty !== null && draw.dirty !== undefined) {
+      dirtyToPresent.push(present.end - draw.dirty);
+    }
+    if (previousEnd !== null) {
+      const interval = present.end - previousEnd;
+      presentInterval.push(interval);
+      if (interval > DROPPED_FACTOR * refreshNs) droppedIntervals += 1;
+    }
+    previousEnd = present.end;
+  }
+  const presented = scenarioFrames.length - withoutPresent;
+  return {
+    frames: scenarioFrames.length,
+    presented,
+    withoutPresent,
+    framesPerSecond: Math.round((presented / (trace.timeline.scenarioNs / 1e9)) * 10) / 10,
+    metrics: {
+      frameWork: summarize(frameWork),
+      drawDuration: summarize(drawDuration),
+      dirtyToPresent: summarize(dirtyToPresent),
+      presentInterval: summarize(presentInterval),
+    },
+    lateFrames,
+    missedRefreshes,
+    droppedIntervals,
+  };
+}
+
+/**
+ * Whether the run measured what it claims. A probe window that was hidden or
+ * took focus invalidates the run; oddities that only qualify it are warnings.
+ */
+export function checkValidity(trace, frames) {
+  const { timeline } = trace;
+  const start = timeline.warmupNs;
+  const end = start + timeline.calibrationNs + timeline.scenarioNs;
+  const renders = trace.samples.filter((sample) => sample.at >= start && sample.at < end);
+  const hiddenRenders = renders.filter((sample) => sample.visible === false).length;
+  const activeRenders = renders.filter((sample) => sample.active === true).length;
+  const problems = [];
+  const warnings = [];
+  if (!renders.length) problems.push('no renders during calibration or scenario');
+  if (hiddenRenders) problems.push(`the window was not visible for ${hiddenRenders} of ${renders.length} renders`);
+  if (activeRenders) problems.push(`the window was active for ${activeRenders} renders; the probe must never take focus`);
+  const unpresented = frames.filter((frame) => frame.draw && !frame.present).length;
+  if (unpresented > 2) warnings.push(`${unpresented} drawn frames were never presented`);
+  const unpaired = frames.filter((frame) => !frame.draw).length;
+  if (unpaired) warnings.push(`${unpaired} presentations without a drawn frame`);
+  if (trace.environment?.reduceMotion) warnings.push('the OS asked for reduced motion; the probe animates regardless');
+  if (trace.environment?.thermalState && trace.environment.thermalState !== 'Nominal') {
+    warnings.push(`thermal state ${trace.environment.thermalState}`);
+  }
+  if (trace.build?.debugAssertions) warnings.push('dev build: debug assertions on');
+  return { ok: problems.length === 0, problems, warnings, renders: renders.length, hiddenRenders, activeRenders };
+}
+
+/** Analyzes one trace. `label` names the run in reports; it must not be a path. */
+export function analyzeTrace(trace, label = 'run') {
+  const frames = pairFrames(trace);
+  const calibration = calibrate(frames, trace);
+  const limitNs = calibration.refreshNs + TOLERANCE_NS;
+  const scenario = measureScenario(frames, trace, calibration.refreshNs);
+  const validity = checkValidity(trace, frames);
+  const verdicts = {};
+  for (const criterion of CRITERIA) {
+    const metric = scenario.metrics[criterion];
+    if (!validity.ok || metric.samples < MIN_METRIC_SAMPLES) verdicts[criterion] = 'MEASURE-FAIL';
+    else verdicts[criterion] = metric.p95Ns <= limitNs ? 'PASS' : 'FAIL';
+  }
+  return {
+    label,
+    trace: {
+      testId: trace.testId ?? null,
+      build: trace.build ?? null,
+      fixture: trace.fixture ?? null,
+      window: trace.window ?? null,
+      tokens: trace.tokens ?? null,
+      environment: trace.environment ?? null,
+      timeline: trace.timeline,
+    },
+    calibration,
+    limitNs,
+    scenario,
+    validity,
+    verdicts,
+  };
+}
+
+/**
+ * The verdict of consecutive runs under one criterion (ADR-0006: three in a
+ * row). A run that could not measure makes the whole result MEASURE-FAIL.
+ */
+export function judgeRuns(reports, criterion, required = 3) {
+  assertCriterion(criterion);
+  if (!Number.isInteger(required) || required < 1) throw new Error(`required runs must be a positive integer, got ${required}`);
+  if (reports.length < required) {
+    return { verdict: 'INCOMPLETE', reason: `need ${required} runs, got ${reports.length}` };
+  }
+  const last = reports.slice(-required).map((report) => report.verdicts[criterion]);
+  if (last.every((verdict) => verdict === 'PASS')) {
+    return { verdict: 'PASS', reason: `the last ${required} runs passed under ${criterion}` };
+  }
+  if (last.includes('MEASURE-FAIL')) {
+    return { verdict: 'MEASURE-FAIL', reason: `the last ${required} runs under ${criterion}: ${last.join(', ')}` };
+  }
+  return { verdict: 'FAIL', reason: `the last ${required} runs under ${criterion}: ${last.join(', ')}` };
+}
