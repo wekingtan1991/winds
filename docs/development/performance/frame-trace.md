@@ -1,19 +1,51 @@
 # 帧跟踪
 
-本页说明 Winds 帧时间测量与跟踪的计划。当前没有帧探针、诊断事件输出或帧跟踪文件格式。
+本页说明 Winds 帧计时 trace 的判定口径、字段与已有 trace 的重判命令；判定引擎在 `scripts/lib/frame-timing.mjs`，口径定义以 ADR-0006 为准。
 
-## 计划
+## 帧计时口径
 
-- 帧时间由 GPUI 内置帧计时采集，用于判断持续开销与帧间隔分布。
-- 数据字段、采样窗口、输出位置与结果格式待性能探针票确定；实现前不写具体 JSON 字段、文件扩展名或环境变量名。
-- 帧时间判据见[性能测量](../performance.md)：默认夹具 500 项、动画全开，p95 ≤ 本机刷新周期 + 1 ms，连续 3 次达标。
+四种口径按起点到终点定义如下：
 
-## 测量前置条件
+| 口径 | 起点到终点 | 说明 |
+| --- | --- | --- |
+| `frameWork` | 帧信号与首次失效较晚者 → 平台提交开始 | 验收口径；GPUI 原生帧工作耗时，不含系统唤醒抖动 |
+| `drawDuration` | `Window::draw` 开始 → 结束 | 只在绘制内，不含提交 |
+| `dirtyToPresent` | 首次失效 → 平台提交结束 | 一次改动让用户等待的时间 |
+| `presentInterval` | 上一次提交结束 → 本次提交结束 | 呈现间隔，含系统唤醒与 vsync 相位抖动，只作观测 |
 
-- 使用与目标一致的构建 profile，并记录机器、刷新率与后台负载。
-- 测试实例与真实桌面隔离，不抢焦点、不截取整个桌面。
-- 测量期间不使用会改变测量口径的开发开关；需要开关对照时记录状态。
+判定规则如下：
 
-## 当前状态
+- 刷新周期在静止标定阶段用相邻提交结束之差标定；静止样本少于 60 帧、丢帧占比超过 5%、超出合理刷新范围或与平台报告相差超过 10% 时标定不可信，按 60 Hz（16,666,667 ns）兜底并在结果中记录原因。
+- 场景阶段只统计预热与标定之后的时间线；`frameWork`、`drawDuration`、`dirtyToPresent` 的 p95 ≤ 标定周期 + 1 ms 记为通过，样本少于 30 个或有效性检查失败记为 `MEASURE-FAIL`，连续 3 次通过记为 `PASS`；`presentInterval` 只作观测，不产出判据。
+- 窗口在场景期间不可见或变为活动窗口时该次测量无效。
+- 帧信号与首次失效取较晚者作为帧工作起点；缺少对应时间戳的帧不参与该口径。
 
-没有可执行的帧跟踪命令或工具；`tools/perf/` 与 `tools/winds-probe/` 均为占位。
+## trace 字段
+
+trace 是 JSON 文件，`kind` 为 `winds-frame-timing`、`format` 为 1，时间戳均为自探针启动起的纳秒数。
+
+| 字段 | 内容 |
+| --- | --- |
+| `testId` | 隔离测试标识 |
+| `build` | 构建信息，当前记录 `debugAssertions` |
+| `fixture` | 夹具 profile、条目数与目录数 |
+| `window` | 窗口尺寸、缩放、行高与列表高度 |
+| `tokens` | 字体名与 `motion.fast`、`motion.base`、`motion.enter` 毫秒值 |
+| `scenario` | 场景动画参数与启用列表 |
+| `environment` | 平台刷新间隔、减弱动态、电源模式与热状态 |
+| `timeline` | 预热、标定、场景三段的纳秒时长 |
+| `draws` | 每次绘制的起止、首次失效、帧信号、失效次数与阶段耗时 |
+| `presents` | 每次平台提交的起止 |
+| `samples` | 每次渲染时的窗口可见与活动状态 |
+
+`draws[].phasesNs` 依次为请求布局、预绘制与绘制的纳秒耗时。
+
+## 命令
+
+重判已有 trace：
+
+```bash
+node tools/perf/frame-timing.mjs <trace.json> [...] [--criterion <name>] [--runs N] [--json]
+```
+
+`--criterion` 必须显式传入，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一；`presentInterval` 只作观测，不接受为总判据。不带 `--criterion` 时只打印各口径 p95 与判定并以退出码 2 结束；`--runs` 指定连续判定所需次数（默认 3），`--json` 输出结构化结果；退出码 0 为 `PASS`、1 为 `FAIL`、2 为 `MEASURE-FAIL` 或 `INCOMPLETE`、3 为用法错误。
