@@ -4,6 +4,8 @@
 
 ## 帧计时口径
 
+四种口径按起点到终点定义如下：
+
 | 口径 | 起点到终点 | 说明 |
 | --- | --- | --- |
 | `frameWork` | 帧信号与首次失效较晚者 → 平台提交开始 | 验收口径；GPUI 原生帧工作耗时，不含系统唤醒抖动 |
@@ -14,7 +16,7 @@
 判定规则如下：
 
 - 刷新周期在静止标定阶段用相邻提交结束之差标定；静止样本少于 60 帧、丢帧占比超过 5%、超出合理刷新范围或与平台报告相差超过 10% 时标定不可信，按 60 Hz（16,666,667 ns）兜底并在结果中记录原因。
-- 场景阶段只统计预热与标定之后的时间线；各口径 p95 ≤ 标定周期 + 1 ms 记为通过，样本少于 30 个或有效性检查失败记为 `MEASURE-FAIL`，连续 3 次通过记为 `PASS`。
+- 场景阶段只统计预热与标定之后的时间线；`frameWork`、`drawDuration`、`dirtyToPresent` 的 p95 ≤ 标定周期 + 1 ms 记为通过，样本少于 30 个或有效性检查失败记为 `MEASURE-FAIL`，连续 3 次通过记为 `PASS`；`presentInterval` 只作观测，不产出判据。
 - 窗口在场景期间不可见或变为活动窗口时该次测量无效。
 - 帧信号与首次失效取较晚者作为帧工作起点；缺少对应时间戳的帧不参与该口径。
 
@@ -46,4 +48,4 @@ trace 是 JSON 文件，`kind` 为 `winds-frame-timing`、`format` 为 1，时�
 node tools/perf/frame-timing.mjs <trace.json> [...] [--criterion <name>] [--runs N] [--json]
 ```
 
-`--criterion` 必须显式传入，取上表四个口径之一；不带时只打印各口径 p95 与判定并以退出码 2 结束。`--runs` 指定连续判定所需次数（默认 3），`--json` 输出结构化结果；退出码 0 为 `PASS`、1 为 `FAIL`、2 为 `MEASURE-FAIL` 或 `INCOMPLETE`、3 为用法错误。
+`--criterion` 必须显式传入，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一；`presentInterval` 只作观测，不接受为总判据。不带 `--criterion` 时只打印各口径 p95 与判定并以退出码 2 结束；`--runs` 指定连续判定所需次数（默认 3），`--json` 输出结构化结果；退出码 0 为 `PASS`、1 为 `FAIL`、2 为 `MEASURE-FAIL` 或 `INCOMPLETE`、3 为用法错误。

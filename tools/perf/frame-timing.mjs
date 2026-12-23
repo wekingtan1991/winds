@@ -16,9 +16,11 @@ import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CRITERIA, analyzeTrace, assertCriterion, judgeRuns, parseTrace } from '../../scripts/lib/frame-timing.mjs';
 
+const JUDGEMENT_CRITERIA = CRITERIA.filter((criterion) => criterion !== 'presentInterval');
+
 const USAGE =
   'Usage: node tools/perf/frame-timing.mjs <trace.json> [...] [--criterion <name>] [--runs N] [--json]\n' +
-  `  --criterion  one of ${CRITERIA.join(', ')}; required for the overall verdict\n` +
+  `  --criterion  one of ${JUDGEMENT_CRITERIA.join(', ')}; required for the overall verdict; presentInterval is observation only\n` +
   '  --runs       consecutive runs the overall verdict needs (default 3)\n' +
   '  --json       print the reports and the overall verdict as json';
 
@@ -89,6 +91,7 @@ export function main(argv) {
   }
   if (!paths.length) throw new Error(`no traces given\n${USAGE}`);
   if (criterion !== null) assertCriterion(criterion);
+  if (criterion === 'presentInterval') throw new Error('presentInterval is observation only (ADR-0006); choose a judgement criterion');
 
   const reports = loadReports(paths);
   const overall = criterion === null ? null : judgeRuns(reports, criterion, runs);
@@ -101,7 +104,7 @@ export function main(argv) {
       for (const line of formatReportNotes(report)) console.log(line);
     }
     if (overall) console.log(`overall (${criterion}, last ${runs} run${runs === 1 ? '' : 's'}): ${overall.verdict} - ${overall.reason}`);
-    else console.log(`overall: pass --criterion to judge (one of ${CRITERIA.join(', ')})`);
+    else console.log(`overall: pass --criterion to judge (one of ${JUDGEMENT_CRITERIA.join(', ')})`);
   }
   if (!overall) return 2;
   return { PASS: 0, FAIL: 1, 'MEASURE-FAIL': 2, INCOMPLETE: 2 }[overall.verdict];
@@ -117,7 +120,7 @@ if (isEntryPoint(process.argv[1])) {
   try {
     process.exit(main(process.argv.slice(2)));
   } catch (error) {
-    console.error(`frame-timing: ${error.message}`);
+    console.error(`frame-timing: ${error.code ? 'cannot read trace' : error.message}`);
     process.exit(3);
   }
 }

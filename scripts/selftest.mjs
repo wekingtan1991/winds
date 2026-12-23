@@ -592,6 +592,8 @@ check(
     'frame-timing: dropped frames fail the interval criterion only',
     choppy.verdicts.presentInterval === 'FAIL' &&
       choppy.verdicts.frameWork === 'PASS' &&
+      choppy.verdicts.drawDuration === 'PASS' &&
+      choppy.verdicts.dirtyToPresent === 'PASS' &&
       choppy.scenario.frames === 180 &&
       choppy.scenario.droppedIntervals === 19 &&
       choppy.validity.ok,
