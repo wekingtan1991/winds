@@ -8,7 +8,7 @@
 
 | 工具 | 版本来源 |
 | --- | --- |
-| Rust / Cargo | `Cargo.toml` 的 `workspace.package.rust-version` |
+| Rust / Cargo | `rust-toolchain.toml`（实际工具链）与 `Cargo.toml` 的 `workspace.package.rust-version`（最低版本） |
 | Node.js | 根目录 `.node-version` |
 | Windows PowerShell | 使用系统自带的 Windows PowerShell，不依赖 pwsh |
 | Visual Studio C++ 生成工具 | 安装 MSVC 工具链时随附 |
@@ -33,7 +33,7 @@
 
 - 不要求安装 pnpm 或创建 `node_modules`；`package.json` 只提供零依赖脚本入口。
 - 新增依赖需要用户逐项拍板；0.x 依赖按 ADR-0001 精确锁版（`=x.y.z`），禁止 `^` / `~`。
-- GPUI 与 gpui-kit 的定版版本与接入时的工具链要求见 [ADR-0001](../adr/0001-tech-stack.md)；接入前源码无需 GPUI 依赖即可构建。
+- GPUI 与 gpui-kit 的定版版本与接入时的工具链要求见 [ADR-0001](../adr/0001-tech-stack.md)；宿主源码已正式依赖该栈。
 
 ## 验证环境
 

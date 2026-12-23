@@ -1,0 +1,5 @@
+[toolchain]
+# gpui-macros 0.3.0 requires Rust 1.100.1 (ADR-0001). Pin the toolchain so
+# local builds and CI use the same compiler.
+channel = "1.100.1"
+profile = "minimal"
