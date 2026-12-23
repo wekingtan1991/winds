@@ -1,21 +1,34 @@
 //! Test-control hooks for isolated probe instances.
 //!
 //! The frame-timing probe validates its command line and fixture manifest here
-//! before any window opens. Errors carry a summary only: never paths, command
-//! lines or credentials.
+//! before any window opens, then renders the fixture list on a fixed timeline
+//! and writes a trace. Errors carry a summary only: never paths, command lines
+//! or credentials.
 
-#![allow(dead_code)] // TODO: remove once the entry point dispatches the probe (WND-17).
-
+use std::cell::Cell;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
+use gpui_kit::{
+    AnyElement, App, AppContext, Bounds, Context, FrameEvent, FrameTimingCollector, IntoElement,
+    Render, UniformListScrollHandle, Window, WindowBounds, WindowId, WindowOptions, px, size,
+};
 use serde_json::Value;
 
 pub mod trace;
 
+use self::trace::{
+    DrawRecord, Environment, Geometry, Output, Phase, PresentRecord, Setup, Timeline,
+    VisibilitySample, pulse, scroll_position, selection_step, trace_json,
+};
+use super::tables::{ListAnimations, apply_scroll, render_list, visible_rows};
+use super::theme::{Fonts, Palette, load_palette};
+
 /// Describes this frontend area for the skeleton host output.
 pub fn describe() -> &'static str {
-    "test_control: probe argument and fixture parsing"
+    "test_control: probe arguments, fixture parsing and frame-timing run loop"
 }
 
 /// Command-line flag that selects the probe instead of the skeleton.
@@ -37,6 +50,9 @@ pub const DEFAULT_SCENARIO: Duration = Duration::from_secs(10);
 pub const DEFAULT_WIDTH: u32 = 1_200;
 /// Default window height in pixels.
 pub const DEFAULT_HEIGHT: u32 = 800;
+
+/// Frames kept after the scenario so its last presents reach the collector.
+const SETTLE_FRAMES: u32 = 3;
 
 const MIN_CALIBRATION: Duration = Duration::from_millis(500);
 const MIN_SCENARIO: Duration = Duration::from_secs(1);
@@ -219,6 +235,292 @@ fn ensure_fixture_path_under(path: &Path, root: &Path) -> Result<PathBuf, String
         return Err("the fixture manifest must live under the perf-fixtures root".to_owned());
     }
     Ok(canonical)
+}
+
+// --- the probe view -------------------------------------------------------
+
+struct ProbeView {
+    started_at: Instant,
+    timeline: Timeline,
+    window_id: WindowId,
+    entries: Rc<Vec<FixtureEntry>>,
+    palette: Rc<Palette>,
+    fonts: Rc<Fonts>,
+    animations: ListAnimations,
+    scroll: UniformListScrollHandle,
+    collector: FrameTimingCollector,
+    draws: Vec<DrawRecord>,
+    presents: Vec<PresentRecord>,
+    samples: Vec<VisibilitySample>,
+    settled: u32,
+    selection_step: u64,
+    geometry: Option<Geometry>,
+    environment: Environment,
+    trace_setup: Setup,
+}
+
+impl ProbeView {
+    fn new(
+        setup: Setup,
+        entries: Vec<FixtureEntry>,
+        palette: Palette,
+        fonts: Fonts,
+        window_id: WindowId,
+        environment: Environment,
+    ) -> Self {
+        let animations = ListAnimations::new(entries.len());
+        Self {
+            started_at: Instant::now(),
+            timeline: setup.timeline,
+            window_id,
+            entries: Rc::new(entries),
+            palette: Rc::new(palette),
+            fonts: Rc::new(fonts),
+            animations,
+            scroll: UniformListScrollHandle::new(),
+            collector: FrameTimingCollector::new(),
+            draws: Vec::new(),
+            presents: Vec::new(),
+            samples: Vec::new(),
+            settled: 0,
+            selection_step: u64::MAX,
+            geometry: None,
+            environment,
+            trace_setup: setup,
+        }
+    }
+
+    /// Keeps the frame events of this window.
+    fn record(&mut self, events: &[FrameEvent]) {
+        for event in events {
+            match *event {
+                FrameEvent::Draw(timing) if timing.window_id == self.window_id => {
+                    self.draws
+                        .push(DrawRecord::capture(&timing, self.started_at));
+                }
+                FrameEvent::Present(timing) if timing.window_id == self.window_id => {
+                    self.presents
+                        .push(PresentRecord::capture(&timing, self.started_at));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Advances every animation to `into`, the time spent in the scenario.
+    fn drive_scenario(&mut self, into: Duration, list_height: f32, now: Instant) {
+        let row_height = self.palette.row_h;
+        let rows = self.entries.len();
+        self.animations.scroll_y = scroll_position(into, rows as f32 * row_height, list_height);
+        apply_scroll(&self.scroll, self.animations.scroll_y);
+
+        let visible = visible_rows(self.animations.scroll_y, list_height, row_height, rows);
+        self.animations
+            .track_visible_rows(visible.first, visible.last, now);
+        let step = selection_step(into);
+        if step != self.selection_step {
+            self.selection_step = step;
+            let shown = visible.last.saturating_sub(visible.first);
+            if shown > 0 {
+                self.animations
+                    .select(visible.first + step as usize % shown, now);
+            }
+        }
+        self.animations.pulse = pulse(into, self.palette.motion_fast);
+    }
+
+    fn scene(&self, now: Instant) -> AnyElement {
+        render_list(
+            self.entries.as_slice(),
+            &self.animations,
+            &self.scroll,
+            &self.palette,
+            &self.fonts,
+            now,
+        )
+    }
+
+    /// Writes the trace and quits on the next frame.
+    fn finish(&mut self, window: &mut Window) {
+        let events = self.collector.collect_unseen();
+        self.record(&events);
+        let geometry = self.geometry.unwrap_or(Geometry {
+            width: 0,
+            height: 0,
+            list_height: 0.0,
+        });
+        let trace = trace_json(
+            &self.trace_setup,
+            geometry,
+            &self.environment,
+            &self.draws,
+            &self.presents,
+            &self.samples,
+        );
+        let output = &self.trace_setup.output;
+        if let Err(error) = write_trace(&output.trace_out, &trace) {
+            output.exit_code.set(EXIT_TRACE);
+            eprintln!("winds perf probe: cannot write the trace: {error}");
+        }
+        window.on_next_frame(|_, cx| cx.quit());
+    }
+}
+
+impl Render for ProbeView {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        let elapsed = now.saturating_duration_since(self.started_at);
+
+        // Collector events are produced after the frame that caused them, so
+        // this drains the previous frame.
+        let events = self.collector.collect_unseen();
+        self.record(&events);
+        self.samples.push(VisibilitySample {
+            at: elapsed.as_nanos() as u64,
+            visible: window.is_visible(),
+            active: window.is_window_active(),
+        });
+
+        let viewport = window.viewport_size();
+        let list_height =
+            f32::from(viewport.height - px(self.palette.row_h) - px(self.palette.status_h))
+                .max(0.0);
+        self.geometry = Some(Geometry {
+            width: (f32::from(viewport.width) * self.environment.scale_factor).round() as u32,
+            height: (f32::from(viewport.height) * self.environment.scale_factor).round() as u32,
+            list_height,
+        });
+
+        let phase = self.timeline.phase_at(elapsed);
+        match phase {
+            Phase::Scenario => {
+                self.drive_scenario(self.timeline.scenario_elapsed(elapsed), list_height, now)
+            }
+            Phase::Done => {
+                self.settled += 1;
+                if self.settled > SETTLE_FRAMES {
+                    self.finish(window);
+                    return self.scene(now);
+                }
+            }
+            Phase::Warmup | Phase::Calibration => {}
+        }
+        // The probe animates by design, so it keeps requesting frames without
+        // the `reduce_motion` check decorative animations owe.
+        window.request_animation_frame();
+        self.scene(now)
+    }
+}
+
+/// Writes the trace through a staging file so a partial write never looks
+/// like a finished run.
+fn write_trace(path: &Path, trace: &Value) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or("the trace path has no parent directory")?;
+    fs::create_dir_all(parent).map_err(|error| error.kind().to_string())?;
+    let mut staging = path.to_path_buf();
+    staging.set_extension("json.tmp");
+    let file = fs::File::create(&staging).map_err(|error| error.kind().to_string())?;
+    serde_json::to_writer(file, trace).map_err(|error| error.to_string())?;
+    fs::rename(&staging, path).map_err(|error| error.kind().to_string())
+}
+
+// --- entry point ----------------------------------------------------------
+
+/// Runs the frame-timing probe; returns the process exit code.
+pub fn run_probe(args: &ProbeArgs) -> i32 {
+    let fail = |error: String| {
+        eprintln!("winds perf probe: {error}");
+        EXIT_INVALID
+    };
+    let fixture_path = match ensure_fixture_path(&args.fixture) {
+        Ok(path) => path,
+        Err(error) => return fail(error),
+    };
+    let manifest = match fs::read_to_string(&fixture_path) {
+        Ok(text) => text,
+        Err(error) => {
+            return fail(format!(
+                "cannot read the fixture manifest: {}",
+                error.kind()
+            ));
+        }
+    };
+    let fixture = match parse_manifest(&manifest) {
+        Ok(fixture) => fixture,
+        Err(error) => return fail(error),
+    };
+    let palette = match load_palette() {
+        Ok(palette) => palette,
+        Err(error) => return fail(error),
+    };
+
+    let output = Rc::new(Output {
+        trace_out: args.trace_out.clone(),
+        exit_code: Cell::new(0),
+    });
+    let exit_code = Rc::clone(&output);
+    let exit_in_window = Rc::clone(&output);
+    let setup = Setup {
+        timeline: Timeline {
+            warmup: args.warmup,
+            calibration: args.calibration,
+            scenario: args.scenario,
+        },
+        test_id: args.test_id.clone(),
+        profile: fixture.profile,
+        entries: fixture.entries.len(),
+        dirs: fixture.entries.iter().filter(|entry| entry.is_dir).count(),
+        font_ui: None,
+        font_mono: None,
+        motion_fast_ms: palette.motion_fast.as_millis() as u64,
+        motion_base_ms: palette.motion_base.as_millis() as u64,
+        motion_enter_ms: palette.motion_enter.as_millis() as u64,
+        row_height: palette.row_h,
+        output,
+    };
+    let entries = fixture.entries;
+    let (width, height) = (args.width as f32, args.height as f32);
+    let focus = args.probe_active;
+
+    gpui_kit::application().run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        gpui_kit::set_trace_enabled(true);
+        let mut setup = setup;
+        let fonts = Fonts::resolve(&cx.text_system().all_font_names(), &palette);
+        setup.font_ui = fonts.ui.clone();
+        setup.font_mono = fonts.mono.clone();
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        // The window is inactive by default, so every inactive or power-saving
+        // frame throttle is turned off: the probe measures the framework, not
+        // the policy. It shows without taking focus; `--probe-active` turns
+        // the active-window path on for the active retest (WND-21).
+        let options = WindowOptions {
+            focus,
+            inactive_frame_interval: None,
+            low_power_frame_interval: None,
+            thermal_frame_interval: None,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..Default::default()
+        };
+        let opened = cx.open_window(options, move |window, cx| {
+            let environment = Environment::capture(window, cx);
+            let window_id = window.window_handle().window_id();
+            cx.new(|_| ProbeView::new(setup, entries, palette, fonts, window_id, environment))
+        });
+        // The window opens asynchronously; without one the probe must not wait forever.
+        cx.spawn(async move |cx| {
+            if let Err(error) = opened.await {
+                eprintln!("winds perf probe: cannot open the probe window: {error}");
+                exit_in_window.exit_code.set(EXIT_INVALID);
+                cx.update(|app| app.quit());
+            }
+        })
+        .detach();
+    });
+    exit_code.exit_code.get()
 }
 
 #[cfg(test)]

@@ -1,8 +1,6 @@
 //! Loads `resources/theme.json` into the semantic [`Palette`] and resolves the
 //! theme's font stacks. The only file allowed to contain `rgb(`.
 
-#![allow(dead_code)] // TODO: remove once WND-17/WND-18 consume Palette and Fonts.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
