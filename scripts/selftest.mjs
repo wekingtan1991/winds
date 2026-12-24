@@ -36,6 +36,7 @@ import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.
 import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
 import { nestedMappingLines, unpinnedActions } from './lib/workflow-lint.mjs';
+import { JUDGEMENT_CRITERIA, parseOptions as parseProbeOptions } from '../tools/winds-probe/ui-smoke.mjs';
 
 let passed = 0;
 const failures = [];
@@ -661,6 +662,27 @@ check(
   check(
     'frame-timing: rejects foreign json and untimed traces',
     rejected.includes('not a winds-frame-timing trace') && untimed && parseTrace(JSON.stringify(trace)).draws.length === 350
+  );
+}
+
+// --- probe driver: criterion gate -------------------------------------------
+{
+  const probeOptions = (criterion) => parseProbeOptions(['--steps', 'steps.json', '--criterion', criterion]);
+  check(
+    'winds-probe: only the three judgement criteria are accepted',
+    JUDGEMENT_CRITERIA.join() === 'frameWork,drawDuration,dirtyToPresent' &&
+      ['frameWork', 'drawDuration', 'dirtyToPresent'].every((criterion) => probeOptions(criterion).criterion === criterion)
+  );
+  let rejected = '';
+  try {
+    probeOptions('presentInterval');
+  } catch (error) {
+    rejected = error.message;
+  }
+  check(
+    'winds-probe: presentInterval is rejected as observation only',
+    rejected.includes('observation only') && rejected.includes('frameWork, drawDuration, dirtyToPresent'),
+    rejected
   );
 }
 
