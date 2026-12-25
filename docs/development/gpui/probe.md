@@ -1,22 +1,22 @@
 # 窗口探针
 
-本页说明 Winds 窗口探针的用途、当前占位实现与接入后的约束。探针计划放在 `tools/winds-probe/`，当前没有可用的截图、步骤执行、帧计时或像素对照能力。
+本页说明 Winds 窗口探针的用法、当前能力与接入约束。探针入口是 `tools/winds-probe/ui-smoke.mjs`，当前支持 `frame-timing` 步骤，截图与像素对照尚未实现。
 
-## 当前状态
+## 当前实现
 
-- `tools/winds-probe/ui-smoke.mjs` 是唯一入口；`--help` 打印用法并以 0 退出，其余调用打印未实现说明并以 1 退出。
-- `tools/winds-probe/README.md` 给出目标接口 `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>`，当前该参数尚未实现。
-- 没有步骤文件、快照或截图输出；不要在验证记录中引用不存在的探针结果。
+- `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` 读取 JSON steps，为每一步生成 `winds-test-<名称>-<随机>` 隔离标识，逐个启动探针实例并判定结果。
+- `frame-timing` 步骤拉起 `winds --perf-probe`，按时间线采集 GPUI 帧事件并写出 trace；步骤字段、trace 字段与判定口径见[帧跟踪](../performance/frame-trace.md)。
+- 探针默认以隐藏方式启动、窗口以 `focus:false` 显示，不抢焦点；每一步结束后删除 `%APPDATA%` 与 `%LOCALAPPDATA%` 下该标识目录。
+- 实例超时未退出时由驱动强制结束；`runN.json`、`summary.json` 与判定表写入输出目录，默认 `.scratch/perf-runs/<UTC 时间戳>-<id>`。
 
 ## 计划职责
 
-- 截图与像素对照：捕获 Winds 自己的窗口画面，支持改动前后对照。
-- 步骤文件：用 JSON steps 驱动界面操作，并对关键状态与画面做检查。
-- 帧计时：按场景采集帧间隔与耗时，用于性能判据（见[性能测量](../performance.md)）。
+- 截图与像素对照：捕获 Winds 自己的窗口画面，支持改动前后对照；尚未实现。
+- 其他步骤类型：功能场景的界面操作与断言；尚未实现，实现前不在文档中写字段名。
 
 ## 接入约束
 
 - 只查看 Winds 自己的窗口，不截取整个桌面或做桌面录制；测试实例使用隔离标识、隐藏启动并避免抢焦点。
 - 测试实例结束时清理对应测试标识在 `%APPDATA%` 与 `%LOCALAPPDATA%` 下的目录。
-- 探针命令、参数、输出目录与步骤文件格式待接入票确定；实现前不写 `--test`、`--identifier` 等尚未存在的参数或环境变量。
-- 界面与宿主接入前提见 [GPUI 开发](../gpui.md) 与 [ADR-0001](../../adr/0001-tech-stack.md)。
+- 步骤字段 `active: true` 透传 `--probe-active` 使窗口成为活动窗口；按 ADR-0006 属 `MEASURE-FAIL`，只用于停顿来源复测与观测，不作门禁判定（见[已知问题与撞灯留痕](../../known-issues.md)）。
+- 测试控制与标识规则见[测试控制](test-controls.md)；界面与宿主接入前提见 [GPUI 开发](../gpui.md) 与 [ADR-0001](../../adr/0001-tech-stack.md)。

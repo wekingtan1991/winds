@@ -14,12 +14,12 @@
 | L3 nightly | 每日 | release 构建与全量测试；外链检查（只报警）；fps 门禁（typical-500）、探针全套与 `cargo audit` 待接入 | 不阻塞任何人 | 红了开跟踪票，不就地放宽 |
 | L4 release | tag | 干净双架构构建、NSIS 安装包校验、静默安装、卸载与升级冒烟（工作流当前为占位） | 只在发版存在 | 阻塞发版 |
 
-- L1 按改动面选择检查集，不做每次全量；UI 票额外运行 `node tools/winds-probe/ui-smoke.mjs --steps <受影响步骤>`，探针接入前该命令仍是占位。
+- L1 按改动面选择检查集，不做每次全量；UI 票额外运行 `node tools/winds-probe/ui-smoke.mjs --steps <受影响步骤>`，当前支持的步骤类型只有 `frame-timing`。
 - L2 在 Windows 上运行 fmt、clippy 与测试；Linux 上只对 `winds-core`、`winds-view-logic`、`winds-app` 运行 macOS target 的 clippy。工作流使用 rust-cache 缓存，并用 concurrency 取消同组旧任务。
 - nextest 版本在 ci.yml 精确锁版（0.x 精确锁版纪律的季度审查范围）；本地 L1 提交前仍用 `cargo test`，无需安装 nextest。commit-lint 同时校验 PR 内提交信息与 PR 标题，merge 提交跳过。
 - FS 测试临时目录统一用 `tempfile` dev-dependency（`winds-core`）；Drop 自动清理，断言失败路径同样清理。
 - docs-only 直推 main 的提交不经过 commit-lint job（该 job 仅 PR 触发），由 `commit-msg` 钩子把关；未启用钩子时靠提交前清单第 6 步自查。
-- L3 的 fps 门禁（待接入）按 [ADR-0006](../adr/0006-performance-methodology.md)：500 项夹具、动画全开，帧工作耗时 p95 连续 3 次达标。
+- L3 的 fps 门禁按 [ADR-0006](../adr/0006-performance-methodology.md)：500 项夹具、动画全开，帧工作耗时 p95 连续 3 次达标；nightly 接入待定，本地用 `tools/perf/perf-check.ps1` 执行。
 - docs-only 改动只跑 lint job，允许直推 main；代码改动一律一票一 PR，`pre-push` 钩子拒绝含非文档改动的直推（启用方式见[开发指南](README.md#git-钩子)）。
 
 ## 提交前清单
@@ -66,7 +66,7 @@ git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 
 - **逻辑**：`cargo test` 覆盖 `winds-core` 与 `winds-view-logic`，验证分页、排序、选区、撤销与过滤，纯逻辑测试不起真窗口。
 - **UI 行为**：gpui-kit `#[gpui_kit::test]` headless，真实点击、输入、滚动、拖拽与 IME，使用 ElementId 定位与无障碍树断言（随 GPUI 接入生效）。Windows 可用（官方 CI 含 Windows）；离屏像素验证在 Windows 跳过。
-- **视觉与帧率**：`winds-probe` 使用隔离测试实例、fixture 快照与 JSON steps，负责截图对照、滚动帧率 p95 与像素 parity。
+- **视觉与帧率**：`winds-probe` 使用隔离测试实例与 JSON steps；当前支持 `frame-timing` 步骤（帧计时探针），截图对照与像素 parity 待接入。
 - **发布冒烟**：静默安装、卸载、升级，以及二进制在真机上的渲染校验。
 
 ## 纪律

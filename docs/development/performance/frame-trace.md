@@ -40,12 +40,54 @@ trace 是 JSON 文件，`kind` 为 `winds-frame-timing`、`format` 为 1，时�
 
 `draws[].phasesNs` 依次为请求布局、预绘制与绘制的纳秒耗时。
 
+## 探针与步骤文件
+
+`winds --perf-probe` 是探针入口，以 `WINDS_TEST_ID=winds-test-<名称>` 隔离实例，按时间线运行并自动退出：
+
+- 预热 1 s，绘制但丢弃；静止标定 2.5 s，画面不动；场景 10 s，渲染 typical-500 列表并驱动滚动、选中、行进入淡入与状态条脉冲。
+- 窗口以 `focus:false` 与不节流的帧间隔选项打开，显示但不抢焦点；trace 经临时文件原子写入 `--trace-out`。
+- 直接运行时参数为 `--fixture <manifest.json> --trace-out <trace.json> [--warmup-ms N] [--calibration-ms N] [--scenario-ms N] [--width N] [--height N]`；`--calibration-ms` 至少 500，`--scenario-ms` 至少 1000，窗口默认 1200×800。
+- `--probe-active` 对应步骤字段 `active: true`，使窗口成为活动窗口；按 ADR-0006 该会话判为 `MEASURE-FAIL`，只用于停顿来源复测与观测（见[已知问题与撞灯留痕](../../known-issues.md)）。
+
+`tools/winds-probe/ui-smoke.mjs` 读取步骤文件，为每一步生成隔离标识、逐个启动探针并清理 `%APPDATA%` 与 `%LOCALAPPDATA%` 下的标识目录。步骤文件格式如下：
+
+```json
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "frame-timing",
+      "id": "perf-check",
+      "fixture": "typical-500",
+      "runs": 3,
+      "warmupMs": 1000,
+      "calibrationMs": 2500,
+      "scenarioMs": 10000,
+      "width": 1200,
+      "height": 800,
+      "outDir": ".scratch/perf-runs/example"
+    }
+  ]
+}
+```
+
+`id` 与 `fixture` 由小写字母、数字和连字符组成，`runs` 最多 10；`warmupMs`、`calibrationMs`、`scenarioMs`、`width`、`height` 可省略并使用默认值；`outDir` 省略时输出到 `.scratch/perf-runs/<UTC 时间戳>-<id>`。每个 run 写出 `runN.json`，步骤结束后写出 `summary.json`。
+
 ## 命令
 
-重判已有 trace：
+本地性能检查串起夹具、构建、三次探针与判定：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Criterion frameWork
+```
+
+`-Criterion` 必选，只接受 `frameWork`、`drawDuration`、`dirtyToPresent` 三个判据；`presentInterval` 仅作观测，传入会被拒绝（退出码 2）。其余可选参数为 `-Scenario typical-500`、`-Runs 3`、`-BuildProfile dev|quick|release`、`-SkipBuild`、`-SkipFixture` 与 `-Json`。默认探针每次显示窗口约 14 s，连续 3 次约 45 s。
+
+重判已有 trace 或重跑步骤文件：
 
 ```bash
 node tools/perf/frame-timing.mjs <trace.json> [...] [--criterion <name>] [--runs N] [--json]
+node tools/winds-probe/ui-smoke.mjs --steps <步骤文件> --criterion frameWork
 ```
 
-`--criterion` 必须显式传入，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一；`presentInterval` 只作观测，不接受为总判据。不带 `--criterion` 时只打印各口径 p95 与判定并以退出码 2 结束；`--runs` 指定连续判定所需次数（默认 3），`--json` 输出结构化结果；退出码 0 为 `PASS`、1 为 `FAIL`、2 为 `MEASURE-FAIL` 或 `INCOMPLETE`、3 为用法错误。
+`frame-timing.mjs` 的 `--criterion` 必须显式传入，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一；`presentInterval` 只作观测，不接受为总判据。不带 `--criterion` 时只打印各口径 p95 与判定并以退出码 2 结束；`--runs` 指定连续判定所需次数（默认 3），`--json` 输出结构化结果；退出码 0 为 `PASS`、1 为 `FAIL`、2 为 `MEASURE-FAIL` 或 `INCOMPLETE`、3 为用法错误。`ui-smoke.mjs` 的其他选项见[探针 README](../../../tools/winds-probe/README.md)，判定引擎在 `scripts/lib/frame-timing.mjs`，自检在 `scripts/selftest.mjs`。

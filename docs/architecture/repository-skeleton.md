@@ -24,8 +24,8 @@ winds/
 │   │   ├── pages/  dialogs/  menus/  test_control/
 │   └── platform/windows.rs
 ├── tools/
-│   ├── winds-probe/          # 窗口探针：截图/JSON steps/帧计时/像素对照
-│   ├── perf/                 # new-fixture.ps1 / perf-check.ps1（当前占位）
+│   ├── winds-probe/          # 窗口探针：JSON steps 驱动（当前支持帧计时步骤）
+│   ├── perf/                 # new-fixture.ps1 / perf-check.ps1 / frame-timing.mjs
 │   └── dev/                  # clean-temp.ps1 等
 ├── scripts/                  # .mjs 胶水：verify（按文件映射）/stage-part/dev-hold
 ├── resources/theme.json      # 设计 tokens 唯一真相源

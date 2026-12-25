@@ -8,8 +8,8 @@
 
 ## 压力场景
 
-压力与大规模夹具不作为验收线；具体工具与场景待性能接入选定，不在文档中预写。
+压力与大规模夹具不作为验收线；`new-fixture.ps1` 的 `-Count` 上限为 500，不在当前工具内生成更大规模的夹具。
 
 ## 当前状态
 
-`tools/perf/new-fixture.ps1` 已实现 typical-500 确定性夹具生成（500 项、75 目录，稀疏文件仅写元数据）；`tools/perf/perf-check.ps1` 仍为占位脚本，没有可运行的压力工具。
+`tools/perf/new-fixture.ps1` 只定义 `typical-500` 一个 profile，按固定种子确定性生成稀疏文件并校验磁盘占用；`tools/perf/perf-check.ps1` 运行本地帧计时性能检查。暂无独立的压力测试工具或场景。
