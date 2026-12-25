@@ -17,7 +17,7 @@
 
 Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 管文件操作与 undo，`winds-view-logic` 管选区 / 键盘 / 列定义 / 布局数学（纯逻辑、不起窗口），`winds-app` 管用例编排与端口 trait，`src-gpui` 是原生宿主。范围见 `docs/specs/feature-baseline.md`；路线图见 `docs/roadmap.md`，进度与执行序在 Linear（阶段标签 `phase:<阶段名>` 与界面的手动排序）。
 
-当前骨架已落地，大部分模块为占位：`cargo test --workspace`、`cargo check --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --check scripts/verify.mjs` 已实测通过。GPUI 版本已由 ADR-0001 定版，尚未接入；未实现的命令不捏造运行结果。
+当前骨架已落地，大部分业务模块为占位：`cargo test --workspace`、`cargo check --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --check scripts/verify.mjs` 已实测通过。GPUI 依赖已按 ADR-0001 接入，主题、表格动画与帧计时探针已落地；真实窗口宿主与文件管理功能待后续票，未实现的命令不捏造运行结果。
 
 ## 硬性约束
 
@@ -44,9 +44,9 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 
 ## 不要打扰正在使用的桌面
 
-开发机可能同时有人在用。仓库脚本清单以 `scripts/AGENTS.md` 与 `tools/AGENTS.md` 为准；窗口探针、测试标识与清理逻辑待 `tools/winds-probe` 接入时定稿。
+开发机可能同时有人在用。仓库脚本清单以 `scripts/AGENTS.md` 与 `tools/AGENTS.md` 为准；探针测试标识与清理逻辑见 `tools/AGENTS.md` 与 `docs/development/gpui/`。
 
-- 不要把窗口调到前台、抢焦点，也不要截取整个桌面或桌面复制录屏；要看 Winds 只抓它自己的窗口（待接入）。
+- 不要把窗口调到前台、抢焦点，也不要截取整个桌面或桌面复制录屏；要看 Winds 只抓它自己的窗口。
 - 启动测试实例须用独立标识与隐藏启动、不激活地显示；结束时清理 `%APPDATA%` 与 `%LOCALAPPDATA%` 下该测试标识的目录。不换标识的实例与已安装版共用单实例锁和设置。
 - 可能显示界面的操作（外壳处理、文件关联、浏览器）先单独试一次，确认安静后再重复，次数尽量少，并清理临时注册的条目。
 - 不要改机器上真实的系统设置（启动项、服务等）；需要测试用临时条目，测完清理。
@@ -55,9 +55,9 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 
 ## 构建与界面核对
 
-- 开发构建用 `cargo build -p winds`。`src-gpui` 现在是占位宿主，GPUI 版本已定版、尚未接入（ADR-0001）；接入后再补 release 构建与耗时说明。
-- 界面改动须核对实际画面，不凭想象：用 `tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` 跑受影响步骤（当前仅占位，参数与截图逻辑待接入票定），并遵循 `tools/AGENTS.md`。
-- 不改变画面的改动可用改动前后截图对照（脚本待 probe 实现后写入 `tools/AGENTS.md`）。
+- 开发构建用 `cargo build -p winds`。GPUI 依赖已按 ADR-0001 接入，主题、表格动画与帧计时探针已落地，真实窗口宿主仍待后续票；release 构建与耗时说明待宿主票补。
+- 界面改动须核对实际画面，不凭想象：用 `tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` 跑受影响步骤（当前支持 `frame-timing` 步骤，截图与像素对照待接入），并遵循 `tools/AGENTS.md`。
+- 不改变画面的改动可用改动前后截图对照（截图脚本待接入后写入 `tools/AGENTS.md`）。
 - 完整检查入口与各层命令见 `docs/development/testing.md`；本地验证按「验证范围与频率」执行，不每次全量。
 
 ## 验证范围与频率
@@ -98,7 +98,7 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 
 - 修改帧调度、动画、绘制路径、缓存或采样频率等影响持续开销的逻辑时，用窗口探针测量实际呈现帧率、CPU、GPU 与内存；静态布局、字体、数值格式与文案变更默认只核对相关画面，出现性能回归迹象再测量。
 - 判据、预算与红线纪律见 `docs/coding-standards.md` 的「性能与阈值纪律」；不得改阈值凑绿。
-- `tools/perf/perf-check.ps1` 与 `tools/perf/new-fixture.ps1` 当前是骨架占位，夹具规格与门禁命令待接入票定；测量前读 `tools/AGENTS.md`。
+- 帧计时探针链为 `tools/perf/perf-check.ps1`、`tools/perf/new-fixture.ps1`、`tools/winds-probe/ui-smoke.mjs` 与 `tools/perf/frame-timing.mjs`；判据口径见 ADR-0001、ADR-0006，`-Criterion` 或 `--criterion` 必须显式传入且只接受三判据；测量前读 `tools/AGENTS.md`。
 - 架构红线（分页枚举、视图层只持可见窗口）不因测试夹具规模收窄而取消。
 
 ## 约定

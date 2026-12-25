@@ -1,6 +1,6 @@
 # 性能测量
 
-本页说明 Winds 的性能判据、测量条件、红灯纪律与工具现状。当前已实现 typical-500 夹具生成器，性能探针与门禁脚本尚未实现。
+本页说明 Winds 的性能判据、测量条件、红灯纪律与工具用法。
 
 ## 判据
 
@@ -13,7 +13,7 @@
 ## 测量条件
 
 - 记录机器、构建 profile、刷新率、电源与后台负载等条件；跨 runner、跨夹具或跨口径的数据不可直接比较。
-- 测量窗口须可见且不抢焦点；窗口不可见或获得焦点的会话中测量无效。
+- 探针窗口以 `focus:false` 显示，不抢焦点；窗口不可见或获得焦点时该次测量无效。
 - 同机同夹具比较时使用相同构建 profile 与口径；环境、驱动、夹具或口径变化后基线失效，需要重设。
 - 夹具只放 `%LOCALAPPDATA%\Winds\perf-fixtures`，不在盘符根手建；清理避开正在运行的构建与测量。
 - 测量结果注明条件与来源；没有记录条件的数据不作为改阈值的依据。
@@ -39,13 +39,18 @@
 
 ## 工具现状
 
-- `tools/perf/new-fixture.ps1` 可确定性生成 typical-500 稀疏文件夹具（500 项、75 目录），仅写元数据并校验磁盘占用未增加；`tools/perf/perf-check.ps1` 仍是占位脚本，无法运行测量门禁。
-- `tools/winds-probe/ui-smoke.mjs` 只提供 `--help`，没有帧计时或截图能力。
-- 性能基线的字段、脚本参数与门禁命令待性能探针票确定，实现前不写入文档。
+帧计时探针由以下脚本组成：
+
+- `tools/perf/new-fixture.ps1`：确定性生成 typical-500 稀疏文件夹具到 `%LOCALAPPDATA%\Winds\perf-fixtures\typical-500`，只写元数据并校验磁盘占用未增加。
+- `tools/perf/perf-check.ps1`：串起夹具、构建与探针三次运行；`-Criterion` 必选，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一，`presentInterval` 仅作观测且会被拒绝（退出码 2）。
+- `tools/winds-probe/ui-smoke.mjs`：按步骤文件驱动隔离测试实例；当前支持 `frame-timing` 步骤，结束时清理该测试标识目录。
+- `tools/perf/frame-timing.mjs`：对已有 trace 打印四种口径的 p95 与判定结果；总判定需要 `--criterion`。
+
+步骤文件格式、trace 字段与命令选项见[帧跟踪](performance/frame-trace.md)。截图、像素对照与其他步骤类型尚未实现。
 
 ## 参考页面
 
-- [帧跟踪](performance/frame-trace.md)：帧时间与诊断数据的计划
+- [帧跟踪](performance/frame-trace.md)：探针步骤、trace 字段与帧计时口径
 - [验证场景](performance/scenarios.md)：功能基线中的 22 个场景
 - [规模与压力](performance/stress.md)：夹具规模与结构断言豁免
 - [测量环境与对照](performance/vm.md)：环境失效与跨环境比较规则

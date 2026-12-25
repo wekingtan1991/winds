@@ -1,18 +1,19 @@
 # GPUI 开发
 
-本页说明 `src-gpui` 的模块结构、平台边界、GPUI 接入前提与验证方式。GPUI 依赖尚未接入 main，定版版本与 spike 结论见 ADR-0001。
+本页说明 `src-gpui` 的模块结构、平台边界、GPUI 接入前提与验证方式。GPUI 依赖已按 ADR-0001 接入，定版版本与 spike 结论见 ADR-0001。
 
 ## 当前结构
 
-`src-gpui` 的包名是 `winds`，入口为 `src/main.rs`。当前模块均为占位，实际接线随实现票完成。
+`src-gpui` 的包名是 `winds`，入口为 `src/main.rs`。主题、表格动画与帧计时探针已落地，真实窗口宿主与其余界面模块随实现票完成。
 
 | 路径 | 当前状态 | 计划职责 |
 | --- | --- | --- |
-| `src/main.rs` | 读取主题并打印 canvas、mode、platform 与模块数量 | 宿主启动入口 |
-| `src/frontend/theme.rs` | 读取 `resources/theme.json`，带一个读取测试 | 主题加载与 Palette 缓存；唯一允许 `rgb(` 的文件 |
+| `src/main.rs` | 读取主题并打印 canvas、mode、platform 与模块数量；提供 `--perf-probe` 探针入口 | 宿主启动入口与窗口生命周期 |
+| `src/frontend/theme.rs` | 读取 `resources/theme.json`，含调色板与字体解析及测试 | 主题加载与 Palette 缓存；唯一允许 `rgb(` 的文件 |
 | `src/frontend/regions.rs` | 占位 | Region 缓存视图 |
-| `src/frontend/tables/` | 占位 | 文件列表；计划使用 `uniform_list` + delegate |
-| `src/frontend/pages/`、`dialogs/`、`menus/`、`test_control/` | 占位 | 页面、对话框、菜单与测试控制 |
+| `src/frontend/tables/` | 已实现表格渲染与动画 | 文件列表（`uniform_list` + delegate） |
+| `src/frontend/pages/`、`dialogs/`、`menus/` | 占位 | 页面、对话框与菜单 |
+| `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录与 trace 序列化 | 测试控制钩子 |
 | `src/platform/` | 占位 | 平台适配与系统集成 |
 
 ## 平台边界
@@ -31,5 +32,5 @@
 ## 测试与验证
 
 - 界面行为测试计划使用 gpui-kit 的 headless 测试（Windows 可用）；离屏像素验证在 Windows 不可用，视觉回归走窗口探针。
-- 当前没有可运行的界面、探针或步骤文件；测试与探针的占位说明见 `docs/development/gpui/`。
+- 真实窗口界面尚未接入；帧计时探针与步骤文件的说明见 `docs/development/gpui/`。
 - 分层与命令见[测试分层](testing.md)，按改动选择验证范围见根 `AGENTS.md`。

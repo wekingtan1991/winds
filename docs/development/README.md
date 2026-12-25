@@ -1,6 +1,6 @@
 # 开发指南
 
-本页说明 Winds 的开发环境要求、常用命令、按改动运行检查、Git 钩子、模块依赖环与开发版重建方式。部分命令与工具是占位，文中会明确标注。
+本页说明 Winds 的开发环境要求、常用命令、按改动运行检查、Git 钩子、模块依赖环与开发版重建方式。尚未接入的命令与工具会在文中明确标注。
 
 ## 环境要求
 
@@ -25,7 +25,7 @@
 | `cargo test --workspace` | 全部测试 |
 | `cargo fmt --all -- --check` | 格式检查 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lint，警告即错误 |
-| `cargo run -q -p winds` | 运行占位宿主 |
+| `cargo run -q -p winds` | 运行宿主骨架；带 `--perf-probe` 时运行帧计时探针 |
 | `node scripts/verify.mjs <文件…>` | 按改动文件映射最小检查集 |
 | `node scripts/verify.mjs --plan <文件…>` | 只列出要运行的检查，不运行 |
 | `node scripts/docs-lint.mjs <文件…>` | 文档检查；无参数时检查全部文档 |
@@ -40,7 +40,10 @@
 | `node scripts/dev-hold.mjs on [原因]`、`off`、`status` | 暂停、恢复或查看自动重建 |
 | `node scripts/stage-part.mjs <文件>` | 列出或暂存单个文件的部分 hunk，不改工作区 |
 | `node tools/dev/clean-temp.ps1 [-DryRun]` | 清理 `.scratch/` 一次性产物，保留 README 与 `dev-hold` 暂停标记 |
-| `node tools/winds-probe/ui-smoke.mjs --help` | 窗口探针入口，当前仅支持 `--help` |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Criterion frameWork` | 本地性能检查：夹具、构建与三次帧计时探针 |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1` | 生成 typical-500 夹具 |
+| `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` | 按步骤文件驱动隔离探针实例，当前支持 `frame-timing` 步骤 |
+| `node tools/perf/frame-timing.mjs <trace.json…>` | 打印已有 trace 的各口径帧计时判定 |
 
 ## 按改动运行检查
 
@@ -101,7 +104,7 @@ git config core.hooksPath .githooks
 - 监听 `crates/`、`src-gpui/`（递归）的文件变化与 `Cargo.toml`，忽略路径中包含 `target` 或 `.scratch` 的事件。
 - 变更事件后等待约 300 ms 再执行 `cargo build -p winds`，避免同一批保存触发多次构建。
 - 构建进行中收到新变更时记录 `pending`，本次构建结束后再调度一次构建。
-- 当前构建的是占位宿主，构建完成后不会自动启动或显示窗口；窗口生命周期待宿主实现票确定。
+- 当前构建的是宿主骨架，构建完成后不会自动启动或显示窗口；窗口生命周期待宿主实现票确定。
 
 ### 暂停自动重建
 
@@ -125,9 +128,9 @@ node scripts/dev-hold.mjs off
 
 以下能力尚未实现，不要在文档或脚本中当作可用命令使用：
 
-- `tools/winds-probe/ui-smoke.mjs` 的截图、步骤文件、帧计时与像素对照；当前除 `--help` 外直接以非零状态退出。
-- `tools/perf/perf-check.ps1` 的性能门禁（`new-fixture.ps1` 的夹具生成已实现）。
+- `tools/winds-probe/ui-smoke.mjs` 的截图、像素对照与其他步骤类型；当前只实现 `frame-timing` 步骤。
+- 性能基线管理与 nightly 的 fps 门禁接入；本地可用 `tools/perf/perf-check.ps1` 执行帧计时检查。
 - `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
-- GPUI 真实窗口界面与探针；依赖已按 ADR-0001 接入，界面待后续票。
+- GPUI 真实窗口界面；依赖已按 ADR-0001 接入，主题、表格动画与帧计时探针已落地，窗口宿主待后续票。
 
 新增工具或命令时，同步更新本页、`package.json` 的脚本入口（如需要）与 `verify.mjs` 的映射。

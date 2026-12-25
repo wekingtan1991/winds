@@ -43,13 +43,13 @@
 - [测试分层](development/testing.md)：L0–L4 检查分层与提交前清单
 - [编码规范](coding-standards.md)：Rust / Node 编码规范、架构与路径红线、性能与提交纪律
 - [GPUI 开发](development/gpui.md)：界面层结构、接入前提与验证
-  - [窗口探针](development/gpui/probe.md)：截图、步骤文件、帧计时与像素对照计划
-  - [测试控制](development/gpui/test-controls.md)：测试实例隔离与控制计划
+  - [窗口探针](development/gpui/probe.md)：JSON steps 驱动与帧计时探针
+  - [测试控制](development/gpui/test-controls.md)：测试实例隔离与探针控制
   - [第三方代码与补丁](development/gpui/vendor.md)：vendor 与上游补丁策略
   - [界面验证](development/gpui/verification.md)：界面样式与视觉验证方式
 - [多语言](development/i18n.md)：文案源语言、文件位置与翻译规则
 - [性能测量](development/performance.md)：判据、红线纪律与性能工具
-  - [帧跟踪](development/performance/frame-trace.md)：帧时间测量计划
+  - [帧跟踪](development/performance/frame-trace.md)：帧计时口径、trace 字段与命令
   - [验证场景](development/performance/scenarios.md)：功能基线 22 个场景基线
   - [规模与压力](development/performance/stress.md)：夹具规模与压力约束
   - [测量环境与对照](development/performance/vm.md)：跨环境对比原则
