@@ -1,0 +1,210 @@
+//! Product host: start-up preparation, single-instance gate and window lifecycle.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::{
+    App, AppContext, Bounds, Context, IntoElement, Render, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, size,
+};
+
+use crate::frontend::test_control::{EXIT_INVALID, TEST_ID_ENV, validate_test_id};
+use crate::frontend::theme::{Palette, load_palette};
+use crate::platform::data::DataDirs;
+use crate::platform::windows::{LockError, SingleInstanceLock, instance_lock_name};
+
+/// Flag shared with the test-control probe that opens the window as active.
+pub const ACTIVE_FLAG: &str = "--probe-active";
+/// Test-only flag that leaves an isolated product window after a delay.
+pub const EXIT_AFTER_FLAG: &str = "--probe-exit-ms";
+/// Diagnostic marker printed after the product window of an isolated instance opens.
+pub const WINDOW_OPENED_MARKER: &str = "winds: product window opened";
+/// Diagnostic marker printed when the single-instance lock stops a second launch.
+pub const ALREADY_RUNNING_MARKER: &str = "winds: another instance is already running";
+
+/// Arguments of the product start-up path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProductArgs {
+    /// Open the window as the active window (`--probe-active`).
+    pub active: bool,
+    /// Leave through the last-window-closed path after this delay (`--probe-exit-ms`).
+    pub exit_after: Option<Duration>,
+}
+
+/// Outcome of preparing an instance before it opens a window.
+pub enum EnterInstance {
+    /// Data directories exist and the single-instance lock is held.
+    Ready(Instance),
+    /// Another live process already holds this identity's lock.
+    AlreadyRunning,
+}
+
+/// Guard keeping an instance's single-instance lock alive for its lifetime.
+pub struct Instance {
+    _lock: SingleInstanceLock,
+    _dirs: DataDirs,
+}
+
+/// Resolves the data layout, creates its directories and acquires the identity lock.
+pub fn enter_instance(test_id: Option<&str>) -> Result<EnterInstance, String> {
+    let dirs = DataDirs::resolve(test_id)?;
+    dirs.ensure()
+        .map_err(|error| format!("cannot prepare the data directories: {}", error.kind()))?;
+    match SingleInstanceLock::acquire(&instance_lock_name(test_id)) {
+        Ok(lock) => Ok(EnterInstance::Ready(Instance {
+            _lock: lock,
+            _dirs: dirs,
+        })),
+        Err(LockError::AlreadyRunning) => Ok(EnterInstance::AlreadyRunning),
+        Err(LockError::Unavailable) => Err("cannot acquire the single-instance lock".to_owned()),
+    }
+}
+
+/// Parses product start-up arguments; `--probe-exit-ms` is reserved for isolated instances.
+pub fn parse_product_args(args: &[String], test_id: Option<&str>) -> Result<ProductArgs, String> {
+    let mut active = false;
+    let mut exit_after = None;
+    let mut flags = args.iter().map(String::as_str);
+    while let Some(flag) = flags.next() {
+        match flag {
+            ACTIVE_FLAG => active = true,
+            EXIT_AFTER_FLAG => {
+                let value = flags
+                    .next()
+                    .filter(|value| !value.starts_with("--"))
+                    .ok_or("`--probe-exit-ms` needs a millisecond value")?;
+                let millis: u64 = value
+                    .parse()
+                    .map_err(|_| "`--probe-exit-ms` must be a whole number of milliseconds")?;
+                exit_after = Some(Duration::from_millis(millis));
+            }
+            _ => return Err("unknown host argument".to_owned()),
+        }
+    }
+    if exit_after.is_some() && test_id.is_none() {
+        return Err("`--probe-exit-ms` requires an isolated test identity".to_owned());
+    }
+    Ok(ProductArgs { active, exit_after })
+}
+
+/// Runs the product host and returns the process exit code.
+pub fn run_product(args: &[String]) -> i32 {
+    let test_id = std::env::var(TEST_ID_ENV).ok();
+    if let Some(id) = test_id.as_deref()
+        && let Err(error) = validate_test_id(id)
+    {
+        eprintln!("winds: {error}");
+        return EXIT_INVALID;
+    }
+    let parsed = match parse_product_args(args, test_id.as_deref()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("winds: {error}");
+            return EXIT_INVALID;
+        }
+    };
+    let _instance = match enter_instance(test_id.as_deref()) {
+        Ok(EnterInstance::Ready(instance)) => instance,
+        Ok(EnterInstance::AlreadyRunning) => {
+            eprintln!("{ALREADY_RUNNING_MARKER}");
+            return 0;
+        }
+        Err(error) => {
+            eprintln!("winds: {error}");
+            return EXIT_INVALID;
+        }
+    };
+    let palette = match load_palette() {
+        Ok(palette) => palette,
+        Err(error) => {
+            eprintln!("winds: {error}");
+            return EXIT_INVALID;
+        }
+    };
+    let focus = parsed.active || test_id.is_none();
+    run_window(palette, focus, parsed.exit_after, test_id.is_some())
+}
+
+/// Root view of the product window; placeholder canvas until the layout lands.
+struct ProductWindow {
+    palette: Palette,
+}
+
+impl Render for ProductWindow {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().bg(self.palette.canvas)
+    }
+}
+
+fn run_window(palette: Palette, focus: bool, exit_after: Option<Duration>, announce: bool) -> i32 {
+    let exit_code = Rc::new(Cell::new(0));
+    let failure_code = Rc::clone(&exit_code);
+    gpui_kit::application().run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        // Placeholder bounds until the window layout ticket fixes the constraints.
+        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Winds".into()),
+                ..TitlebarOptions::default()
+            }),
+            focus,
+            ..WindowOptions::default()
+        };
+        let opened = cx.open_window(options, move |_window, cx| {
+            cx.new(|_cx| ProductWindow { palette })
+        });
+        cx.spawn(async move |cx| {
+            let Ok(window) = opened.await else {
+                eprintln!("winds: cannot open the product window");
+                failure_code.set(EXIT_INVALID);
+                cx.update(|app| app.quit());
+                return;
+            };
+            if announce {
+                eprintln!("{WINDOW_OPENED_MARKER}");
+            }
+            if let Some(delay) = exit_after {
+                cx.background_executor().timer(delay).await;
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+            }
+        })
+        .detach();
+    });
+    exit_code.get()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ACTIVE_FLAG, EXIT_AFTER_FLAG, parse_product_args};
+    use std::time::Duration;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_the_active_flag_and_the_isolated_exit_delay() {
+        let plain = parse_product_args(&[], None).expect("empty arguments are valid");
+        assert!(!plain.active);
+        assert_eq!(plain.exit_after, None);
+
+        let test_id = Some("winds-test-a");
+        let parsed = parse_product_args(&args(&[ACTIVE_FLAG, EXIT_AFTER_FLAG, "1500"]), test_id)
+            .expect("isolated arguments are valid");
+        assert!(parsed.active);
+        assert_eq!(parsed.exit_after, Some(Duration::from_millis(1500)));
+    }
+
+    #[test]
+    fn rejects_the_exit_delay_without_a_test_identity_and_bad_arguments() {
+        assert!(parse_product_args(&args(&[EXIT_AFTER_FLAG, "10"]), None).is_err());
+        assert!(parse_product_args(&args(&[EXIT_AFTER_FLAG]), Some("winds-test-a")).is_err());
+        assert!(
+            parse_product_args(&args(&[EXIT_AFTER_FLAG, "later"]), Some("winds-test-a")).is_err()
+        );
+        assert!(parse_product_args(&args(&["--unexpected"]), None).is_err());
+    }
+}

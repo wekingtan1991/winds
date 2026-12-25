@@ -18,7 +18,7 @@
 | `crates/winds-core` | `winds-core` | 文件操作、分页、过滤排序、路径与撤销 |
 | `crates/winds-view-logic` | `winds-view-logic` | 不依赖 GPUI 的纯视图逻辑 |
 | `crates/winds-app` | `winds-app` | 用例编排与端口 trait |
-| `src-gpui` | `winds` | 原生宿主与界面，当前为占位 |
+| `src-gpui` | `winds` | 原生宿主与界面，产品窗口宿主已落地，三区布局为占位 |
 
 ## Profile
 
@@ -33,8 +33,8 @@ Profile 配置以 `Cargo.toml` 为准，文档不重复具体数值：
 ## 常用构建命令
 
 - `cargo check --workspace`：编译检查。
-- `cargo build -p winds`：构建占位宿主。
-- `cargo run -q -p winds`：运行占位宿主并输出主题与模块信息。
+- `cargo build -p winds`：构建产品窗口宿主。
+- `cargo run -q -p winds`：运行产品窗口宿主并打开产品窗口。
 - `cargo test --workspace`：运行全部测试。
 - `cargo fmt --all -- --check`：格式检查。
 - `cargo clippy --workspace --all-targets -- -D warnings`：Lint。

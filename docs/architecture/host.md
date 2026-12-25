@@ -13,7 +13,13 @@
 
 - 平台相关代码放在 `src/platform/`，不混入 `winds-core` 与 `winds-view-logic`。
 - 宿主负责实现 `ShellPort`、`DialogPort`、`UpdatePort`、`SettingsStore` 的适配，不把平台 API 暴露给视图层与纯逻辑层。
-- 当前骨架的宿主只输出主题信息；窗口、单实例与快捷键尚未实现。
+
+## 当前实现
+
+- 启动准备：解析数据目录（真实实例直接使用 `%LOCALAPPDATA%\Winds` 与 `%APPDATA%\Winds`，隔离实例使用其下的 `instances\<测试标识>`），创建保留目录并获取单实例锁。
+- 单实例：Windows 会话内命名互斥量；不带测试标识的实例与已安装版共用 `Local\Winds.SingleInstance`，带测试标识的实例使用独立锁，可与其他实例并存；二次启动被锁拦截后直接退出。
+- 窗口生命周期：普通启动打开产品窗口并聚焦，关闭最后一个窗口即退出；隔离实例默认不抢焦点，`--probe-active` 可使其成为活动窗口供观测，`--probe-exit-ms` 仅限隔离实例用于驱动正常退出路径。
+- 快捷键、托盘与端口适配尚未实现；隔离实例的标识与清理规则见[测试控制](../development/gpui/test-controls.md)。
 
 ## 参考
 

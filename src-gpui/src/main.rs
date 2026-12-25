@@ -1,8 +1,9 @@
-//! Native host entry point. GPUI wiring lands after the spike pins exact versions (ADR-0001).
+//! Native host entry point: opens the product window by default.
 //!
-//! `--perf-probe` runs the frame-timing probe instead of the skeleton.
+//! `--perf-probe` runs the frame-timing probe instead of the product window.
 
 mod frontend;
+mod host;
 mod platform;
 
 fn main() {
@@ -15,16 +16,9 @@ fn main() {
         return;
     }
 
-    let areas = frontend::describe_areas();
-    match frontend::theme::load_theme() {
-        Ok(theme) => eprintln!(
-            "Winds host skeleton: canvas={}, mode={}, platform={}, areas={}",
-            theme.canvas,
-            theme.mode,
-            platform::windows::platform_name(),
-            areas.len()
-        ),
-        Err(error) => eprintln!("Winds host skeleton: {error}"),
+    let code = host::run_product(&args);
+    if code != 0 {
+        std::process::exit(code);
     }
 }
 

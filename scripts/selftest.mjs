@@ -37,7 +37,7 @@ import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.
 import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
 import { nestedMappingLines, unpinnedActions } from './lib/workflow-lint.mjs';
-import { JUDGEMENT_CRITERIA, normalizeStep, parseOptions as parseProbeOptions, probeArgs } from '../tools/winds-probe/ui-smoke.mjs';
+import { JUDGEMENT_CRITERIA, normalizeStep, parseOptions as parseProbeOptions, probeArgs, productArgs } from '../tools/winds-probe/ui-smoke.mjs';
 
 let passed = 0;
 const failures = [];
@@ -701,6 +701,35 @@ check(
       !probeArgs(inactive, 'm.json', 't.json').includes('--probe-active') &&
       probeArgs(active, 'm.json', 't.json').includes('--probe-active') &&
       probeArgs(active, 'm.json', 't.json').length === probeArgs(inactive, 'm.json', 't.json').length + 1
+  );
+  const product = normalizeStep({ type: 'product-window' }, 0);
+  const productActive = normalizeStep({ type: 'product-window', id: 'host', holdMs: 500, active: true }, 1);
+  let rejectedProduct = 0;
+  for (const raw of [
+    { type: 'product-window', holdMs: 0 },
+    { type: 'product-window', holdMs: 60001 },
+    { type: 'product-window', active: 'yes' },
+    { type: 'product-window', id: 'Bad Id' },
+    { type: 'unknown' },
+  ]) {
+    try {
+      normalizeStep(raw, 0);
+    } catch {
+      rejectedProduct += 1;
+    }
+  }
+  check(
+    'winds-probe: product-window step defaults, arguments and rejected inputs',
+    product.type === 'product-window' &&
+      product.id === 'product-window' &&
+      product.holdMs === 2000 &&
+      product.active === false &&
+      productActive.id === 'host' &&
+      productActive.holdMs === 500 &&
+      productActive.active === true &&
+      productArgs(product).join() === '--probe-exit-ms,2000' &&
+      productArgs(productActive).join() === '--probe-exit-ms,500,--probe-active' &&
+      rejectedProduct === 5
   );
 }
 

@@ -14,7 +14,7 @@
 | L3 nightly | 每日 | release 构建与全量测试；外链检查（只报警）；fps 门禁（typical-500）、探针全套与 `cargo audit` 待接入 | 不阻塞任何人 | 红了开跟踪票，不就地放宽 |
 | L4 release | tag | 干净双架构构建、NSIS 安装包校验、静默安装、卸载与升级冒烟（工作流当前为占位） | 只在发版存在 | 阻塞发版 |
 
-- L1 按改动面选择检查集，不做每次全量；UI 票额外运行 `node tools/winds-probe/ui-smoke.mjs --steps <受影响步骤>`，当前支持的步骤类型只有 `frame-timing`。
+- L1 按改动面选择检查集，不做每次全量；UI 票额外运行 `node tools/winds-probe/ui-smoke.mjs --steps <受影响步骤>`，当前支持的步骤类型为 `frame-timing` 与 `product-window`。
 - L2 在 Windows 上运行 fmt、clippy 与测试；Linux 上只对 `winds-core`、`winds-view-logic`、`winds-app` 运行 macOS target 的 clippy。工作流使用 rust-cache 缓存，并用 concurrency 取消同组旧任务。
 - nextest 版本在 ci.yml 精确锁版（0.x 精确锁版纪律的季度审查范围）；本地 L1 提交前仍用 `cargo test`，无需安装 nextest。commit-lint 同时校验 PR 内提交信息与 PR 标题，merge 提交跳过。
 - FS 测试临时目录统一用 `tempfile` dev-dependency（`winds-core`）；Drop 自动清理，断言失败路径同样清理。
@@ -66,7 +66,7 @@ git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 
 - **逻辑**：`cargo test` 覆盖 `winds-core` 与 `winds-view-logic`，验证分页、排序、选区、撤销与过滤，纯逻辑测试不起真窗口。
 - **UI 行为**：gpui-kit `#[gpui_kit::test]` headless，支持真实点击、输入、滚动与拖拽，使用 ElementId 定位与无障碍树断言。Windows 已实证可用：`cargo test -p winds` 运行 `src-gpui/src/frontend/tests.rs`，覆盖点击聚焦、中文输入、按钮回调与 ElementId 查询；测试由 dev-dependency 开启 `gpui-kit/test-support`。限制：快照读取原生无障碍属性与布局，不读取像素或匿名绘制文本；文本输入不模拟 OS IME，剪贴板与外部打开只验证测试平台适配器；离屏像素验证在 Windows 不可用。
-- **视觉与帧率**：`winds-probe` 使用隔离测试实例与 JSON steps；当前支持 `frame-timing` 步骤（帧计时探针），截图对照与像素 parity 待接入。
+- **视觉与帧率**：`winds-probe` 使用隔离测试实例与 JSON steps；当前支持 `frame-timing` 步骤（帧计时探针）与 `product-window` 步骤（真实产品窗口生命周期），截图对照与像素 parity 待接入。
 - **发布冒烟**：静默安装、卸载、升级，以及二进制在真机上的渲染校验。
 
 ## 纪律

@@ -1,6 +1,6 @@
 # 界面验证
 
-本页说明界面改动与视觉行为的验证方式。当前真实窗口界面尚未接入，窗口探针已实现帧计时步骤，截图与像素对照待补。
+本页说明界面改动与视觉行为的验证方式。产品窗口宿主底座已接入，三区布局尚未实现；窗口探针已实现 `frame-timing` 与 `product-window` 步骤，截图与像素对照待补。
 
 ## 验证方式
 
@@ -12,12 +12,12 @@
 
 ## 当前可以做的验证
 
-界面接入前，以下命令可验证占位宿主、骨架与探针工具：
+界面布局接入前，以下命令可验证产品窗口宿主、骨架与探针工具：
 
 - `cargo check --workspace`、`cargo test --workspace`。
-- `cargo run -q -p winds` 应输出 `canvas=#010102`、`mode=dark`、`platform` 与模块数量。
+- `cargo run -p winds` 应打开产品窗口并绘制主题画布（普通启动会聚焦窗口，验证时先确认桌面空闲）；隔离实例验证见窗口探针。
 - `node scripts/verify.mjs src-gpui/<改动文件>` 会运行 `cargo check -p winds`。
-- `node tools/winds-probe/ui-smoke.mjs --help` 验证入口脚本与用法文本；带 `--steps` 时驱动隔离探针实例，需要带 `--perf-probe` 的构建（见[窗口探针](probe.md)）。
+- `node tools/winds-probe/ui-smoke.mjs --help` 验证入口脚本与用法文本；带 `--steps` 时驱动隔离实例，`frame-timing` 需带 `--perf-probe` 的构建，`product-window` 驱动真实产品窗口（见[窗口探针](probe.md)）。
 
 ## 接入后的验证设施
 

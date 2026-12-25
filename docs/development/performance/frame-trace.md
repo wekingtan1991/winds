@@ -49,7 +49,7 @@ trace 是 JSON 文件，`kind` 为 `winds-frame-timing`、`format` 为 1，时�
 - 直接运行时参数为 `--fixture <manifest.json> --trace-out <trace.json> [--warmup-ms N] [--calibration-ms N] [--scenario-ms N] [--width N] [--height N]`；`--calibration-ms` 至少 500，`--scenario-ms` 至少 1000，窗口默认 1200×800。
 - `--probe-active` 对应步骤字段 `active: true`，使窗口成为活动窗口；按 ADR-0006 该会话判为 `MEASURE-FAIL`，只用于停顿来源复测与观测（见[已知问题与撞灯留痕](../../known-issues.md)）。
 
-`tools/winds-probe/ui-smoke.mjs` 读取步骤文件，为每一步生成隔离标识、逐个启动探针并清理 `%APPDATA%` 与 `%LOCALAPPDATA%` 下的标识目录。步骤文件格式如下：
+`tools/winds-probe/ui-smoke.mjs` 读取步骤文件，为每一步生成隔离标识、逐个启动实例并清理 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>`。`frame-timing` 步骤的格式如下：
 
 ```json
 {

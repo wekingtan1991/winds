@@ -11,10 +11,6 @@ use super::theme::{Fonts, Palette, with_alpha_factor};
 /// Re-exported so the list API carries the manifest entry type it renders.
 pub use super::test_control::FixtureEntry;
 
-pub fn describe() -> &'static str {
-    "tables: fixture list rendering and animation"
-}
-
 /// Width of the size and modification-time columns in logical pixels.
 const SIZE_COL_W: f32 = 120.0;
 const MTIME_COL_W: f32 = 150.0;

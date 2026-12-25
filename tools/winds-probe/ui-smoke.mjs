@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Window probe: runs a JSON steps file against isolated instances of winds.
-// Steps file: { "version": 1, "steps": [ { "type": "frame-timing", ... } ] }
+// Steps file: { "version": 1, "steps": [ ... ] }; step types are
+// "frame-timing" and "product-window".
 // A frame-timing step runs a `winds --perf-probe` build under a generated
 // `winds-test-<...>` identity: it shows its window without taking focus, writes
 // one trace per run and quits by itself. Step fields (defaults in parentheses):
@@ -12,6 +13,11 @@
 // presentInterval is observation only (ADR-0006, as in tools/perf/frame-timing.mjs).
 // `active: true` passes --probe-active so the window takes focus; per ADR-0006
 // that session is a measurement failure, reserved for observation / retests.
+// A product-window step drives the real product host under one isolated
+// identity: the window opens and quits by itself, a second launch with the same
+// identity is stopped by the single-instance lock, and another identity opens
+// its own window. Fields: id ("product-window"), holdMs (2000), active (false),
+// outDir. It never takes part in the --criterion verdict.
 //
 // Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]
 //        [--exe <path>] [--profile dev|quick|release] [--dry-run] [--json]
@@ -35,7 +41,11 @@ const DEFAULTS = Object.freeze({
   id: 'frame-timing', fixture: 'typical-500', runs: 3, warmupMs: 1000,
   calibrationMs: 2500, scenarioMs: 10000, width: 1200, height: 800,
 });
+const PRODUCT_DEFAULTS = Object.freeze({ id: 'product-window', holdMs: 2000 });
 const ACTIVE_FLAG = '--probe-active';
+const WINDOW_OPENED = 'winds: product window opened';
+const ALREADY_RUNNING = 'winds: another instance is already running';
+const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
 const USAGE =
   'Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]\n' +
@@ -72,9 +82,13 @@ export function loadSteps(path) {
 }
 
 export function normalizeStep(raw, index) {
+  if (raw?.type === 'product-window') return normalizeProductStep(raw, index);
   const where = `step ${index + 1}`;
   if (raw?.type !== 'frame-timing') {
-    throw new Error(`${where}: unsupported step type ${JSON.stringify(raw?.type)}; only "frame-timing" is implemented`);
+    throw new Error(
+      `${where}: unsupported step type ${JSON.stringify(raw?.type)}; ` +
+        'only "frame-timing" and "product-window" are implemented'
+    );
   }
   const step = { type: 'frame-timing' };
   for (const [key, fallback] of Object.entries(DEFAULTS)) {
@@ -93,6 +107,32 @@ export function normalizeStep(raw, index) {
   step.active = raw.active ?? false;
   step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
   return step;
+}
+
+function normalizeProductStep(raw, index) {
+  const where = `step ${index + 1}`;
+  const step = { type: 'product-window' };
+  step.id = raw.id === undefined ? PRODUCT_DEFAULTS.id : raw.id;
+  if (typeof step.id !== 'string' || !ID_PATTERN.test(step.id)) {
+    throw new Error(`${where}: "id" must be lowercase letters, digits and dashes`);
+  }
+  step.holdMs = raw.holdMs === undefined ? PRODUCT_DEFAULTS.holdMs : raw.holdMs;
+  if (!Number.isInteger(step.holdMs) || step.holdMs <= 0 || step.holdMs > 60000) {
+    throw new Error(`${where}: "holdMs" must be a whole number from 1 to 60000`);
+  }
+  if (raw.active !== undefined && typeof raw.active !== 'boolean') {
+    throw new Error(`${where}: "active" must be a boolean`);
+  }
+  step.active = raw.active ?? false;
+  step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
+  return step;
+}
+
+/** Command-line arguments for one isolated product-window launch. */
+export function productArgs(step) {
+  const args = ['--probe-exit-ms', String(step.holdMs)];
+  if (step.active) args.push(ACTIVE_FLAG);
+  return args;
 }
 
 /** Command-line arguments for one isolated probe run. */
@@ -175,10 +215,95 @@ function runProbe(exe, args, testId, timelineMs, active) {
   });
 }
 
-/** Removes whatever the instance left under its own identity. */
+/** Removes whatever an instance left under its own identity in both data roots. */
 function cleanIdentity(testId) {
   for (const root of [process.env.APPDATA, process.env.LOCALAPPDATA]) {
-    if (root) rmSync(join(root, testId), { recursive: true, force: true });
+    if (root) rmSync(join(root, 'Winds', 'instances', testId), { recursive: true, force: true });
+  }
+}
+
+/** Launches one product-window instance under `testId` and tracks its output. */
+function launchProduct(exe, args, testId, active, timeoutMs) {
+  const run = { output: '', timedOut: false, done: false };
+  const child = spawn(exe, args, {
+    env: { ...process.env, WINDS_TEST_ID: testId },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    // CREATE_NO_WINDOW blocks focus activation on Windows, so an active
+    // window must be spawned without windowsHide.
+    windowsHide: !active,
+  });
+  const collect = (chunk) => {
+    run.output = (run.output + chunk.toString('utf8')).slice(-4000);
+  };
+  child.stdout.on('data', collect);
+  child.stderr.on('data', collect);
+  const timer = setTimeout(() => {
+    run.timedOut = true;
+    child.kill();
+  }, timeoutMs);
+  run.exited = new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      run.done = true;
+      clearTimeout(timer);
+      resolve({ ...result, output: run.output, timedOut: run.timedOut });
+    };
+    child.on('error', (error) => finish({ error: error.message }));
+    child.on('close', (code) => finish({ code }));
+  });
+  return run;
+}
+
+async function waitForOutput(run, text, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && !run.done) {
+    if (run.output.includes(text)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return run.output.includes(text);
+}
+
+/** Runs the real product window under one identity and checks its lifecycle. */
+async function runProductStep(step, exe, stepsName) {
+  const outDir = runFolder(step);
+  mkdirSync(outDir, { recursive: true });
+  const testId = makeTestId(`${stepsName}-${step.id}`);
+  const peerId = makeTestId(`${stepsName}-${step.id}-peer`);
+  const args = productArgs(step);
+  const timeoutMs = step.holdMs + 15000;
+  const runs = [];
+  const record = (label, ok, pass, fail) => runs.push({ label, status: ok ? 'pass' : 'fail', detail: ok ? pass : fail });
+  const exitNote = (result) => `exit ${result.code}${result.timedOut ? ' (timeout)' : ''}`;
+  try {
+    const first = launchProduct(exe, args, testId, step.active, timeoutMs);
+    const opened = await waitForOutput(first, WINDOW_OPENED, timeoutMs);
+
+    // The same identity must be stopped by the single-instance lock.
+    const second = await launchProduct(exe, args, testId, step.active, 10000).exited;
+    const blockedOk =
+      !second.timedOut && second.code === 0 && second.output.includes(ALREADY_RUNNING) && !second.output.includes(WINDOW_OPENED);
+    record('second-same-id', blockedOk, 'blocked by the single-instance lock', exitNote(second));
+
+    // Another identity holds its own lock and opens its own window.
+    const peer = await launchProduct(exe, args, peerId, step.active, timeoutMs).exited;
+    const peerOk = !peer.timedOut && peer.code === 0 && peer.output.includes(WINDOW_OPENED);
+    record('peer-other-id', peerOk, 'opened with its own lock', exitNote(peer));
+
+    const firstDone = await first.exited;
+    const firstOk = opened && !firstDone.timedOut && firstDone.code === 0;
+    record('first', firstOk, 'window opened and quit normally', exitNote(firstDone));
+
+    const failed = runs.filter((run) => run.status !== 'pass').map((run) => run.label);
+    const overall = {
+      verdict: failed.length ? 'FAIL' : 'PASS',
+      reason: failed.length ? `failed: ${failed.join(', ')}` : `${runs.length} checks passed`,
+    };
+    return { outDir, testId, runs, overall };
+  } finally {
+    cleanIdentity(testId);
+    cleanIdentity(peerId);
   }
 }
 
@@ -261,7 +386,7 @@ function relativeFor(dir) {
 function printStep(summary, criterion) {
   const mode = summary.step.active ? 'active' : 'inactive';
   console.log(`step ${summary.step.id} (${mode}): ${summary.runs.length} run(s) -> ${summary.step.outDir}`);
-  console.log(formatReportHeader());
+  if (summary.runs.some((run) => run.report)) console.log(formatReportHeader());
   for (const run of summary.runs) {
     if (run.report) {
       console.log(formatReportRow(run.report));
@@ -274,7 +399,7 @@ function printStep(summary, criterion) {
   }
   console.log(
     summary.overall
-      ? `overall (${criterion}): ${summary.overall.verdict} - ${summary.overall.reason}`
+      ? `overall${summary.step.type === 'product-window' ? '' : ` (${criterion})`}: ${summary.overall.verdict} - ${summary.overall.reason}`
       : `overall: pass --criterion to judge (one of ${JUDGEMENT_CRITERIA.join(', ')})`,
   );
 }
@@ -289,6 +414,12 @@ export async function main(argv) {
   const exe = locateExe(options.exe, options.profile);
   if (options.dryRun) {
     for (const step of steps) {
+      if (step.type === 'product-window') {
+        console.log(
+          `product-window ${step.id}${step.active ? ' [active]' : ''}: hold ${step.holdMs} ms, -> ${relativeFor(runFolder(step))}`
+        );
+        continue;
+      }
       console.log(
         `${step.type} ${step.id}${step.active ? ' [active]' : ''}: ${step.runs} run(s), fixture ${step.fixture}, ` +
           `${step.warmupMs}+${step.calibrationMs}+${step.scenarioMs} ms, ${step.width}x${step.height}, -> ${relativeFor(runFolder(step))}`
@@ -300,6 +431,14 @@ export async function main(argv) {
 
   const summaries = [];
   for (const step of steps) {
+    if (step.type === 'product-window') {
+      const { outDir, testId, runs, overall } = await runProductStep(step, exe, name);
+      const summary = { steps: name, step: { ...step, outDir: relativeFor(outDir) }, testId, runs, overall };
+      writeFileSync(join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
+      summaries.push(summary);
+      if (!options.json) printStep(summary, options.criterion);
+      continue;
+    }
     const { outDir, testId, runs } = await runStep(step, exe, name);
     const reports = runs.filter((run) => run.report).map((run) => run.report);
     const overall = options.criterion === null ? null : judgeRuns(reports, options.criterion, step.runs);
