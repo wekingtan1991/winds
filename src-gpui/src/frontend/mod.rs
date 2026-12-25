@@ -8,6 +8,9 @@ pub mod tables;
 pub mod test_control;
 pub mod theme;
 
+#[cfg(test)]
+mod tests;
+
 /// Describes the placeholder areas until the host integration phase fills them.
 pub fn describe_areas() -> [&'static str; 6] {
     [
