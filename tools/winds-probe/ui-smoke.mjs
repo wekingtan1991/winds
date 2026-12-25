@@ -6,10 +6,12 @@
 // one trace per run and quits by itself. Step fields (defaults in parentheses):
 //   id ("frame-timing"), fixture ("typical-500"), runs (3), warmupMs (1000),
 //   calibrationMs (2500), scenarioMs (10000), width (1200), height (800),
-//   outDir (.scratch/perf-runs/<stamp>-<id> in the repo).
+//   active (false), outDir (.scratch/perf-runs/<stamp>-<id> in the repo).
 // Traces are judged by scripts/lib/frame-timing.mjs. The overall verdict needs
 // --criterion: only frameWork, drawDuration and dirtyToPresent are accepted;
 // presentInterval is observation only (ADR-0006, as in tools/perf/frame-timing.mjs).
+// `active: true` passes --probe-active so the window takes focus; per ADR-0006
+// that session is a measurement failure, reserved for observation / retests.
 //
 // Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]
 //        [--exe <path>] [--profile dev|quick|release] [--dry-run] [--json]
@@ -33,6 +35,7 @@ const DEFAULTS = Object.freeze({
   id: 'frame-timing', fixture: 'typical-500', runs: 3, warmupMs: 1000,
   calibrationMs: 2500, scenarioMs: 10000, width: 1200, height: 800,
 });
+const ACTIVE_FLAG = '--probe-active';
 
 const USAGE =
   'Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]\n' +
@@ -68,7 +71,7 @@ export function loadSteps(path) {
   };
 }
 
-function normalizeStep(raw, index) {
+export function normalizeStep(raw, index) {
   const where = `step ${index + 1}`;
   if (raw?.type !== 'frame-timing') {
     throw new Error(`${where}: unsupported step type ${JSON.stringify(raw?.type)}; only "frame-timing" is implemented`);
@@ -84,8 +87,23 @@ function normalizeStep(raw, index) {
     step[key] = value;
   }
   if (step.runs > 10) throw new Error(`${where}: "runs" must be at most 10`);
+  if (raw.active !== undefined && typeof raw.active !== 'boolean') {
+    throw new Error(`${where}: "active" must be a boolean`);
+  }
+  step.active = raw.active ?? false;
   step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
   return step;
+}
+
+/** Command-line arguments for one isolated probe run. */
+export function probeArgs(step, manifest, tracePath) {
+  const args = [
+    PROBE_FLAG, '--fixture', manifest, '--trace-out', tracePath,
+    '--warmup-ms', String(step.warmupMs), '--calibration-ms', String(step.calibrationMs),
+    '--scenario-ms', String(step.scenarioMs), '--width', String(step.width), '--height', String(step.height),
+  ];
+  if (step.active) args.push(ACTIVE_FLAG);
+  return args;
 }
 
 function requireText(value, key, where) {
@@ -126,14 +144,16 @@ export function runFolder(step) {
 // --- running ---------------------------------------------------------------
 
 /** Runs one probe; kills it when it does not quit in time. */
-function runProbe(exe, args, testId, timelineMs) {
+function runProbe(exe, args, testId, timelineMs, active) {
   return new Promise((done) => {
     let output = '';
     let timedOut = false;
     const child = spawn(exe, args, {
       env: { ...process.env, WINDS_TEST_ID: testId },
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
+      // CREATE_NO_WINDOW blocks focus activation on Windows, so an active
+      // probe must be spawned without windowsHide.
+      windowsHide: !active,
     });
     const collect = (chunk) => {
       output = (output + chunk.toString('utf8')).slice(-2000);
@@ -196,14 +216,9 @@ async function runStep(step, exe, stepsName) {
     for (let run = 1; run <= step.runs; run += 1) {
       const tracePath = join(outDir, `run${run}.json`);
       rmSync(tracePath, { force: true });
-      const args = [
-        PROBE_FLAG, '--fixture', manifest, '--trace-out', tracePath,
-        '--warmup-ms', String(step.warmupMs), '--calibration-ms', String(step.calibrationMs),
-        '--scenario-ms', String(step.scenarioMs), '--width', String(step.width), '--height', String(step.height),
-      ];
-      // No --probe-active: the probe window shows without taking focus, and
-      // nothing here captures the desktop.
-      const result = await runProbe(exe, args, testId, timelineMs);
+      // By default the window shows without taking focus and nothing captures
+      // the desktop; `active: true` passes --probe-active for the active retest.
+      const result = await runProbe(exe, probeArgs(step, manifest, tracePath), testId, timelineMs, step.active);
       runs.push({ label: `run${run}`, ...judgeRun(result, tracePath) });
     }
   } finally {
@@ -244,7 +259,8 @@ function relativeFor(dir) {
 }
 
 function printStep(summary, criterion) {
-  console.log(`step ${summary.step.id}: ${summary.runs.length} run(s) -> ${summary.step.outDir}`);
+  const mode = summary.step.active ? 'active' : 'inactive';
+  console.log(`step ${summary.step.id} (${mode}): ${summary.runs.length} run(s) -> ${summary.step.outDir}`);
   console.log(formatReportHeader());
   for (const run of summary.runs) {
     if (run.report) {
@@ -274,7 +290,7 @@ export async function main(argv) {
   if (options.dryRun) {
     for (const step of steps) {
       console.log(
-        `${step.type} ${step.id}: ${step.runs} run(s), fixture ${step.fixture}, ` +
+        `${step.type} ${step.id}${step.active ? ' [active]' : ''}: ${step.runs} run(s), fixture ${step.fixture}, ` +
           `${step.warmupMs}+${step.calibrationMs}+${step.scenarioMs} ms, ${step.width}x${step.height}, -> ${relativeFor(runFolder(step))}`
       );
     }
