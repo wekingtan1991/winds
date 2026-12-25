@@ -36,7 +36,7 @@ import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.
 import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
 import { nestedMappingLines, unpinnedActions } from './lib/workflow-lint.mjs';
-import { JUDGEMENT_CRITERIA, parseOptions as parseProbeOptions } from '../tools/winds-probe/ui-smoke.mjs';
+import { JUDGEMENT_CRITERIA, normalizeStep, parseOptions as parseProbeOptions, probeArgs } from '../tools/winds-probe/ui-smoke.mjs';
 
 let passed = 0;
 const failures = [];
@@ -683,6 +683,23 @@ check(
     'winds-probe: presentInterval is rejected as observation only',
     rejected.includes('observation only') && rejected.includes('frameWork, drawDuration, dirtyToPresent'),
     rejected
+  );
+  const inactive = normalizeStep({ type: 'frame-timing' }, 0);
+  const active = normalizeStep({ type: 'frame-timing', active: true }, 0);
+  let badActive = false;
+  try {
+    normalizeStep({ type: 'frame-timing', active: 'yes' }, 0);
+  } catch {
+    badActive = true;
+  }
+  check(
+    'winds-probe: active step defaults to false and passes --probe-active when set',
+    inactive.active === false &&
+      active.active === true &&
+      badActive &&
+      !probeArgs(inactive, 'm.json', 't.json').includes('--probe-active') &&
+      probeArgs(active, 'm.json', 't.json').includes('--probe-active') &&
+      probeArgs(active, 'm.json', 't.json').length === probeArgs(inactive, 'm.json', 't.json').length + 1
   );
 }
 
