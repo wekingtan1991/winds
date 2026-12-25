@@ -65,7 +65,7 @@ git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 四类测试按由内到外的顺序如下：
 
 - **逻辑**：`cargo test` 覆盖 `winds-core` 与 `winds-view-logic`，验证分页、排序、选区、撤销与过滤，纯逻辑测试不起真窗口。
-- **UI 行为**：gpui-kit `#[gpui_kit::test]` headless，真实点击、输入、滚动、拖拽与 IME，使用 ElementId 定位与无障碍树断言（随 GPUI 接入生效）。Windows 可用（官方 CI 含 Windows）；离屏像素验证在 Windows 跳过。
+- **UI 行为**：gpui-kit `#[gpui_kit::test]` headless，支持真实点击、输入、滚动与拖拽，使用 ElementId 定位与无障碍树断言。Windows 已实证可用：`cargo test -p winds` 运行 `src-gpui/src/frontend/tests.rs`，覆盖点击聚焦、中文输入、按钮回调与 ElementId 查询；测试由 dev-dependency 开启 `gpui-kit/test-support`。限制：快照读取原生无障碍属性与布局，不读取像素或匿名绘制文本；文本输入不模拟 OS IME，剪贴板与外部打开只验证测试平台适配器；离屏像素验证在 Windows 不可用。
 - **视觉与帧率**：`winds-probe` 使用隔离测试实例与 JSON steps；当前支持 `frame-timing` 步骤（帧计时探针），截图对照与像素 parity 待接入。
 - **发布冒烟**：静默安装、卸载、升级，以及二进制在真机上的渲染校验。
 

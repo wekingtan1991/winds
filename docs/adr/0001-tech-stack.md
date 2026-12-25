@@ -10,7 +10,7 @@
 - **起步不 vendor**：只有被上游缺陷阻断时才建立 `vendor/` 并维护逐条补丁台账，记录修改位置、原因、上游修复与移除条件；上游提供等价行为后删除补丁。
 - **依赖治理**：`gpui` 0.3.x 等 0.x 依赖继续精确锁版、每季度升级审查，退出条件为 `gpui` 1.0 发布或连续两个季度无破坏性变更。`gpui-kit` 1.0 已发布，触发原 alpha 豁免的退出条件，1.x 转入常规依赖管理，仍精确锁版并列入季度审查清单。
 - **工具链分工**：Rust（Cargo）管构建；Node 零依赖 `.mjs` 脚本管工程胶水，只用 Node 内置模块，不引入 pnpm 或 `node_modules`；PowerShell 用于 Node 内置模块不适合的 Windows 专属任务：系统侧清理、夹具生成、NSIS、注册表等。
-- **测试运行**：Windows 上可用 gpui-kit 的 headless 交互测试；离屏像素验证在 Windows 不可用，视觉回归走真窗口探针与截图，不用 headless 截图。
+- **测试运行**：Windows 上可用 gpui-kit 的 headless 交互测试（`#[gpui_kit::test]`，dev-dependency 开启 `gpui-kit/test-support`），已实证真实点击、输入与 ElementId 断言；快照只读无障碍属性与布局，不覆盖像素与匿名绘制文本。离屏像素验证在 Windows 不可用，视觉回归走真窗口探针与截图，不用 headless 截图。
 - **spike 处置**：spike 代码在独立分支 `spike/gpui` 进行，不合入 main；分支按依赖、判定引擎、探针驱动与 spike 界面拆提交，工作树删除；探针工具与界面改动后续按独立 PR 进入 main。spike 分支与文档回填分支已在接入收口时删除。
 
 ## spike 验收

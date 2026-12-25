@@ -31,6 +31,6 @@
 
 ## 测试与验证
 
-- 界面行为测试计划使用 gpui-kit 的 headless 测试（Windows 可用）；离屏像素验证在 Windows 不可用，视觉回归走窗口探针。
+- 界面行为测试使用 gpui-kit 的 headless 测试（`#[gpui_kit::test]`，Windows 已实证可用），最小用例在 `src-gpui/src/frontend/tests.rs`；能力边界与限制见测试分层页的测试金字塔一节。离屏像素验证在 Windows 不可用，视觉回归走窗口探针。
 - 真实窗口界面尚未接入；帧计时探针与步骤文件的说明见 `docs/development/gpui/`。
 - 分层与命令见[测试分层](testing.md)，按改动选择验证范围见根 `AGENTS.md`。
