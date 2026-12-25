@@ -50,7 +50,7 @@
 - [多语言](development/i18n.md)：文案源语言、文件位置与翻译规则
 - [性能测量](development/performance.md)：判据、红线纪律与性能工具
   - [帧跟踪](development/performance/frame-trace.md)：帧计时口径、trace 字段与命令
-  - [验证场景](development/performance/scenarios.md)：功能基线 22 个场景基线
+  - [验证场景](development/performance/scenarios.md)：功能基线 22 个场景登记表与漂移核对
   - [规模与压力](development/performance/stress.md)：夹具规模与压力约束
   - [测量环境与对照](development/performance/vm.md)：跨环境对比原则
 - [发布](development/release.md)：发布分层、流程与当前占位

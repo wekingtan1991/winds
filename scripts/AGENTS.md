@@ -4,7 +4,9 @@
 
 - `verify.mjs`：按文件映射最小检查集，`--plan` 只列不跑；每次调用先跑一次全库 secret-scan；映射纯函数在 `lib/verify.mjs`，无自动检查的改动输出手工核对提示。
 - `lib/docs-lint.mjs`：文档 lint 纯引擎，规则与禁词表对齐 `docs/development/docs-style.md` 的「检查方式」。
-- `docs-lint.mjs`：文档 lint 入口，无参数时检查 `docs/**/*.md` 与根 `README.md`，各级 `AGENTS.md` 不在范围。
+- `docs-lint.mjs`：文档 lint 入口，无参数时检查 `docs/**/*.md` 与根 `README.md`，各级 `AGENTS.md` 不在范围；每次调用同时核对 22 场景登记表与漂移。
+- `lib/scenario-registry.mjs`：场景登记表核对纯引擎，解析功能基线与登记表，检出结构缺失、重复、音视频分支与两类测试漂移；无 I/O。
+- `scenario-registry.mjs`：登记表核对入口，扫描 Rust 测试与步骤文件路径并调用纯引擎；CI 的 `docs-lint` job 通过 `docs-lint.mjs` 间接执行。
 - `lib/external-links.mjs`：外链检查纯引擎，负责链接收集、去重、排除匹配、状态分类、退避计算与报告渲染；不碰文件系统与网络，排除项集中登记并带理由。
 - `external-links.mjs`：外链检查入口，只挂 nightly，不接 `verify` 映射；逐个发 HEAD（被拒退回只取响应头的 GET），带超时、重试与 429 退避；输出只有位置、主机与状态码，不回显查询串。
 - `lib/commit-lint.mjs`：提交信息校验纯引擎；允许的 type 镜像 `docs/coding-standards.md` 的「Commit 规范」，改 type 表须两处同步。
@@ -30,6 +32,7 @@
 - 改脚本后至少跑 `node --check <脚本>`；改 `verify.mjs` 映射时用 `node scripts/verify.mjs --plan <样例文件…>` 核对。
 - 改 `lib/` 下的引擎或映射后运行 `node scripts/selftest.mjs`；新增 lint 规则时同步 `docs/development/docs-style.md` 的「检查方式」并补自检用例。
 - 新增 secret 规则时补一正一反自检用例；自检夹具用运行时拼接构造假令牌，源码里不得出现可被规则命中的字面量。误报用行内 `secret-scan:allow` 豁免，豁免随 diff 可见。
+- 新增以 `scenario_case_` 开头的 Rust 测试或实现场景测试时，同步更新 `docs/development/performance/scenarios.md` 的登记表与状态；登记表核对检出「登记但测试不存在」与「测试存在但未登记」两类漂移。
 - 改钩子逻辑后运行 `node scripts/selftest.mjs`，并在真实分支上演练对应的拦截（不合规的提交信息、暂存区的假令牌、含非文档改动的直推）；演练用的假令牌运行时生成，收口即删。钩子按暂存区与提交区间取内容，不改成读工作区。
 - 新增被检查的目录（如新的脚本目录）时同步更新 `verify.mjs` 的映射与说明。
 - 写交互式脚本或静默执行破坏性操作都不行；参数错误时退出非 0 并打印用法。

@@ -23,7 +23,7 @@
 
 tabs / split / keyboard / dragIn / dragOut / marquee / rename / createFolder / contextMenu / filter / scroll / quickLook / properties→openEntry / settings / watch / refresh / notifications / update / columns / grid / conflict / overlayA11y。
 
-每个场景转为 `winds-view-logic` 的纯 Rust 测试名与必要的探针步骤文件，作为对应票的验收分母；`update` 场景尚未实现。音视频预览分支已裁剪，不进入场景基线。
+每个场景转为 `winds-view-logic` 或宿主的纯 Rust 测试名与必要的探针步骤文件，作为对应票的验收分母；测试名、步骤文件、承接票与状态见[验证场景](../development/performance/scenarios.md)「场景登记表」。`update` 场景尚未实现。音视频预览分支已裁剪，不进入场景基线。
 
 ## 明确非目标
 

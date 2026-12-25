@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lintDoc, headingSlugs } from './lib/docs-lint.mjs';
+import { REGISTRY_FILE, checkWorkspace } from './scenario-registry.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -69,6 +70,12 @@ for (const file of targets) {
     violations++;
     console.error(`${file}:${v.line}: [${v.rule}] ${v.message}`);
   }
+}
+// The 22-scenario registry is checked on every call so CI's docs-lint job and
+// the verify mapping both cover structure completeness and test drift.
+for (const v of checkWorkspace(repoRoot)) {
+  violations++;
+  console.error(`${v.file || REGISTRY_FILE}:${v.line}: [${v.rule}] ${v.message}`);
 }
 console.log(`docs-lint: ${targets.length} file(s), ${violations} violation(s).`);
 process.exit(violations > 0 ? 1 : 0);

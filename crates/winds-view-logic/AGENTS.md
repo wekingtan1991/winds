@@ -15,4 +15,5 @@
 - 不依赖 GPUI、窗口或文件系统 IO。
 - 不写全局可变状态；测试不依赖执行顺序。
 - 新增模块用 `#[cfg(test)]` 就近写测试；测试名描述可观察行为（如现有 `clamp_keeps_the_visible_window_inside_total`）。
+- 22 场景的验收测试名以 `scenario_case_` 开头，统一登记在 `docs/development/performance/scenarios.md`；实现时按登记名落测试并同步状态，`node scripts/scenario-registry.mjs` 核对双向漂移。
 - 验证：`cargo test -p winds-view-logic`。
