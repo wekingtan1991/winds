@@ -41,6 +41,7 @@
 - [开发环境](development/environment.md)：工具链、版本与环境坑
 - [文档规范](development/docs-style.md)：受众分层、页面结构、行文、格式与检查方式
 - [测试分层](development/testing.md)：L0–L4 检查分层与提交前清单
+- [阶段收口真机走查清单](development/stage-walkthrough.md)：按阶段裁剪的勾选清单与结果留痕格式
 - [编码规范](coding-standards.md)：Rust / Node 编码规范、架构与路径红线、性能与提交纪律
 - [GPUI 开发](development/gpui.md)：界面层结构、接入前提与验证
   - [窗口探针](development/gpui/probe.md)：JSON steps 驱动与帧计时探针
