@@ -28,7 +28,8 @@
 | `cargo run -q -p winds` | 运行宿主骨架；带 `--perf-probe` 时运行帧计时探针 |
 | `node scripts/verify.mjs <文件…>` | 按改动文件映射最小检查集 |
 | `node scripts/verify.mjs --plan <文件…>` | 只列出要运行的检查，不运行 |
-| `node scripts/docs-lint.mjs <文件…>` | 文档检查；无参数时检查全部文档 |
+| `node scripts/docs-lint.mjs <文件…>` | 文档检查；无参数时检查全部文档，每次调用同时核对场景登记表与漂移 |
+| `node scripts/scenario-registry.mjs` | 核对 22 场景登记表、基线一致性与两类 Rust 测试漂移 |
 | `node scripts/external-links.mjs [--dry-run]` | 外链检查；只挂 nightly 报警，`--dry-run` 只收集与去重，不发网络请求 |
 | `node scripts/selftest.mjs` | 脚本自检：各 lint 引擎、secret-scan 引擎与 verify 映射 |
 | `node scripts/commit-lint.mjs <消息文件…>`、`--git-log <范围>`、`--title <文本>` | 校验提交信息符合 Conventional Commits |

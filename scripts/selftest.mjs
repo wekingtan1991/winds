@@ -32,6 +32,7 @@ import {
   TOLERANCE_NS,
 } from './lib/frame-timing.mjs';
 import { findNonAscii } from './lib/ps1-lint.mjs';
+import { checkRegistry, collectRustTests, parseBaseline, parseRegistry } from './lib/scenario-registry.mjs';
 import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.mjs';
 import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
@@ -777,6 +778,39 @@ check(
       !report.text.includes('q=secret') &&
       !report.text.includes('https://')
   );
+}
+
+// --- scenario-registry engine -----------------------------------------------
+{
+  const names = Array.from({ length: 22 }, (_, i) => `s${i + 1}`);
+  const baselineText = `# 基线\n\n## 22 个场景基线\n\n${names.join(' / ')}。\n`;
+  const header = '| 场景 | 纯 Rust 测试名 | 探针步骤文件 | 承接票 | 状态 |';
+  const tableRow = (name, test = `scenario_case_${name}_behaves`, step = '无', ticket = 'WND-1', status = '未实现') =>
+    `| ${name} | \`${test}\` | ${step} | \`${ticket}\` | ${status} |`;
+  const registryText = `# 登记表\n\n## 场景登记表\n\n${header}\n| --- | --- | --- | --- | --- |\n${names.map((n) => tableRow(n)).join('\n')}\n`;
+  const rustSources = [{ file: 'crates/winds-view-logic/src/lib.rs', text: '#[test]\nfn ordinary_math_works() {}\n' }];
+  const run = (overrides = {}) =>
+    checkRegistry({ registryText, baselineText, rustSources, exists: () => true, ...overrides }).map((v) => v.message);
+  const withRow = (index, line) =>
+    registryText.replace(names.map((n) => tableRow(n))[index], line);
+
+  check('scenario-registry: parses baseline and table', parseBaseline(baselineText).names.length === 22 && parseRegistry(registryText).rows.length === 22);
+  check('scenario-registry: collects both test macros', collectRustTests('#[test]\nfn a() {}\n#[gpui_kit::test]\nfn b() {}\n').map((t) => t.name).join() === 'a,b');
+  check('scenario-registry: clean registry passes', run().length === 0, run().join('; '));
+  const missing = run({ registryText: withRow(0, tableRow('s1', 'scenario_case_s1_behaves', '无', 'WND-1', '已实现')) });
+  check('scenario-registry: catches registered-but-missing test', missing.some((m) => m.includes('登记为已实现，但测试')), missing.join('; '));
+  const stale = run({ rustSources: [...rustSources, { file: 'crates/winds-view-logic/src/lib.rs', text: '#[test]\nfn scenario_case_s1_behaves() {}\n' }] });
+  check('scenario-registry: catches implemented test with stale status', stale.some((m) => m.includes('但状态仍为未实现')), stale.join('; '));
+  const orphan = run({ rustSources: [...rustSources, { file: 'src-gpui/src/main.rs', text: '#[test]\nfn scenario_case_orphan_behaves() {}\n' }] });
+  check('scenario-registry: catches present-but-unregistered test', orphan.some((m) => m.includes('存在但未登记')), orphan.join('; '));
+  const duplicate = run({ registryText: withRow(1, tableRow('s2', 'scenario_case_s1_behaves')) });
+  check('scenario-registry: catches duplicate test name', duplicate.some((m) => m.includes('测试名重复登记')), duplicate.join('; '));
+  const av = run({ registryText: withRow(21, tableRow('audioPreview', 'scenario_case_audio_behaves')) });
+  check('scenario-registry: rejects audio-video branch', av.some((m) => m.includes('音视频场景不得进入登记表')), av.join('; '));
+  const badStep = run({ registryText: withRow(0, tableRow('s1', 'scenario_case_s1_behaves', 'steps/s1.json')), exists: () => false });
+  check('scenario-registry: requires registered step file to exist', badStep.some((m) => m.includes('探针步骤文件不存在')), badStep.join('; '));
+  const short = run({ registryText: registryText.replace(tableRow(names[21]), '') });
+  check('scenario-registry: catches missing row', short.some((m) => m.includes('登记表行数应为 22')), short.join('; '));
 }
 
 // --- rule coverage (reverse completeness) -----------------------------------
