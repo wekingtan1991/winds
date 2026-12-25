@@ -26,12 +26,7 @@ use self::trace::{
 use super::tables::{ListAnimations, apply_scroll, render_list, visible_rows};
 use super::theme::{Fonts, Palette, load_palette};
 
-/// Describes this frontend area for the skeleton host output.
-pub fn describe() -> &'static str {
-    "test_control: probe arguments, fixture parsing and frame-timing run loop"
-}
-
-/// Command-line flag that selects the probe instead of the skeleton.
+/// Command-line flag that selects the probe instead of the product window.
 pub const PROBE_FLAG: &str = "--perf-probe";
 /// Environment variable naming the isolated test identity of the instance.
 pub const TEST_ID_ENV: &str = "WINDS_TEST_ID";
@@ -217,7 +212,7 @@ fn fixtures_root() -> Result<PathBuf, String> {
 }
 
 fn fixtures_root_under(local_app_data: &Path) -> Result<PathBuf, String> {
-    let root = local_app_data.join("Winds").join("perf-fixtures");
+    let root = crate::platform::data::fixtures_dir(local_app_data);
     root.canonicalize()
         .map_err(|_| "the perf-fixtures root does not exist; generate a fixture first".to_owned())
 }
@@ -434,6 +429,13 @@ pub fn run_probe(args: &ProbeArgs) -> i32 {
     let fail = |error: String| {
         eprintln!("winds perf probe: {error}");
         EXIT_INVALID
+    };
+    let _instance = match crate::host::enter_instance(Some(&args.test_id)) {
+        Ok(crate::host::EnterInstance::Ready(instance)) => instance,
+        Ok(crate::host::EnterInstance::AlreadyRunning) => {
+            return fail("another instance with this test identity is already running".to_owned());
+        }
+        Err(error) => return fail(error),
     };
     let fixture_path = match ensure_fixture_path(&args.fixture) {
         Ok(path) => path,

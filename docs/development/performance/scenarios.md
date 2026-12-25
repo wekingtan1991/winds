@@ -44,7 +44,7 @@
 - 测试用 `#[test]` 或 `#[gpui_kit::test]` 标注，名称以 `scenario_case_` 开头，放在 `winds-view-logic` 或宿主 crate；归属按各 crate 职责边界决定。
 - 探针步骤文件在行为步骤类型落地后登记为仓库内相对 `.json` 路径；当前不虚构步骤文件与字段名。
 - 更新（`update`）场景尚未实现，测试名作为验收分母预登记。
-- 步骤格式与检查字段见[帧跟踪](frame-trace.md)；当前已落地的步骤类型只有 `frame-timing`。
+- 步骤格式与检查字段见[帧跟踪](frame-trace.md)；当前已落地的步骤类型为 `frame-timing` 与 `product-window`。
 
 ## 漂移核对
 
@@ -56,4 +56,4 @@
 
 ## 当前状态
 
-22 个场景的测试名已全部登记为验收分母，状态均为未实现，其中 `update` 标注尚未实现；功能场景的步骤类型与运行器尚未实现，当前探针只支持 `frame-timing` 步骤。
+22 个场景的测试名已全部登记为验收分母，状态均为未实现，其中 `update` 标注尚未实现；功能场景的步骤类型与运行器尚未实现，当前探针支持 `frame-timing` 与 `product-window` 步骤。

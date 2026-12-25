@@ -17,7 +17,7 @@
 
 Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 管文件操作与 undo，`winds-view-logic` 管选区 / 键盘 / 列定义 / 布局数学（纯逻辑、不起窗口），`winds-app` 管用例编排与端口 trait，`src-gpui` 是原生宿主。范围见 `docs/specs/feature-baseline.md`；路线图见 `docs/roadmap.md`，进度与执行序在 Linear（阶段标签 `phase:<阶段名>` 与界面的手动排序）。
 
-当前骨架已落地，大部分业务模块为占位：`cargo test --workspace`、`cargo check --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --check scripts/verify.mjs` 已实测通过。GPUI 依赖已按 ADR-0001 接入，主题、表格动画与帧计时探针已落地；真实窗口宿主与文件管理功能待后续票，未实现的命令不捏造运行结果。
+当前骨架已落地，大部分业务模块为占位：`cargo test --workspace`、`cargo check --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --check scripts/verify.mjs` 已实测通过。GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针与产品窗口宿主底座（单实例锁、数据目录布局、窗口生命周期）已落地；三区布局与文件管理功能待后续票，未实现的命令不捏造运行结果。
 
 ## 硬性约束
 
@@ -47,7 +47,7 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 开发机可能同时有人在用。仓库脚本清单以 `scripts/AGENTS.md` 与 `tools/AGENTS.md` 为准；探针测试标识与清理逻辑见 `tools/AGENTS.md` 与 `docs/development/gpui/`。
 
 - 不要把窗口调到前台、抢焦点，也不要截取整个桌面或桌面复制录屏；要看 Winds 只抓它自己的窗口。
-- 启动测试实例须用独立标识与隐藏启动、不激活地显示；结束时清理 `%APPDATA%` 与 `%LOCALAPPDATA%` 下该测试标识的目录。不换标识的实例与已安装版共用单实例锁和设置。
+- 启动测试实例须用独立标识与隐藏启动、不激活地显示；结束时清理 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>`。不换标识的实例与已安装版共用单实例锁和设置。
 - 可能显示界面的操作（外壳处理、文件关联、浏览器）先单独试一次，确认安静后再重复，次数尽量少，并清理临时注册的条目。
 - 不要改机器上真实的系统设置（启动项、服务等）；需要测试用临时条目，测完清理。
 - 保留开发者自行启动的开发实例（`start.bat` 启动的 `scripts/dev-watch.mjs` 重建循环）。可以改监视范围内的源文件，由 `dev-watch` 自动重建。一次改动涉及多个文件、中途无法编译或画面只完成一半时，动手前运行 `node scripts/dev-hold.mjs on <原因>`，改完并自查后运行 `node scripts/dev-hold.mjs off`。
@@ -55,8 +55,8 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 
 ## 构建与界面核对
 
-- 开发构建用 `cargo build -p winds`。GPUI 依赖已按 ADR-0001 接入，主题、表格动画与帧计时探针已落地，真实窗口宿主仍待后续票；release 构建与耗时说明待宿主票补。
-- 界面改动须核对实际画面，不凭想象：用 `tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` 跑受影响步骤（当前支持 `frame-timing` 步骤，截图与像素对照待接入），并遵循 `tools/AGENTS.md`。
+- 开发构建用 `cargo build -p winds`。GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针与产品窗口宿主底座已落地，三区布局待后续票；release 构建与耗时说明待后续票补。
+- 界面改动须核对实际画面，不凭想象：用 `tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` 跑受影响步骤（当前支持 `frame-timing` 与 `product-window` 步骤，截图与像素对照待接入），并遵循 `tools/AGENTS.md`。
 - 不改变画面的改动可用改动前后截图对照（截图脚本待接入后写入 `tools/AGENTS.md`）。
 - 完整检查入口与各层命令见 `docs/development/testing.md`；本地验证按「验证范围与频率」执行，不每次全量。
 
@@ -91,7 +91,7 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 ## 日志与隐私
 
 - 日志会附在公开缺陷报告里：不要写入进程命令行、凭据、URL 参数、账户名、文件内容或未经筛选的异常原文。
-- 日志路径待首张宿主票拍板（目标在 `%LOCALAPPDATA%\Winds\...`）；文件路径不得进入日志、遥测或错误文案；后端错误对象内部可保留路径供本地诊断，用户可见错误只给摘要。
+- 日志路径为 `%LOCALAPPDATA%\Winds\logs\`；日志门面与级别待日志实现确定。文件路径不得进入日志、遥测或错误文案；后端错误对象内部可保留路径供本地诊断，用户可见错误只给摘要。
 - 提交进仓库的内容（文档、AGENTS、注释、模拟数据）不描述开发者自己的机器与使用习惯：不写用户名、用户目录、装了哪些软件、后台在跑什么、真实序列号 / MAC / IP。验证环境的硬件规格可以写；模拟数据用虚构值。
 
 ## 性能测量

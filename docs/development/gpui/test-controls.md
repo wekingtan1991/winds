@@ -1,12 +1,13 @@
 # 测试控制
 
-本页说明 Winds 测试控制与测试实例隔离的实现范围。当前实现的是帧计时探针实例，键鼠模拟与输入控制尚未实现。
+本页说明 Winds 测试控制与测试实例隔离的实现范围。当前实现覆盖产品窗口宿主与帧计时探针实例，键鼠模拟与输入控制尚未实现。
 
 ## 当前实现
 
-- 标识：`WINDS_TEST_ID` 取 `winds-test-<名称>`（小写字母、数字与连字符，最长 40 字符），不与真实实例共用单实例锁与设置；进程结束时清理该标识在 `%APPDATA%` 与 `%LOCALAPPDATA%` 下的目录。
-- 探针：`winds --perf-probe` 打开 1200×800 逻辑像素窗口，`focus:false` 且关闭非活动与省电帧节流；按预热、静止标定、场景三段采集 GPUI 帧事件，写 trace 后自动退出。
-- 驱动：`tools/winds-probe/ui-smoke.mjs` 生成隔离标识、启动实例、回收 trace 并清理目录；探针实现在 `src-gpui/src/frontend/test_control/`。
+- 标识：`WINDS_TEST_ID` 取 `winds-test-<名称>`（小写字母、数字与连字符，最长 40 字符），不与真实实例共用单实例锁与设置；数据目录位于 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>`，进程结束时整体删除这两个目录。
+- 产品窗口：普通启动打开并聚焦产品窗口，关闭最后一个窗口即退出；隔离实例默认隐藏启动、窗口 `focus:false` 不抢焦点，二次启动同标识实例被单实例锁拦截并直接退出，不同标识可并存。`--probe-active` 使隔离实例窗口成为活动窗口（`focus:true`），`--probe-exit-ms` 让隔离实例在窗口打开后按指定毫秒经关闭路径退出，均只用于隔离实例。
+- 探针：`winds --perf-probe` 打开 1200×800 逻辑像素窗口，`focus:false` 且关闭非活动与省电帧节流；按预热、静止标定、场景三段采集 GPUI 帧事件，写 trace 后自动退出。探针同样使用隔离标识的数据目录与单实例锁。
+- 驱动：`tools/winds-probe/ui-smoke.mjs` 生成隔离标识、启动实例、回收 trace 或产品窗口结果并清理目录；探针实现在 `src-gpui/src/frontend/test_control/`，产品窗口宿主在 `src-gpui/src/host.rs`。
 
 ## 计划范围
 
