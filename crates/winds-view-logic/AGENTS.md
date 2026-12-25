@@ -8,7 +8,7 @@
 - **纯逻辑计算**（选区 / 键盘 / 列定义 / 布局数学 / 可见窗口换算）放这里，无 GPUI 依赖；`cargo test -p winds-view-logic` 直测，不起窗口。
 - `VisibleRange` 等类型只表示视图持有的可见窗口；视图层只持可见窗口，不持有全量列表。
 - 过滤与排序的权威数据操作在 `winds-core`；本 crate 只放无副作用的状态换算与请求描述，不重做全量过滤或排序。
-- 目前只有 `selection.rs` 占位。
+- 目前有 `selection.rs` 可见窗口占位与 `keybinding.rs` 键位注册与冲突检测纯逻辑。
 
 ## 约束
 

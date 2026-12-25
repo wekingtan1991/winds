@@ -1,4 +1,5 @@
-//! Pure view logic: selection, columns, and layout math.
+//! Pure view logic: selection, key bindings, columns, and layout math.
 //! No GPUI dependency; ordinary `cargo test` runs without a window.
 
+pub mod keybinding;
 pub mod selection;

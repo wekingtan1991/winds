@@ -16,4 +16,4 @@
 
 ## 当前实现
 
-`crates/winds-view-logic/src/selection.rs` 目前提供 `VisibleRange::clamp` 与一个占位测试，其余模块随实现票补充。
+`crates/winds-view-logic/src/selection.rs` 提供 `VisibleRange::clamp` 与一个占位测试；`crates/winds-view-logic/src/keybinding.rs` 提供键组合规范化、命令意图、冲突检测与默认键表，规则见[快捷键](../design/hotkey.md)。其余模块随实现票补充。
