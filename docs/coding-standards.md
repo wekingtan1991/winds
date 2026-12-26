@@ -146,12 +146,26 @@
 
 - Conventional Commits：`type(scope): 简短描述`。
 - 常用 type：`feat`、`fix`、`docs`、`refactor`、`test`、`chore`、`perf`；scope 建议 `core`、`view-logic`、`app`、`gpui`、`fs`、`undo`、`ci`、`docs`。
-- trunk-based + 短命分支（不超过 1 天）+ 小 PR（改动行数不超过 400：新增与删除都计入，自动生成文件如 `Cargo.lock` 不计，不限文件数），超了拆票。
-- 分支命名：`<票号>-<短名>`（如 `WND-12-rename-undo`），小写连字符；无票的 docs-only 改动用 `docs-<短名>`；spike 分支例外，用 `spike/<短名>`（见 [ADR-0001](adr/0001-tech-stack.md)）。
+- trunk-based + 短命分支（不超过 1 天）+ 一票一 PR 栈：一张票可对应一条有依赖的 PR 链，每层 PR 新增与删除合计不超过 400 行（自动生成文件如 `Cargo.lock` 不计，不限文件数）；票仍是唯一跟踪单位，不因分层新开票。
+- 分支命名：普通分支 `<票号>-<短名>`（如 `WND-12-rename-undo`），栈层分支 `<票号>-partN-<短名>`（如 `WND-23-part1-host-layout`），均用小写连字符；无票的 docs-only 改动用 `docs-<短名>`；spike 分支例外，用 `spike/<短名>`（见 [ADR-0001](adr/0001-tech-stack.md)）。
 - 默认分支为 `main`；代码改动经 PR 合入，docs-only 改动可直推。docs-only 指 `docs/**`、根 `README.md`、`GLOSSARY.md` 与任意层级的 `AGENTS.md`。
-- 合并方式只有 squash（仓库设置只开放这一种）：一票一 PR 压成一个提交，提交标题取 PR 标题、正文取 PR 描述（标题过 commit-lint 校验）；PR 内过程提交不进 main。
+- 合并方式只有 squash（仓库设置只开放这一种）：每层 PR 单独压成一个提交，标题取该层 PR 标题、正文取该层 PR 描述（标题过 commit-lint 校验）；同一票在 `main` 上可有多个提交，PR 内过程提交不进 `main`。
 - 本地钩子把检查提前到提交与推送之前，启用方式与职责见[开发指南](development/README.md#git-钩子)。钩子拦下时改内容，不绕过；`--no-verify` 只用于该节列出的场景，并在提交说明里写明原因。
-- 一票一 PR；CI 全绿不等于授权合并，合并须用户明说。
+- CI 全绿不等于授权合并；PR 栈的逐层授权见下文，合并须用户明说。
+
+### 栈的构成
+
+- PR 标题：`<type>(<scope>): <层摘要>（<票号> Part k/n）`，例如 `feat(host): 实现数据目录布局与单实例锁（WND-23 Part 1/3）`。docs-only 与 spike 分支规则不变。
+- 规模例外：仅可信的自动生成或机械重构、整文件删除或移动等评审成本不等于行数的改动可单 PR 超过 400 行，并在 PR 描述中写明理由；其余 401–800 行需理由与加强验证，超过 800 行必须拆栈或拆票。
+- 逐层可编译：每层独立 checkout 或累计栈状态均须通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 与 workspace 测试。
+- 分层闭环：不得靠上层补调用点或 `#[allow(dead_code)]` 过层；分层须是带生产调用点的垂直闭环，`winds` 为 bin-only crate，仅靠单测调用不保证消除非测试目标的 dead_code。
+- CI 与栈：上层 PR 的 base 指向下层分支时，现有 PR CI 检查累计栈状态；不新增 workflow，显式逐层矩阵另行开票。
+- 切分计划：放首层 PR 描述或 Linear 票评论，不写入 `docs/` 正文或 `AGENTS.md`。
+
+### 逐层授权
+
+- 每层 PR 单独请求合并，一次获批不等于整栈获批；禁止带过期 base 或旧 CI 结果合入。
+- 下层合入后，上层先 rebase 到最新 `main`：squash 合并后用 `git rebase --onto main <原下层分支> <上层分支>` 丢弃旧下层提交，再重跑 CI、确认 diff 仅含本层，然后请求下一层合并。
 
 ## 本文的维护
 
