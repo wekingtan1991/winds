@@ -1,0 +1,20 @@
+{
+  "window.title": "Winds",
+  "nav.home": "Home",
+  "nav.quick_access": "Quick access",
+  "nav.this_pc": "This PC",
+  "nav.recycle_bin": "Recycle Bin",
+  "list.column.name": "Name",
+  "list.column.type": "Type",
+  "list.column.size": "Size",
+  "list.column.modified": "Date modified",
+  "status.item_count": "Items: {count}",
+  "status.selected_count": "Selected: {count}",
+  "menu.file": "File",
+  "menu.edit": "Edit",
+  "menu.view": "View",
+  "menu.help": "Help",
+  "dialog.confirm": "Confirm",
+  "dialog.cancel": "Cancel",
+  "dialog.close": "Close"
+}

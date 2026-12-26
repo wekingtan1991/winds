@@ -9,6 +9,7 @@ use gpui_kit::{
     WindowOptions, div, prelude::*, px, size,
 };
 
+use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
 use crate::frontend::test_control::{EXIT_INVALID, TEST_ID_ENV, validate_test_id};
 use crate::frontend::theme::{Palette, load_palette};
 use crate::platform::data::DataDirs;
@@ -122,8 +123,21 @@ pub fn run_product(args: &[String]) -> i32 {
             return EXIT_INVALID;
         }
     };
+    let catalogs = match Catalogs::load(SOURCE_LOCALE) {
+        Ok(catalogs) => catalogs,
+        Err(error) => {
+            eprintln!("winds: {error}");
+            return EXIT_INVALID;
+        }
+    };
     let focus = parsed.active || test_id.is_none();
-    run_window(palette, focus, parsed.exit_after, test_id.is_some())
+    run_window(
+        palette,
+        catalogs.resolve("window.title", &[]),
+        focus,
+        parsed.exit_after,
+        test_id.is_some(),
+    )
 }
 
 /// Root view of the product window; placeholder canvas until the layout lands.
@@ -137,7 +151,13 @@ impl Render for ProductWindow {
     }
 }
 
-fn run_window(palette: Palette, focus: bool, exit_after: Option<Duration>, announce: bool) -> i32 {
+fn run_window(
+    palette: Palette,
+    title: String,
+    focus: bool,
+    exit_after: Option<Duration>,
+    announce: bool,
+) -> i32 {
     let exit_code = Rc::new(Cell::new(0));
     let failure_code = Rc::clone(&exit_code);
     gpui_kit::application().run(move |cx: &mut App| {
@@ -147,7 +167,7 @@ fn run_window(palette: Palette, focus: bool, exit_after: Option<Duration>, annou
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Winds".into()),
+                title: Some(title.into()),
                 ..TitlebarOptions::default()
             }),
             focus,
