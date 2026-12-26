@@ -29,9 +29,10 @@
 | `node scripts/verify.mjs <文件…>` | 按改动文件映射最小检查集 |
 | `node scripts/verify.mjs --plan <文件…>` | 只列出要运行的检查，不运行 |
 | `node scripts/docs-lint.mjs <文件…>` | 文档检查；无参数时检查全部文档，每次调用同时核对场景登记表与漂移 |
+| `node scripts/locale-check.mjs [<文件…>]` | 文案校验：格式、重复键、键格式、占位符与双语音键位及占位符对齐；无参数时检查全部文案 |
 | `node scripts/scenario-registry.mjs` | 核对 22 场景登记表、基线一致性与两类 Rust 测试漂移 |
 | `node scripts/external-links.mjs [--dry-run]` | 外链检查；只挂 nightly 报警，`--dry-run` 只收集与去重，不发网络请求 |
-| `node scripts/selftest.mjs` | 脚本自检：各 lint 引擎、secret-scan 引擎与 verify 映射 |
+| `node scripts/selftest.mjs` | 脚本自检：各 lint 引擎、文案校验引擎、secret-scan 引擎与 verify 映射 |
 | `node scripts/commit-lint.mjs <消息文件…>`、`--git-log <范围>`、`--title <文本>` | 校验提交信息符合 Conventional Commits |
 | `node scripts/ps1-ascii.mjs <文件…>` | 校验 PowerShell 脚本为纯 ASCII |
 | `node scripts/workflow-lint.mjs [<文件…>]` | 检查 workflow 文件：不做 YAML 解析，只查推送后 GitHub 才报错的写法与未固定 SHA 的 action；无参数时检查全部 workflow |
@@ -56,7 +57,8 @@
 | `crates/` 下的 Rust 文件 | `cargo test -p <crate>`，仅识别 `winds-core`、`winds-view-logic`、`winds-app` |
 | `src-gpui/` 下的文件 | `cargo check -p winds` |
 | `docs/` 下的 `.md` 与根 `README.md` | `node scripts/docs-lint.mjs`，并提示手工核对项 |
-| 各级 `AGENTS.md`、`GLOSSARY.md`、`locales/` 与未被映射的路径 | 无自动检查；输出对应的核对提示 |
+| `locales/` 下的 `.json` 文件 | `node scripts/locale-check.mjs <文件…>`，并检查对端语言同名文件 |
+| 各级 `AGENTS.md`、`GLOSSARY.md`、`locales/` 下的 `.md` 与未被映射的路径 | 无自动检查；输出对应的核对提示 |
 | `.githooks/` 下的钩子垫片 | 无自动检查；输出核对提示，逻辑在 `scripts/git-hooks.mjs` |
 | `scripts/` 或 `tools/` 下的 `.mjs` 文件 | `node --check <文件>`，并运行 `node scripts/selftest.mjs` |
 | `scripts/` 或 `tools/` 下的 `.ps1` 文件 | `node scripts/ps1-ascii.mjs` |

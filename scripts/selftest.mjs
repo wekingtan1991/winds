@@ -31,6 +31,7 @@ import {
   summarize,
   TOLERANCE_NS,
 } from './lib/frame-timing.mjs';
+import { checkCatalogs, parseTemplate, RULES as LOCALE_RULES } from './lib/locale-check.mjs';
 import { findNonAscii } from './lib/ps1-lint.mjs';
 import { checkRegistry, collectRustTests, parseBaseline, parseRegistry } from './lib/scenario-registry.mjs';
 import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.mjs';
@@ -217,9 +218,15 @@ check(
   JSON.stringify(stepSummary(['Cargo.toml']))
 );
 check(
-  'plan: locales maps to note only',
-  withoutSecret(['locales/zh-CN/x.json']).length === 1 && withoutSecret(['locales/zh-CN/x.json'])[0].type === 'note',
+  'plan: locale json maps to locale-check',
+  JSON.stringify(stepSummary(['locales/zh-CN/x.json'])) ===
+    JSON.stringify([SECRET, 'node scripts/locale-check.mjs locales/zh-CN/x.json']),
   JSON.stringify(stepSummary(['locales/zh-CN/x.json']))
+);
+check(
+  'plan: locales markdown maps to note only',
+  withoutSecret(['locales/zh-CN/README.md']).length === 1 && withoutSecret(['locales/zh-CN/README.md'])[0].type === 'note',
+  JSON.stringify(stepSummary(['locales/zh-CN/README.md']))
 );
 check(
   'plan: unmapped path maps to note only',
@@ -840,6 +847,49 @@ check(
   check('scenario-registry: requires registered step file to exist', badStep.some((m) => m.includes('探针步骤文件不存在')), badStep.join('; '));
   const short = run({ registryText: registryText.replace(tableRow(names[21]), '') });
   check('scenario-registry: catches missing row', short.some((m) => m.includes('登记表行数应为 22')), short.join('; '));
+}
+
+// --- locale-check engine ----------------------------------------------------
+{
+  const coveredLocaleRules = new Set();
+  const zh = 'locales/zh-CN/ui.json';
+  const en = 'locales/en-US/ui.json';
+  const collect = (catalogs, expectedLocales) => {
+    const violations = checkCatalogs(catalogs, expectedLocales);
+    for (const violation of violations) coveredLocaleRules.add(violation.rule);
+    return violations;
+  };
+  const rulesOf = (catalogs, expectedLocales) => collect(catalogs, expectedLocales).map((item) => item.rule);
+  const base = { [zh]: '{"status.count": "项目总数：{count}"}', [en]: '{"status.count": "Items: {count}"}' };
+
+  check('locale-check: clean catalogs pass', collect(base).length === 0);
+  check(
+    'locale-check: parseTemplate reads named placeholders',
+    [...parseTemplate('{{x}} {count} {name}').names].join() === 'count,name'
+  );
+  check(
+    'locale-check: parseTemplate rejects malformed braces',
+    parseTemplate('{Count}').errors.length > 0 && parseTemplate('未闭合 {count').errors.length > 0
+  );
+  check('locale-check: invalid-json', rulesOf({ [zh]: '{', [en]: '{}' }).includes('invalid-json'));
+  check('locale-check: not-object', rulesOf({ [zh]: '[]', [en]: '{}' }).includes('not-object'));
+  check('locale-check: duplicate-key', rulesOf({ [zh]: '{"a.b": "甲", "a.b": "乙"}', [en]: '{"a.b": "A"}' }).includes('duplicate-key'));
+  check('locale-check: key-format', rulesOf({ [zh]: '{"Bad.key": "甲"}', [en]: '{}' }).includes('key-format'));
+  check('locale-check: snake_case keys pass', collect({ [zh]: '{"nav.quick_access": "快速访问"}', [en]: '{"nav.quick_access": "Quick access"}' }).length === 0);
+  check('locale-check: value-type', rulesOf({ [zh]: '{"a.b": 1}', [en]: '{}' }).includes('value-type'));
+  check('locale-check: placeholder', rulesOf({ [zh]: '{"a.b": "{Count}"}', [en]: '{}' }).includes('placeholder'));
+  check('locale-check: wording', rulesOf({ [zh]: '{"a.b": "请确认你的选择"}', [en]: '{}' }).includes('wording'));
+  check('locale-check: file-parity', rulesOf({ [zh]: '{"a.b": "甲"}' }).includes('file-parity'));
+  check('locale-check: missing-key', rulesOf({ [zh]: '{"a.b": "甲"}', [en]: '{}' }).includes('missing-key'));
+  check('locale-check: extra-key', rulesOf({ [zh]: '{}', [en]: '{"a.b": "A"}' }).includes('extra-key'));
+  check('locale-check: placeholder-parity', rulesOf({ [zh]: '{"a.b": "共 {count} 项"}', [en]: '{"a.b": "Items"}' }).includes('placeholder-parity'));
+
+  const missingLocaleRules = LOCALE_RULES.map((rule) => rule.id).filter((id) => !coveredLocaleRules.has(id));
+  check(
+    'coverage: every locale rule has at least one assertion',
+    missingLocaleRules.length === 0,
+    `rules without coverage: ${missingLocaleRules.join(', ') || 'none'}`
+  );
 }
 
 // --- rule coverage (reverse completeness) -----------------------------------

@@ -27,6 +27,7 @@ function isDocsScope(p) {
  */
 export function plan(files) {
   const docFiles = [];
+  const localeFiles = [];
   const nodeCheckFiles = [];
   const ps1Files = [];
   const workflowFiles = [];
@@ -44,7 +45,8 @@ export function plan(files) {
   for (const file of files) {
     const p = file.replace(/\\/g, '/');
     if (p.startsWith('locales/')) {
-      addNote(NOTES.locales, file);
+      if (p.endsWith('.json')) localeFiles.push(p);
+      else addNote(NOTES.locales, file);
       continue;
     }
     if (p.startsWith('.githooks/')) {
@@ -106,6 +108,9 @@ export function plan(files) {
   }
   if (docFiles.length) {
     commands.push({ type: 'command', cmd: 'node', args: ['scripts/docs-lint.mjs', ...docFiles], files: [...docFiles] });
+  }
+  if (localeFiles.length) {
+    commands.push({ type: 'command', cmd: 'node', args: ['scripts/locale-check.mjs', ...localeFiles], files: localeFiles });
   }
   for (const file of nodeCheckFiles) {
     commands.push({ type: 'command', cmd: 'node', args: ['--check', file], files: [file] });

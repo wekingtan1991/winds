@@ -4,6 +4,8 @@
 
 - `verify.mjs`：按文件映射最小检查集，`--plan` 只列不跑；每次调用先跑一次全库 secret-scan；映射纯函数在 `lib/verify.mjs`，无自动检查的改动输出手工核对提示。
 - `lib/docs-lint.mjs`：文档 lint 纯引擎，规则与禁词表对齐 `docs/development/docs-style.md` 的「检查方式」。
+- `lib/locale-check.mjs`：文案校验纯引擎，核对 JSON 格式、重复键、键格式、占位符语法、双语音键位与占位符对齐；无 I/O，规则见 `docs/development/i18n.md`。
+- `locale-check.mjs`：文案校验入口，无参数时扫描 `locales/` 下全部文案文件，传文件时连带检查对端语言同名文件；`verify.mjs` 把 `locales/` 下 JSON 改动映射到该入口。
 - `docs-lint.mjs`：文档 lint 入口，无参数时检查 `docs/**/*.md` 与根 `README.md`，各级 `AGENTS.md` 不在范围；每次调用同时核对 22 场景登记表与漂移。
 - `lib/scenario-registry.mjs`：场景登记表核对纯引擎，解析功能基线与登记表，检出结构缺失、重复、音视频分支与两类测试漂移；无 I/O。
 - `scenario-registry.mjs`：登记表核对入口，扫描 Rust 测试与步骤文件路径并调用纯引擎；CI 的 `docs-lint` job 通过 `docs-lint.mjs` 间接执行。
@@ -20,7 +22,7 @@
 - `secret-scan.mjs`：扫描入口，三种来源：无参数时扫描全部已跟踪文件，显式传文件时只扫这些文件，`--staged` 扫暂存区内容，`--diff <范围>` 扫区间内各提交新增的行。输出只含位置、规则与长度，不回显命中原文；`verify.mjs`、CI 的 docs-lint job 与 git 钩子调用它。
 - `lib/git-hooks.mjs`：git 钩子的纯逻辑（docs-only 判定、`pre-push` 输入解析、暂存脚本分组）；docs-only 的定义以 `docs/coding-standards.md`「Commit 规范」为准，改一处须同步另一处。
 - `git-hooks.mjs`：钩子入口，由 `.githooks/` 的 sh 垫片按钩子名调用；垫片只做转发，逻辑不写进垫片。
-- `selftest.mjs`：脚本自检，覆盖各 lint 引擎、secret-scan 引擎、帧计时判定引擎、git 钩子纯逻辑与 verify 映射，并保证每条 lint 规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
+- `selftest.mjs`：脚本自检，覆盖各 lint 引擎、文案校验引擎、secret-scan 引擎、帧计时判定引擎、git 钩子纯逻辑与 verify 映射，并保证每条 lint 规则、文案校验规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
 - `module-cycles.mjs`：检查各 crate 顶层模块之间的依赖环，发现环时退出码 1。
 - `dev-hold.mjs`：`on [原因] | off | status`，开关 `.scratch/dev-hold`；存在时暂停 dev-watch 重建。
 - `dev-watch.mjs`：监听 `crates/`、`src-gpui/`、`Cargo.toml` 的变更并运行 `cargo build -p winds`；`start.bat` 调用它。
