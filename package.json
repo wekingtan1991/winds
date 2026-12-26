@@ -5,6 +5,7 @@
   "scripts": {
     "verify": "node scripts/verify.mjs",
     "docs-lint": "node scripts/docs-lint.mjs",
+    "locale-check": "node scripts/locale-check.mjs",
     "selftest": "node scripts/selftest.mjs",
     "check": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
     "module-cycles": "node scripts/module-cycles.mjs",
