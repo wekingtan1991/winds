@@ -83,7 +83,7 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 - 首行写用户能看懂的变化；正文补充原因、影响与必要的实现细节。常规检查、测试或构建通过结果不写入提交信息。
 - 不兼容改动（数据格式、协议、删除功能或快捷键、命令行参数）在首行冒号前加 `!`，并写 `BREAKING CHANGE:` 页脚。
 - 需要把同一文件的不同改动拆进多个提交时，用 `node scripts/stage-part.mjs <文件>` 列出各 hunk，再 `node scripts/stage-part.mjs <文件> <块号,…>` 只暂存选中块；它不改动工作区。提交前用 `git diff --cached` 核对暂存内容。
-- 一票一 PR，trunk-based + 短命分支（≤1 天）+ 小 PR（改动行数 ≤400，新增与删除都计入，自动生成文件不计，不限文件数）。
+- 一票一 PR 栈，trunk-based + 短命分支（≤1 天）；分层规模、分支命名与逐层授权见 `docs/coding-standards.md` 的「Commit 规范」。
 - 一票一会话：每张票（spike 亦同）在专用新会话里完成，一个会话只做一张票；收口前把进展、验证输出与遗留写进票评论。
 - docs-only 改动允许直推 main（范围见 `docs/coding-standards.md` 的「Commit 规范」）；CI 红先修实现再重跑，连续 3 轮不绿停下上报。
 - 仓库钩子需要每个克隆启用一次：`git config core.hooksPath .githooks`。commit-msg 校验提交信息，pre-commit 扫暂存区，pre-push 推送前验证并拒绝含非文档改动的直推；被拦下时改内容，`--no-verify` 仅限 `docs/development/README.md`「Git 钩子」列出的场景。

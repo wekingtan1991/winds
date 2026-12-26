@@ -1,4 +1,4 @@
-<!-- 一票一 PR。标题用 Conventional Commits（commit-lint 会校验 type 与 BREAKING CHANGE 页脚）。 -->
+<!-- 一票一 PR 栈。标题用 Conventional Commits，栈内标题追加“（<票号> Part k/n）”（commit-lint 会校验 type 与 BREAKING CHANGE 页脚）；规则见 docs/coding-standards.md。 -->
 
 ## 改动说明
 
@@ -7,10 +7,15 @@
 ## 关联票
 
 <!-- Linear 票号与标题，例如：WND-12 支持重命名撤销 -->
+<!-- 栈内 PR 补充：Part k/n、base 分支及前置依赖，例如“Part 2/3；base 为 Part 1/3 分支，依赖 #123”。切分计划放首层 PR 描述或 Linear 票评论。 -->
+
+## 规模构成
+
+<!-- 改动行数（新增 + 删除，自动生成文件不计）与构成；超过 400 行时写明理由与加强验证，口径见 docs/coding-standards.md。 -->
 
 ## 验证
 
-<!-- 按「验证范围与频率」选择最小充分检查，粘贴命令与结果；连续 3 轮不绿停下上报。 -->
+<!-- 按「验证范围与频率」选择最小充分检查，粘贴命令与结果；连续 3 轮不绿停下上报。栈内每层按「逐层可编译」口径检查。 -->
 
 - [ ] `node scripts/verify.mjs <改动文件…>` 通过
 - [ ] 相关检查输出已人工核对（格式语义、排版、事实一致）
