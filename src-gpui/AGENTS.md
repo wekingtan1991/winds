@@ -13,7 +13,7 @@
 
 ## 约束
 
-- 界面用户可见文字只进 `locales/`；不在代码里硬编码文案。
+- 界面用户可见文字只进 `locales/`；不在代码里硬编码文案。装载、回退与占位符格式化在 `src/frontend/i18n.rs`；键格式与校验命令见 `docs/development/i18n.md`。
 - 视图层只持可见窗口；不持有全量列表，不做文件监听；监听只声明 `DirTarget`。
 - 接入 GPUI / gpui-kit 前需用户拍板；定版版本与接入时的工具链要求以 ADR-0001 为准。
 - 当前可跑：`cargo check -p winds`、`cargo run -q -p winds`；测试 `cargo test -p winds`。headless 交互测试在 `src-gpui/src/frontend/tests.rs`（dev-dependency 开启 `gpui-kit/test-support`），能力边界与限制见 `docs/development/testing.md`。
