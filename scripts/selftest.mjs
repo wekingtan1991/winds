@@ -5,6 +5,7 @@
 // (scripts/lib/verify.mjs) and the frame-timing engine (scripts/lib/frame-timing.mjs).
 // Also enforces reverse completeness: every registered lint rule must be
 // exercised by at least one assertion here. Run: node scripts/selftest.mjs
+import path from 'node:path';
 import { isMergeMessage, validateCommitMessage, validateSubject } from './lib/commit-lint.mjs';
 import { lintDoc, slugify, headingSlugs, RULES, CONFIG } from './lib/docs-lint.mjs';
 import {
@@ -38,6 +39,20 @@ import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.
 import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
 import { nestedMappingLines, unpinnedActions } from './lib/workflow-lint.mjs';
+import {
+  TARGET_ROOT_ENV,
+  branchName,
+  classifyIgnored,
+  isUnder,
+  parseArgs,
+  parseWorktreeList,
+  planSeeding,
+  removalBlockers,
+  resolveTarget,
+  testId,
+  worktreePath,
+  worktreesRoot,
+} from './lib/worktree.mjs';
 import { JUDGEMENT_CRITERIA, normalizeStep, parseOptions as parseProbeOptions, probeArgs, productArgs } from '../tools/winds-probe/ui-smoke.mjs';
 
 let passed = 0;
@@ -889,6 +904,92 @@ check(
     'coverage: every locale rule has at least one assertion',
     missingLocaleRules.length === 0,
     `rules without coverage: ${missingLocaleRules.join(', ') || 'none'}`
+  );
+}
+
+// --- worktree helper --------------------------------------------------------
+{
+  // Built with path.* on both sides so the same assertions hold on Windows and on CI's Linux.
+  const main = path.resolve('/repos/winds');
+  const root = worktreesRoot(main);
+  const worktree = worktreePath(main, 'WND-90');
+  check(
+    'worktree: branch, test id and worktree path derive from the main worktree and the ticket',
+    worktree === path.join(path.dirname(main), 'winds-worktrees', 'WND-90') &&
+      worktreePath(path.resolve('/repos/winds') + path.sep, 'WND-90') === worktree &&
+      branchName('WND-90', 'part1-helper') === 'WND-90-part1-helper' &&
+      testId('WND-90') === 'winds-test-wnd-90'
+  );
+  const records = parseWorktreeList(
+    ['worktree D:/repos/winds', 'HEAD 1a', 'branch refs/heads/main', '', 'worktree D:/repos/winds-worktrees/WND-90', 'HEAD 2b', 'detached', ''].join('\r\n')
+  );
+  check(
+    'worktree: porcelain records parsed with the main worktree first and flag keys empty',
+    records.length === 2 && records[0].worktree === 'D:/repos/winds' && records[0].HEAD === '1a' && records[1].branch === undefined && records[1].detached === ''
+  );
+  const local = path.resolve('/local');
+  const gate = path.join(local, 'Winds', 'parallel-gate');
+  const target = resolveTarget({ ticket: 'WND-90', env: {}, localAppData: local, config: {} });
+  check(
+    'worktree: the target root comes from the environment, then the config, then the gate directory',
+    target.dir === path.join(gate, 'targets', 'WND-90') &&
+      target.root === path.join(gate, 'targets') &&
+      target.source === 'default' &&
+      resolveTarget({ ticket: 'WND-90', env: {}, localAppData: local, config: { targetRoot: '  ' } }).source === 'default' &&
+      resolveTarget({ ticket: 'WND-90', env: {}, localAppData: local, config: { targetRoot: '/cfg' } }).dir ===
+        path.join(path.resolve('/cfg'), 'WND-90') &&
+      resolveTarget({ ticket: 'WND-90', env: { [TARGET_ROOT_ENV]: '/env' }, localAppData: local, config: { targetRoot: '/cfg' } }).dir ===
+        path.join(path.resolve('/env'), 'WND-90')
+  );
+  check(
+    'worktree: the prefix check needs a path boundary and never accepts the root itself',
+    isUnder(root, worktree) && !isUnder(root, root) && !isUnder(root, path.join(path.dirname(root), 'winds-worktrees-other', 'WND-90'))
+  );
+  const sorted = classifyIgnored(
+    ['.box-agent/', '.scratch/', '.workbuddy/', '.zcode/', '.env', 'target/', 'node_modules/', '.zcode/plans/a.md', '.env.local'],
+    ['.env.local']
+  );
+  check(
+    'worktree: ignored paths sorted into excluded categories, review and collapsed directories',
+    sorted.excluded.map((item) => item.category).join() === '会话状态,临时区,会话状态,缓存,缓存,会话状态' &&
+      sorted.excluded[5].entry === '.zcode/plans/a.md' &&
+      sorted.review.join() === '.env' &&
+      sorted.expand.join() === '.zcode/' &&
+      classifyIgnored(sorted.expand.flatMap((dir) => [`${dir}plans/a.md`, `${dir}other.cache`])).expand.length === 0
+  );
+  check(
+    'worktree: seeding copies only whitelisted files that exist; the whitelist starts empty',
+    planSeeding((file) => file === '.env', ['.env', '.env.local']).join() === '.env' && planSeeding(() => true).length === 0
+  );
+  const blockers = (overrides) =>
+    removalBlockers({ worktreesRoot: root, worktree, dirty: false, prs: [{ state: 'MERGED' }], targetRoot: target.root, target: target.dir, ...overrides });
+  check(
+    'worktree: a clean worktree whose branch has a merged PR may be removed',
+    blockers({ prs: [{ state: 'CLOSED' }, { state: 'MERGED' }] }).length === 0
+  );
+  check(
+    'worktree: an open or missing PR, local changes and paths outside their roots each block removal',
+    blockers({ prs: [{ state: 'OPEN' }] }).length === 1 &&
+      blockers({ prs: [] }).length === 1 &&
+      blockers({ prs: null }).length === 1 &&
+      blockers({ dirty: true }).length === 1 &&
+      blockers({ worktree: path.resolve('/elsewhere/WND-90') }).length === 1 &&
+      blockers({ worktree: root }).length === 1 &&
+      blockers({ target: target.root }).length === 1
+  );
+  const usage = (argv) => {
+    try {
+      parseArgs(argv);
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  check(
+    'worktree: arguments parsed, anything else is a usage error',
+    JSON.stringify(parseArgs(['add', 'wnd-90', 'part1-helper'])) === JSON.stringify({ command: 'add', ticket: 'WND-90', name: 'part1-helper' }) &&
+      JSON.stringify(parseArgs(['remove', 'WND-90'])) === JSON.stringify({ command: 'remove', ticket: 'WND-90' }) &&
+      [['add', 'WND-90'], ['add', 'WND-90', 'Part1'], ['add', 'WND-90', '-x'], ['add', 'WND-90', 'a', 'b'], ['remove', 'wnd'], ['remove', 'WND-90', 'x'], ['list', 'WND-90'], []].every(usage)
   );
 }
 
