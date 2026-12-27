@@ -41,6 +41,7 @@
 | `start.bat` | 启动 dev-watch 的自动重建循环 |
 | `node scripts/dev-hold.mjs on [原因]`、`off`、`status` | 暂停、恢复或查看自动重建 |
 | `node scripts/stage-part.mjs <文件>` | 列出或暂存单个文件的部分 hunk，不改工作区 |
+| `node scripts/worktree.mjs add <票号> <短名>`、`remove <票号>` | 单票工作树助手：在主仓库兄弟目录建工作树与分支，打印该工作树用的 `CARGO_TARGET_DIR` 与 `WINDS_TEST_ID`；PR 合入后移除 |
 | `node tools/dev/clean-temp.ps1 [-DryRun]` | 清理 `.scratch/` 一次性产物，保留 README 与 `dev-hold` 暂停标记 |
 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Criterion frameWork` | 本地性能检查：夹具、构建与三次帧计时探针 |
 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1` | 生成 typical-500 夹具 |

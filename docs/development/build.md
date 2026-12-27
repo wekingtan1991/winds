@@ -61,4 +61,4 @@ Profile 配置以 `Cargo.toml` 为准，文档不重复具体数值：
 
 ## 独立工作树
 
-当前没有提供工作树管理脚本。需要并行的工作区时使用 Git worktree，并注意 Cargo 按文件时间判断重编：不要用保留原时间的复制方式还原源文件。
+单票工作树由 `node scripts/worktree.mjs` 建立与移除（`add <票号> <短名>`、`remove <票号>`，用法见 `scripts/AGENTS.md`）。注意 Cargo 按文件时间判断重编：不要用保留原时间的复制方式还原源文件。
