@@ -17,7 +17,16 @@
 
 ## 环境变量
 
-当前应用与脚本没有定义 `WINDS_*` 环境变量。后续新增环境变量时在本页按名称、取值、读取方与作用列出，并写明是否在启动时读取一次。
+应用与脚本读取的 `WINDS_*` 环境变量登记如下，后续新增时同样按名称、取值、读取方、作用与读取时机列出：
+
+- **`WINDS_TEST_ID`**：隔离测试实例的身份，不与真实实例共用单实例锁与设置，细节见[测试控制](gpui/test-controls.md)。
+  - **取值**：`winds-test-<名称>`；不设置时为真实实例
+  - **读取方**：应用 `winds`
+  - **读取时机**：启动时读取一次
+- **`WINDS_PARALLEL_TARGET_ROOT`**：每票工作树的 target 根目录，`CARGO_TARGET_DIR` 为 `<根>\<票号>`；`add` 打印该值，`remove` 据此清理。
+  - **取值**：绝对目录路径；缺省时取 `%LOCALAPPDATA%\Winds\parallel-gate\` 下的本地配置，再退到 `targets\`
+  - **读取方**：`node scripts/worktree.mjs`
+  - **读取时机**：每次运行 `add` 或 `remove` 时读取
 
 ## Windows 环境中的问题
 
