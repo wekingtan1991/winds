@@ -7,7 +7,7 @@ export const crateNames = ['winds-core', 'winds-view-logic', 'winds-app'];
 
 export const NOTES = Object.freeze({
   agents: 'AGENTS.md 是代理规则：对照 docs/development/docs-style.md 的受众分层，不写面向人的说明；核对差异与链接。',
-  docsManual: '文档改动：docs-lint 已覆盖结构、导语、链接与禁词；格式语义、中英文排版与事实一致仍按 docs/development/docs-style.md「检查方式」手工核对。',
+  docsManual: '文档改动：docs-lint 已覆盖结构、导语、链接、禁词与表格行数；格式语义、中英文排版与事实一致仍按 docs/development/docs-style.md「检查方式」手工核对。',
   glossary: 'GLOSSARY.md 是术语唯一真相源：核对术语写法与全库用词一致。',
   githooks: '.githooks/ 只放 sh 垫片：逻辑在 scripts/git-hooks.mjs；垫片保持 LF（.gitattributes 已锁定），改后在真实提交上演练一次对应的拦截。',
   locales: '文案改动：源语言是 locales/zh-CN，先改源文案并做格式检查；影响排版才核对相关界面。',

@@ -54,13 +54,14 @@ import {
   worktreesRoot,
 } from './lib/worktree.mjs';
 import {
-  DOCS_ONLY_SKIPPABLE,
   FORBIDDEN_MERGE_FLAGS,
   REQUIRED_CHECKS,
+  authorizationDecision,
   evaluateGate,
   lockDecision,
   mergeCommand,
   mergeSucceeded,
+  parseLockOwner,
   parseWindsMeta,
   parseWindsReview,
   ticketIn,
@@ -152,6 +153,16 @@ expectRule('links: inline code exempt', 'links', 'docs/a.md', '# 标题\n\n示�
 expectRule('links: parent-relative path', 'links', 'docs/guide/c.md', '# 标题\n\n见[目标](../b.md)。\n', 0, { 'docs/b.md': '# 目标\n' });
 expectRule('dup-link: twice in one paragraph', 'dup-link', 'docs/a.md', '# 标题\n\n先看[目标](b.md)，再看[目标](b.md)。\n', 1, LINK_FILES);
 expectRule('dup-link: separate paragraphs ok', 'dup-link', 'docs/a.md', '# 标题\n\n先看[目标](b.md)。\n\n再看[目标](b.md)。\n', 0, LINK_FILES);
+
+// --- table ------------------------------------------------------------------
+const TBL_HEAD = '| 项 | 说明 |\n| --- | --- |\n';
+expectRule('table: 3 data rows ok', 'table', 'docs/a.md', `# 标题\n\n导语。\n\n${TBL_HEAD}| a | b |\n| c | d |\n| e | f |\n`, 0);
+expectRule('table: 2 data rows rejected (header not counted)', 'table', 'docs/a.md', `# 标题\n\n导语。\n\n${TBL_HEAD}| a | b |\n| c | d |\n`, 1);
+expectRule('table: 0 data row rejected', 'table', 'docs/a.md', `# 标题\n\n导语。\n\n${TBL_HEAD}`, 1);
+expectRule('table: 2 consecutive short tables counted separately', 'table', 'docs/a.md', `${TBL_HEAD}| a | b |\n| c | d |\n\n${TBL_HEAD}| e | f |\n| g | h |\n`, 2);
+expectRule('table: fenced code table exempt', 'table', 'docs/a.md', '# 标题\n\n导语。\n\n```text\n| a |\n| --- |\n| 1 |\n```\n', 0);
+expectRule('table: non-table pipe line ignored', 'table', 'docs/a.md', '# 标题\n\n导语。\n\n| 单独一行不是表 |\n', 0);
+expectRule('table: disable suppresses within range', 'table', 'docs/a.md', `<!-- docs-lint disable=table 特批对照 -->\n${TBL_HEAD}| a | b |\n<!-- docs-lint enable=table -->\n`, 0);
 
 // --- filename ---------------------------------------------------------------
 expectRule('filename: bad file name', 'filename', 'docs/Bad_Name.md', '# 标题\n\n导语。\n', 1);
@@ -1015,7 +1026,6 @@ const gateInput = (overrides = {}) => ({
   mainSha: HEAD,
   behindBy: 0,
   dependencies: [{ number: 28, state: 'MERGED' }],
-  declaredSkips: [],
   preMergeHeadSha: HEAD,
   reviews: [{ commitId: HEAD, body: `通过。\n${REVIEW}` }],
   checks: REQUIRED_CHECKS.map((name) => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })),
@@ -1024,10 +1034,10 @@ const gateInput = (overrides = {}) => ({
     state: 'OPEN',
     isDraft: false,
     baseRefName: 'main',
-    headRefName: 'WND-90-part2-gate-engine',
+    headRefName: 'WND-90-gate-engine',
     headRefOid: HEAD,
     headRepository: 'example/winds',
-    title: 'feat(scripts): 守门纯引擎（WND-90 Part 2/4）',
+    title: 'feat(scripts): 守门纯引擎（WND-90）',
     body: `说明。\n${META}`,
     mergeable: 'MERGEABLE',
     mergeStateStatus: 'CLEAN',
@@ -1087,33 +1097,20 @@ check(
     onlyGate(withCheck('docs-lint', { status: 'COMPLETED', conclusion: 'CANCELLED' }), 5) &&
     onlyGate(gateInput({ checks: REQUIRED_CHECKS.slice(0, 3).map((name) => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }), 5)
 );
-const skippedChecks = (files) => {
-  const base = gateInput();
-  return {
-    checks: base.checks.map((item) =>
-      ['windows-check', 'macos-target-clippy'].includes(item.name)
-        ? { ...item, conclusion: 'SKIPPED' }
-        : item
-    ),
-    declaredSkips: ['windows-check', 'macos-target-clippy'],
-    pr: { ...base.pr, files },
-  };
-};
 check(
-  'gate 5: declared path-filter skips pass only for docs-only PRs',
-  evaluateGate(gateInput(skippedChecks(['docs/a.md', 'README.md']))).ok === true &&
-    evaluateGate(gateInput(skippedChecks(['scripts/lib/pr-merge-gate.mjs']))).blockers.some((line) => line.includes('被意外跳过')) &&
-    evaluateGate(gateInput({ ...skippedChecks(['docs/a.md']), declaredSkips: ['windows-check'] })).blockers.some((line) => line.includes('被意外跳过')) &&
-    DOCS_ONLY_SKIPPABLE.join() === 'windows-check,macos-target-clippy' &&
-    (() => {
-      const base = gateInput(skippedChecks(['docs/a.md']));
-      const tampered = gateInput({
-        ...base,
-        declaredSkips: ['commit-lint'],
-        checks: base.checks.map((item) => (item.name === 'commit-lint' ? { ...item, conclusion: 'SKIPPED' } : item)),
-      });
-      return evaluateGate(tampered).blockers.some((line) => line.includes('commit-lint 被意外跳过'));
-    })()
+  'gate 5: skipped checks are rejected even for docs-only PRs or extra declaredSkips',
+  onlyGate(
+    gateInput({
+      declaredSkips: ['windows-check', 'macos-target-clippy'],
+      checks: gateInput().checks.map((c) =>
+        ['windows-check', 'macos-target-clippy'].includes(c.name) ? { ...c, conclusion: 'SKIPPED' } : c
+      ),
+      pr: { ...gateInput().pr, files: ['docs/a.md', 'README.md'] },
+    }),
+    5
+  ) &&
+    evaluateGate(gateInput({ checks: gateInput().checks.map((c) => (c.name === 'commit-lint' ? { ...c, conclusion: 'SKIPPED' } : c)) }))
+      .blockers.some((line) => line.includes('commit-lint 被跳过'))
 );
 check(
   'gate 6: MERGEABLE and a known non-blocking merge state are required',
@@ -1131,7 +1128,7 @@ check(
   parseWindsMeta(META).ticket === 'WND-90' &&
     parseWindsMeta(META).dependsOn.join() === '28' &&
     parseWindsReview(REVIEW).verdict === 'pass' &&
-    ticketIn('WND-90-part2-gate-engine（WND-90 Part 2/4）').join() === 'WND-90' &&
+    ticketIn('WND-90-gate-engine（WND-90）').join() === 'WND-90' &&
     (() => { try { parseWindsMeta('<!-- winds-meta: {"ticket":"wnd-90","dependsOn":[]} -->'); return false; } catch { return true; } })()
 );
 const cmd = mergeCommand(30, HEAD);
@@ -1142,11 +1139,28 @@ check(
     mergeSucceeded('MERGED') && !mergeSucceeded('OPEN')
 );
 check(
-  'gate: an occupied lock blocks entry, only a stale lock may be reclaimed',
+  'gate: lock honors live pid over age, reclaims dead pid, parses owner strictly',
   lockDecision({ exists: false }).allowed === true &&
-    lockDecision({ exists: true, ageMs: 100, staleMs: 1000 }).reason === '全局合并锁被占用' &&
-    lockDecision({ exists: true, ageMs: 2000, staleMs: 1000 }).stale === true &&
-    lockDecision({ exists: true }).allowed === false
+    lockDecision({ exists: true, ageMs: 999999, staleMs: 1000, pidAlive: true }).allowed === false &&
+    lockDecision({ exists: true, ageMs: 100, staleMs: 1000, pidAlive: false }).stale === true &&
+    lockDecision({ exists: true, ageMs: 999999, staleMs: 1000, pidAlive: undefined }).stale === true &&
+    lockDecision({ exists: true, ageMs: 100, staleMs: 1000, pidAlive: undefined }).allowed === false &&
+    lockDecision({ exists: true, ageMs: 2000, staleMs: 1000, pidAlive: undefined }).stale === true &&
+    parseLockOwner('{"pid":1234,"startedAt":"x"}').pid === 1234 &&
+    parseLockOwner('{bad') === null &&
+    parseLockOwner('{"pid":-1}') === null
+);
+check(
+  'gate: per-ticket local authorization requires matching ticket and unexpired window',
+  (() => {
+    const now = Date.parse('2026-12-28T12:00:00Z');
+    const valid = { ticket: 'WND-90', expiresAt: '2026-12-28T13:00:00Z' };
+    return authorizationDecision({ auth: valid, ticket: 'WND-90', nowMs: now }).ok === true &&
+      authorizationDecision({ auth: null, ticket: 'WND-90', nowMs: now }).ok === false &&
+      authorizationDecision({ auth: valid, ticket: 'WND-91', nowMs: now }).ok === false &&
+      authorizationDecision({ auth: { ...valid, expiresAt: '2026-12-28T12:00:00Z' }, ticket: 'WND-90', nowMs: now }).ok === false &&
+      authorizationDecision({ auth: { ticket: 'WND-90', expiresAt: 'bad' }, ticket: 'WND-90', nowMs: now }).ok === false;
+  })()
 );
 
 // --- rule coverage (reverse completeness) -----------------------------------

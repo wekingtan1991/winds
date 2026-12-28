@@ -20,7 +20,7 @@
 - FS 测试临时目录统一用 `tempfile` dev-dependency（`winds-core`）；Drop 自动清理，断言失败路径同样清理。
 - docs-only 直推 main 的提交不经过 commit-lint job（该 job 仅 PR 触发），由 `commit-msg` 钩子把关；未启用钩子时靠提交前清单第 6 步自查。
 - L3 的 fps 门禁按 [ADR-0006](../adr/0006-performance-methodology.md)：500 项夹具、动画全开，帧工作耗时 p95 连续 3 次达标；nightly 接入待定，本地用 `tools/perf/perf-check.ps1` 执行。
-- docs-only 改动只跑 lint job，允许直推 main；代码改动一律一票一 PR 栈，逐层检查口径见 [Commit 规范](../coding-standards.md#commit-规范)，`pre-push` 钩子拒绝含非文档改动的直推（启用方式见[开发指南](README.md#git-钩子)）。
+- docs-only 改动可直接推 main（不经 PR CI）；其余改动按一票一 PR 经四项 required checks（`windows-check`、`macos-target-clippy`、`commit-lint`、`docs-lint`）全部通过，任一检查 skip 守门均不放行；口径见 [Commit 规范](../coding-standards.md#commit-规范)。`pre-push` 钩子拒绝含非文档改动的直推（启用方式见[开发指南](README.md#git-钩子)）。
 
 ## 提交前清单
 
