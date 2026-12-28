@@ -53,6 +53,18 @@ import {
   worktreePath,
   worktreesRoot,
 } from './lib/worktree.mjs';
+import {
+  DOCS_ONLY_SKIPPABLE,
+  FORBIDDEN_MERGE_FLAGS,
+  REQUIRED_CHECKS,
+  evaluateGate,
+  lockDecision,
+  mergeCommand,
+  mergeSucceeded,
+  parseWindsMeta,
+  parseWindsReview,
+  ticketIn,
+} from './lib/pr-merge-gate.mjs';
 import { JUDGEMENT_CRITERIA, normalizeStep, parseOptions as parseProbeOptions, probeArgs, productArgs } from '../tools/winds-probe/ui-smoke.mjs';
 
 let passed = 0;
@@ -992,6 +1004,150 @@ check(
       [['add', 'WND-90'], ['add', 'WND-90', 'Part1'], ['add', 'WND-90', '-x'], ['add', 'WND-90', 'a', 'b'], ['remove', 'wnd'], ['remove', 'WND-90', 'x'], ['list', 'WND-90'], []].every(usage)
   );
 }
+
+// --- pr-merge-gate pure engine ----------------------------------------------
+const HEAD = 'a'.repeat(40);
+const OLD_HEAD = 'b'.repeat(40);
+const META = '<!-- winds-meta: {"ticket":"WND-90","dependsOn":[28]} -->';
+const REVIEW = `<!-- winds-review: {"verdict":"pass","head":"${HEAD}"} -->`;
+const gateInput = (overrides = {}) => ({
+  repo: 'example/winds',
+  mainSha: HEAD,
+  behindBy: 0,
+  dependencies: [{ number: 28, state: 'MERGED' }],
+  declaredSkips: [],
+  preMergeHeadSha: HEAD,
+  reviews: [{ commitId: HEAD, body: `通过。\n${REVIEW}` }],
+  checks: REQUIRED_CHECKS.map((name) => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })),
+  pr: {
+    number: 30,
+    state: 'OPEN',
+    isDraft: false,
+    baseRefName: 'main',
+    headRefName: 'WND-90-part2-gate-engine',
+    headRefOid: HEAD,
+    headRepository: 'example/winds',
+    title: 'feat(scripts): 守门纯引擎（WND-90 Part 2/4）',
+    body: `说明。\n${META}`,
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    files: ['scripts/lib/pr-merge-gate.mjs'],
+  },
+  ...overrides,
+});
+const withPr = (patch) => {
+  const base = gateInput();
+  return gateInput({ pr: { ...base.pr, ...patch } });
+};
+const gatesOf = (input) => evaluateGate(input).blockers.map((line) => Number(line.match(/^闸门 (\d)/)[1]));
+const onlyGate = (input, gate) => {
+  const found = gatesOf(input);
+  return found.length > 0 && found.every((item) => item === gate);
+};
+
+check('gate: valid input clears all seven gates', evaluateGate(gateInput()).ok === true);
+check(
+  'gate 1: non-open, draft, wrong base and foreign head repository are rejected',
+  onlyGate(withPr({ state: 'CLOSED' }), 1) &&
+    onlyGate(withPr({ isDraft: true }), 1) &&
+    onlyGate(withPr({ baseRefName: 'develop' }), 1) &&
+    onlyGate(withPr({ headRepository: 'fork/winds' }), 1)
+);
+check(
+  'gate 2: missing, duplicate, malformed and inconsistent winds-meta are rejected',
+  onlyGate(withPr({ body: '无标记' }), 2) &&
+    onlyGate(withPr({ body: `${META}\n${META}` }), 2) &&
+    onlyGate(withPr({ body: '<!-- winds-meta: {bad} -->' }), 2) &&
+    onlyGate(withPr({ body: '<!-- winds-meta: {"ticket":"WND-90"} -->' }), 2) &&
+    onlyGate(withPr({ body: '<!-- winds-meta: {"ticket":"WND-91","dependsOn":[]} -->' }), 2) &&
+    onlyGate(withPr({ title: 'feat(scripts): 无票号' }), 2) &&
+    onlyGate(gateInput({ dependencies: [{ number: 28, state: 'OPEN' }] }), 2) &&
+    onlyGate(gateInput({ dependencies: [] }), 2)
+);
+check(
+  'gate 3: review must be bound to the current head and carry a passing marker',
+  onlyGate(gateInput({ reviews: [{ commitId: OLD_HEAD, body: `通过。\n${REVIEW}` }] }), 3) &&
+    onlyGate(gateInput({ reviews: [{ commitId: HEAD, body: '通过。' }] }), 3) &&
+    onlyGate(gateInput({ reviews: [{ commitId: HEAD, body: `<!-- winds-review: {"verdict":"reject","head":"${HEAD}"} -->` }] }), 3) &&
+    onlyGate(gateInput({ reviews: [{ commitId: OLD_HEAD, body: `通过。\n${REVIEW}` }, { commitId: HEAD, body: `退回。\n<!-- winds-review: {"verdict":"reject","head":"${HEAD}"} -->` }] }), 3) &&
+    evaluateGate(gateInput({ reviews: [] })).ok === false
+);
+check(
+  'gate 4: behind_by must be exactly zero from an explicit algorithm',
+  onlyGate(gateInput({ behindBy: 1 }), 4) && onlyGate(gateInput({ behindBy: undefined }), 4)
+);
+const withCheck = (name, patch) => {
+  const base = gateInput();
+  return gateInput({ checks: base.checks.map((item) => (item.name === name ? { ...item, ...patch } : item)) });
+};
+check(
+  'gate 5: incomplete, neutral, cancelled or missing checks are rejected',
+  onlyGate(withCheck('windows-check', { status: 'IN_PROGRESS', conclusion: null }), 5) &&
+    onlyGate(withCheck('commit-lint', { status: 'COMPLETED', conclusion: 'NEUTRAL' }), 5) &&
+    onlyGate(withCheck('docs-lint', { status: 'COMPLETED', conclusion: 'CANCELLED' }), 5) &&
+    onlyGate(gateInput({ checks: REQUIRED_CHECKS.slice(0, 3).map((name) => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }), 5)
+);
+const skippedChecks = (files) => {
+  const base = gateInput();
+  return {
+    checks: base.checks.map((item) =>
+      ['windows-check', 'macos-target-clippy'].includes(item.name)
+        ? { ...item, conclusion: 'SKIPPED' }
+        : item
+    ),
+    declaredSkips: ['windows-check', 'macos-target-clippy'],
+    pr: { ...base.pr, files },
+  };
+};
+check(
+  'gate 5: declared path-filter skips pass only for docs-only PRs',
+  evaluateGate(gateInput(skippedChecks(['docs/a.md', 'README.md']))).ok === true &&
+    evaluateGate(gateInput(skippedChecks(['scripts/lib/pr-merge-gate.mjs']))).blockers.some((line) => line.includes('被意外跳过')) &&
+    evaluateGate(gateInput({ ...skippedChecks(['docs/a.md']), declaredSkips: ['windows-check'] })).blockers.some((line) => line.includes('被意外跳过')) &&
+    DOCS_ONLY_SKIPPABLE.join() === 'windows-check,macos-target-clippy' &&
+    (() => {
+      const base = gateInput(skippedChecks(['docs/a.md']));
+      const tampered = gateInput({
+        ...base,
+        declaredSkips: ['commit-lint'],
+        checks: base.checks.map((item) => (item.name === 'commit-lint' ? { ...item, conclusion: 'SKIPPED' } : item)),
+      });
+      return evaluateGate(tampered).blockers.some((line) => line.includes('commit-lint 被意外跳过'));
+    })()
+);
+check(
+  'gate 6: MERGEABLE and a known non-blocking merge state are required',
+  onlyGate(withPr({ mergeable: 'CONFLICTING' }), 6) &&
+    onlyGate(withPr({ mergeStateStatus: 'UNKNOWN' }), 6) &&
+    onlyGate(withPr({ mergeStateStatus: 'DIRTY' }), 6)
+);
+check(
+  'gate 7: the head SHA is re-checked before merging',
+  onlyGate(gateInput({ preMergeHeadSha: OLD_HEAD }), 7) &&
+    onlyGate(gateInput({ preMergeHeadSha: undefined }), 7)
+);
+check(
+  'gate: markers parse strictly, ticketIn extracts identifiers',
+  parseWindsMeta(META).ticket === 'WND-90' &&
+    parseWindsMeta(META).dependsOn.join() === '28' &&
+    parseWindsReview(REVIEW).verdict === 'pass' &&
+    ticketIn('WND-90-part2-gate-engine（WND-90 Part 2/4）').join() === 'WND-90' &&
+    (() => { try { parseWindsMeta('<!-- winds-meta: {"ticket":"wnd-90","dependsOn":[]} -->'); return false; } catch { return true; } })()
+);
+const cmd = mergeCommand(30, HEAD);
+check(
+  'gate: merge command pins squash and head commit, no bypass flags',
+  cmd.join(' ') === `gh pr merge 30 --squash --match-head-commit ${HEAD}` &&
+    FORBIDDEN_MERGE_FLAGS.every((flag) => !cmd.includes(flag)) &&
+    mergeSucceeded('MERGED') && !mergeSucceeded('OPEN')
+);
+check(
+  'gate: an occupied lock blocks entry, only a stale lock may be reclaimed',
+  lockDecision({ exists: false }).allowed === true &&
+    lockDecision({ exists: true, ageMs: 100, staleMs: 1000 }).reason === '全局合并锁被占用' &&
+    lockDecision({ exists: true, ageMs: 2000, staleMs: 1000 }).stale === true &&
+    lockDecision({ exists: true }).allowed === false
+);
 
 // --- rule coverage (reverse completeness) -----------------------------------
 const missingCoverage = RULES.map((rule) => rule.id).filter((id) => !coveredRules.has(id));
