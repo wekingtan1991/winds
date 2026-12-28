@@ -50,7 +50,7 @@ git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 | fmt 与 clippy | 是 | 是（required） | 无 | 是 |
 | 全量测试 | 是 | 是（nextest，required） | 是 | 是 |
 | release 构建 | 无 | 不在 PR 运行 | 是 | 是 |
-| fps 硬门禁 | UI 与本地票 | 不在 PR 运行 | 是 | 是 |
+| fps 判据（硬门禁在本地；nightly 只观测） | UI 与本地票 | 不在 PR 运行 | 观测（红开跟踪票，不阻塞合并） | 是 |
 | probe 全套视觉 | 受影响步骤 | 无 | 是 | 是 |
 | UI 改后截图 | PR 正文附（模板强制） | 无 | 无 | 无 |
 | cargo audit | 无 | 是 | 是 | 是 |
