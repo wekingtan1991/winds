@@ -21,9 +21,9 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 
 ## 硬性约束
 
-- 合并必须用户明说；全走 PR，CI 全绿不等于授权合并。仅 docs-only 改动允许直接推到 main。
+- **合并须用户授权**：全走 PR，CI 全绿本身不等于授权合并；用户在票会话发出开工口令（「下一票」或「做 WND-xx」）或明确要求合并即构成本票合并授权，由 `node scripts/pr-merge-gate.mjs` 核验本地一次性授权与守门闸门后执行 squash，不手工绕过。仅 docs-only 改动允许直接推到 main。
 - 需用户逐项拍板：进阶段 / 改 wedge / 止损、当前阶段加票或换票、新增依赖、改 ADR、改红线，以及发版 / 打 tag / 删数据 / 改 Linear 结构 / 动本仓库以外的项目。
-- 当前阶段内的票可自主完成写码 / 测试 / 文档 / 开 PR / CI 红自修（不含合并）。P 级（P0–P3）是票的紧急度，与 T 级权限正交。
+- 当前阶段内的票可自主完成写码 / 测试 / 文档 / 开 PR / CI 红自修（合并按上述授权规则经守门执行）。P 级（P0–P3）是票的紧急度，与 T 级权限正交。
 - 0.x 依赖必须精确锁版（`=x.y.z`）+ 季度审查 + 退出条件（ADR-0001）；禁止 `^` / `~`。`gpui-kit` 1.x 已转常规依赖管理（仍精确锁版并季度审查），`gpui` 0.3.x 继续按 0.x 治理；接入前仍需用户拍板。
 - **架构红线**：禁一次性返回整目录；分页、过滤、排序、排序键快照都在 `winds-core`，视图层只持可见窗口；监听只声明 `DirTarget`。**路径只在 Rust 拼**：视图层只传逻辑标识 + 操作意图，不传路径字符串。细则见 `docs/coding-standards.md` 的「架构红线」与各 crate 的 AGENTS.md。
 - 代码规范以 `docs/coding-standards.md` 为 code-review「Standards 轴」的唯一依据。
@@ -38,7 +38,7 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 
 | 层 | agent 可自主动作 | 需用户明说 |
 |---|---|---|
-| T0 | 当前阶段内的票：写码 / 测试 / 文档 / 开 PR / CI 红自修 | —（不含合并） |
+| T0 | 当前阶段内的票：写码 / 测试 / 文档 / 开 PR / CI 红自修；已获本票授权时经守门合并 | 未获本票授权的合并 |
 | T1 | 当前阶段加票 / 换票、新增依赖、改 ADR、改红线 | 逐项拍板 |
 | T2 | 发版 / 打 tag、删数据、改 Linear 结构、动本仓库以外的项目 | 逐项拍板 |
 
@@ -78,13 +78,16 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 
 ## 提交
 
-- 完成与改动范围相符的验证后可直接提交到当前分支，不必先征得用户同意；合并须用户明说。
+- 完成与改动范围相符的验证后可直接提交到当前分支，不必先征得用户同意；合并按「硬性约束」的本票授权规则执行。
 - 提交信息用 Conventional Commits，格式见 `docs/coding-standards.md` 的「Commit 规范」；按改动实际性质选 type，不一律写 feat 或 chore：修缺陷 fix、纯性能 perf、只改文档 docs、新能力 feat，跨几类时按类拆提交。
 - 首行写用户能看懂的变化；正文补充原因、影响与必要的实现细节。常规检查、测试或构建通过结果不写入提交信息。
 - 不兼容改动（数据格式、协议、删除功能或快捷键、命令行参数）在首行冒号前加 `!`，并写 `BREAKING CHANGE:` 页脚。
 - 需要把同一文件的不同改动拆进多个提交时，用 `node scripts/stage-part.mjs <文件>` 列出各 hunk，再 `node scripts/stage-part.mjs <文件> <块号,…>` 只暂存选中块；它不改动工作区。提交前用 `git diff --cached` 核对暂存内容。
-- 一票一 PR 栈，trunk-based + 短命分支（≤1 天）；分层规模、分支命名与逐层授权见 `docs/coding-standards.md` 的「Commit 规范」。
-- 一票一会话：每张票（spike 亦同）在专用新会话里完成，一个会话只做一张票；收口前把进展、验证输出与遗留写进票评论。
+- **一票一 PR**：一张票对应一个分支、一个 PR、一次 squash（trunk-based + 短命分支 ≤1 天），不拆 PR 栈、不设固定行数上限；分支命名与垂直切片要求见 `docs/coding-standards.md` 的「Commit 规范」。
+- **一票一会话**：每张票（spike 亦同）在专用新会话里完成，一个会话只做一张票；收口以 Linear 状态改为 Completed 与 GitHub PR 合入为准，不写票评论（票正文规格与 0 评论纪律见 `docs/agents/issue-tracker.md`）。
+- **「下一票」口令与单票预授权**：收到「下一票」或「做 WND-xx」按 `docs/agents/issue-tracker.md` 在 Linear 查状态与 `blocks` 前置并改 `In Progress` 认领；开工口令即本票合并授权，认领后运行 `node scripts/pr-merge-gate.mjs authorize <票号>` 写本地一次性授权（不写 Linear 评论）。
+- **开发目录与并行边界**：默认在主工作树目录开发——确认 `git status` 干净后基于最新 `origin/main` 切 `<票号>-<短名>` 分支，共享主目录 `target/` 热缓存，不每票新建 worktree；仅主工作树被占用或不干净、或手动多窗口并行写不同票时用 `worktree.mjs add` 隔离（Agent 写码窗口同时不超过 2 个，不自建并行 Worker 池）。合入后切回 `main` 快进 `origin/main`、删已合本地分支、保持工作区干净，`target/` 保留复用；临时 worktree 用 `worktree.mjs remove` 连工作树清理，不在主工作树删共享 `target/`。
+- **开 PR 前自检与中断条件**：开 PR 前先跑 `node scripts/verify.mjs <本次改动文件…>` 全绿再推送；评审规则（低风险免独立评审、代码改动一次独立评审包裹、一次列全与复审限增量）见 `docs/coding-standards.md` 的「代码评审」。仅在以下情况中断停下汇报：① 方向歧义或 T1 事项待用户拍板（票正文顶部写一行 `> 待拍板` 后暂停）；② CI、测试或评审自修连续 3 轮仍失败；③ `blocks` 前置未合入或 rebase 语义冲突解不动；④ 用户喊停或本票完成（简报一屏内）。
 - docs-only 改动允许直推 main（范围见 `docs/coding-standards.md` 的「Commit 规范」）；CI 红先修实现再重跑，连续 3 轮不绿停下上报。
 - 仓库钩子需要每个克隆启用一次：`git config core.hooksPath .githooks`。commit-msg 校验提交信息，pre-commit 扫暂存区，pre-push 推送前验证并拒绝含非文档改动的直推；被拦下时改内容，`--no-verify` 仅限 `docs/development/README.md`「Git 钩子」列出的场景。
 

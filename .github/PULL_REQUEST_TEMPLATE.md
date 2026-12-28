@@ -1,23 +1,19 @@
-<!-- 一票一 PR 栈。标题用 Conventional Commits，栈内标题追加“（<票号> Part k/n）”（commit-lint 会校验 type 与 BREAKING CHANGE 页脚）；规则见 docs/coding-standards.md。 -->
+<!-- 一票一 PR。标题用 Conventional Commits，格式为 <type>(<scope>): <摘要>（<票号>），不带 Part k/n（commit-lint 会校验 type 与 BREAKING CHANGE 页脚）；规则见 docs/coding-standards.md。 -->
 
 ## 改动说明
 
 <!-- 首行写用户能看懂的变化；正文补原因、影响与必要的实现细节。 -->
 
-## 关联票
+## 关联票与元数据
 
-<!-- Linear 票号与标题，例如：WND-12 支持重命名撤销 -->
-<!-- 栈内 PR 补充：Part k/n、base 分支及前置依赖，例如“Part 2/3；base 为 Part 1/3 分支，依赖 #123”。切分计划放首层 PR 描述或 Linear 票评论。 -->
-
-## 规模构成
-
-<!-- 改动行数（新增 + 删除，自动生成文件不计）与构成；超过 400 行时写明理由与加强验证，口径见 docs/coding-standards.md。 -->
+<!-- Linear 票号与标题，例如：WND-12 支持重命名撤销。把下面 winds-meta 的 ticket 改为本票号，dependsOn 填合并前必须先合入的 PR 编号数组（一般为 []）。全文只保留这一条 winds-meta 标记。 -->
+<!-- winds-meta: {"ticket":"WND-XX","dependsOn":[]} -->
 
 ## 验证
 
-<!-- 按「验证范围与频率」选择最小充分检查，粘贴命令与结果；连续 3 轮不绿停下上报。栈内每层按「逐层可编译」口径检查。 -->
+<!-- 按「验证范围与频率」选择最小充分检查，粘贴关键命令与结果（细节放本 PR，不写进 Linear 评论）；CI 红或评审退回在实现会话自修，连续 3 轮不绿停下上报。 -->
 
-- [ ] `node scripts/verify.mjs <改动文件…>` 通过
+- [ ] 开 PR 前已运行 `node scripts/verify.mjs <改动文件…>` 且通过
 - [ ] 相关检查输出已人工核对（格式语义、排版、事实一致）
 
 ## Standards 轴自查
@@ -28,6 +24,7 @@
 - [ ] 无硬编码色值与界面文案：`rgb(` 仅限 `theme.rs`，用户可见文字进 `locales/`
 - [ ] 日志与错误未含路径、凭据、URL 参数或未过滤异常原文
 - [ ] 行为变化（快捷键、设置项、默认值、模块职责）已同步中文文档
+- [ ] 垂直切片闭环：含真实生产/CLI 调用方与测试，不是只被单测或 selftest 调用的引擎层
 
 ## UI 票截图
 

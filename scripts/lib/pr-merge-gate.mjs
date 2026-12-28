@@ -1,9 +1,8 @@
 // Pure decision engine for the automatic PR merge gate. No I/O here:
-// scripts/pr-merge-gate.mjs (Part 3) gathers PR data from gh/git and renders
-// the report; this module parses the markers and evaluates every gate.
+// scripts/pr-merge-gate.mjs gathers PR data from gh/git, runs the entry
+// subcommands and renders the report; this module parses the markers,
+// evaluates every gate and decides lock/authorization eligibility.
 // Fail-closed: missing or malformed input always produces a blocker.
-
-import { isDocsOnly } from './git-hooks.mjs';
 
 export const REQUIRED_CHECKS = Object.freeze([
   'windows-check',
@@ -11,12 +10,12 @@ export const REQUIRED_CHECKS = Object.freeze([
   'commit-lint',
   'docs-lint',
 ]);
-/** Checks that ci.yml's declarative path filter may skip for docs-only PRs. */
-export const DOCS_ONLY_SKIPPABLE = Object.freeze(['windows-check', 'macos-target-clippy']);
 export const BLOCKING_MERGE_STATES = Object.freeze(['CONFLICTING', 'DIRTY', 'UNKNOWN']);
 export const FORBIDDEN_MERGE_FLAGS = Object.freeze(['--auto', '--admin', '--delete-branch']);
 export const META_TAG = 'winds-meta';
 export const REVIEW_TAG = 'winds-review';
+export const LOCK_FILE = 'merge.lock';
+export const AUTH_FILE = 'merge-authorization.json';
 
 const TICKET = /^[A-Z]+-\d+$/;
 const SHA = /^[0-9a-f]{40}$/i;
@@ -81,9 +80,8 @@ function hasTicket(text, ticket) {
 
 /**
  * Evaluate gates 1-7 from normalized gh/git data. Each blocker is tagged with
- * its gate number. `declaredSkips` lists the checks whose skip is produced by
- * the declarative path filter in ci.yml; everything else is an unexpected skip.
- * `preMergeHeadSha` is the fresh head read inside the global lock (gate 7).
+ * its gate number. `preMergeHeadSha` is the fresh head read inside the global
+ * lock (gate 7).
  */
 export function evaluateGate(input) {
   const blockers = [];
@@ -149,26 +147,15 @@ export function evaluateGate(input) {
     block(4, 'PR 相对最新 origin/main 不是 behind_by == 0');
   }
 
-  // Gate 5: the four checks on the current head; a skip is allowed only when
-  // declared by ci.yml's path filter and the PR is docs-only.
+  // Gate 5: the four checks on the current head must all be COMPLETED+SUCCESS;
+  // a skip is never accepted.
   const checks = Array.isArray(input?.checks) ? input.checks : [];
-  const declared = new Set(Array.isArray(input?.declaredSkips) ? input.declaredSkips : []);
-  const docsOnly = Array.isArray(pr.files) && pr.files.length > 0 && isDocsOnly(pr.files);
   for (const name of REQUIRED_CHECKS) {
     const run = checks.filter((item) => isObject(item) && item.name === name).at(-1);
     const status = upper(run?.status);
     const conclusion = upper(run?.conclusion);
     if (status === 'COMPLETED' && conclusion === 'SUCCESS') continue;
-    if (
-      status === 'COMPLETED' &&
-      conclusion === 'SKIPPED' &&
-      declared.has(name) &&
-      DOCS_ONLY_SKIPPABLE.includes(name) &&
-      docsOnly
-    ) {
-      continue;
-    }
-    block(5, conclusion === 'SKIPPED' ? `${name} 被意外跳过` : `${name} 未完成且成功`);
+    block(5, conclusion === 'SKIPPED' ? `${name} 被跳过` : `${name} 未完成且成功`);
   }
 
   // Gate 6: mergeable and not in a blocking merge state.
@@ -197,10 +184,38 @@ export const mergeSucceeded = (state) => upper(state) === 'MERGED';
  * Pure part of the global lock decision. An existing, non-stale lock blocks;
  * only a lock older than `staleMs` may be reclaimed by the caller.
  */
-export function lockDecision({ exists, ageMs = Infinity, staleMs = 0 }) {
+export function lockDecision({ exists, ageMs = Infinity, staleMs = 0, pidAlive }) {
   if (!exists) return { allowed: true, stale: false, reason: null };
-  if (Number.isFinite(ageMs) && Number.isFinite(staleMs) && ageMs > staleMs) {
+  if (pidAlive === true) return { allowed: false, stale: false, reason: '全局合并锁被存活进程占用' };
+  if (pidAlive === false || (Number.isFinite(ageMs) && Number.isFinite(staleMs) && ageMs > staleMs)) {
     return { allowed: true, stale: true, reason: null };
   }
   return { allowed: false, stale: false, reason: '全局合并锁被占用' };
+}
+
+/** Parse a lock file's JSON payload (`{ pid, startedAt }`); returns null when invalid. */
+export function parseLockOwner(text) {
+  try {
+    const parsed = JSON.parse(text);
+    if (isObject(parsed) && Number.isInteger(parsed.pid) && parsed.pid > 0) return { pid: parsed.pid };
+  } catch {
+    // Malformed lock files fall back to age-only staleness handling.
+  }
+  return null;
+}
+
+/**
+ * Per-ticket merge authorization decision. The authorization file lives only
+ * on the local machine, binds one ticket and carries an ISO `expiresAt` time.
+ */
+export function authorizationDecision({ auth, ticket, nowMs }) {
+  if (!isObject(auth)) return { ok: false, reason: '缺少本地合并授权文件' };
+  if (typeof ticket !== 'string' || !TICKET.test(ticket) || auth.ticket !== ticket) {
+    return { ok: false, reason: '本地授权票号与当前 PR 票号不一致' };
+  }
+  const expiresMs = typeof auth.expiresAt === 'string' ? Date.parse(auth.expiresAt) : NaN;
+  if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+    return { ok: false, reason: '本地合并授权已过期' };
+  }
+  return { ok: true, reason: null };
 }

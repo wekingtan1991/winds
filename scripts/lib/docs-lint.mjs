@@ -23,6 +23,7 @@ export const RULES = [
   { id: 'links', source: 'docs/development/docs-style.md「链接与图片」' },
   { id: 'dup-link', source: 'docs/development/docs-style.md「链接与图片」' },
   { id: 'filename', source: 'docs/development/docs-style.md「页面结构」' },
+  { id: 'table', source: 'docs/development/docs-style.md「表格」' },
   { id: 'disable-comment', source: 'docs/development/docs-style.md「检查方式」' },
 ];
 
@@ -267,6 +268,32 @@ function checkLead(headings, lines, add) {
   }
 }
 
+const TABLE_DELIMITER_CELL = /^:?-+:?$/;
+
+function isTableDelimiter(line) {
+  const cells = line.trim().replace(/^\||\|$/g, '').split('|');
+  return cells.length > 0 && cells.every((cell) => TABLE_DELIMITER_CELL.test(cell.trim()));
+}
+
+/** docs-style「表格」: at least 3 data rows excluding header and delimiter. */
+function checkTables(lines, add) {
+  let i = 0;
+  while (i < lines.length) {
+    if (!TABLE_LINE.test(lines[i])) {
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < lines.length && TABLE_LINE.test(lines[i])) i++;
+    if (i - start >= 2 && isTableDelimiter(lines[start + 1])) {
+      const rows = i - start - 2;
+      if (rows < 3) {
+        add('table', start + 1, `表格数据行（不含表头与分隔行）至少 3 行，当前 ${rows} 行；只有两项内容时改用段落或列表`);
+      }
+    }
+  }
+}
+
 function checkWording(lines, add) {
   for (let i = 0; i < lines.length; i++) {
     const bare = stripInlineCode(lines[i]);
@@ -387,6 +414,7 @@ export function lintDoc(doc, resolvers) {
   checkHeadings(headings, gatedAdd);
   checkLead(headings, lines, gatedAdd);
   checkWording(lines, gatedAdd);
+  checkTables(lines, gatedAdd);
   const ownSlugs = new Set(headings.map((h) => slugify(h.raw)));
   checkLinks(doc, lines, ownSlugs, resolvers, gatedAdd);
   return violations;

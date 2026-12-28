@@ -25,7 +25,7 @@ CI 当前未接入 `cargo audit`；nextest 与 commit-lint 已接入，检查分
 - L2 PR CI 是当前唯一阻塞层：fmt、clippy 与 test 失败即阻塞；CI 全绿不等于授权合并，合并必须用户明说。
 - L3 nightly 不阻塞任何人；工具接入后运行 release 构建、探针与 fps 门禁，红时开跟踪票，不就地放宽。
 - L4 release 只在打 tag 时运行；目标是干净的双架构构建、NSIS 安装包校验、静默安装、卸载与升级冒烟。
-- 推送、打标签与发布需要用户明确要求；docs-only 改动允许直接推 main，其余一票一 PR 栈，逐层授权规则见 [Commit 规范](../coding-standards.md#commit-规范)。
+- 打标签与发布需要用户明确要求；docs-only 改动允许直接推 main，其余按一票一 PR 经用户授权与守门脚本合并，规则见 [Commit 规范](../coding-standards.md#commit-规范)。
 - 更新通道只保留单一稳定通道；alpha、beta 等预发布通道需要时另立 ADR。
 - Windows 代码签名：私有测试构建不签名，签名方案在公开发布前另行确定。更新包验签独立于代码签名且不可省略，公钥随应用发布，私钥不入库、不进日志或构建产物。详见 [ADR-0005](../adr/0005-packaging-and-update.md) 与[签名](signing.md)。
 - 安装包格式、更新插件、发布源与 `latest.json` 等载体、版本号与变更日志流程、密钥存储位置另立 ADR；当前没有可执行的版本号脚本或发布命令。

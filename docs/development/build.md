@@ -61,4 +61,4 @@ Profile 配置以 `Cargo.toml` 为准，文档不重复具体数值：
 
 ## 独立工作树
 
-单票工作树由 `node scripts/worktree.mjs` 建立与移除（`add <票号> <短名>`、`remove <票号>`，用法见 `scripts/AGENTS.md`）。注意 Cargo 按文件时间判断重编：不要用保留原时间的复制方式还原源文件。
+默认在主工作树目录按票切分支开发并共享 `target/` 缓存，只有主工作树被占用、工作区不干净或手动多窗口并行写不同票时才建独立工作树。独立工作树由 `node scripts/worktree.mjs` 建立与移除（`add <票号> <短名>`、`remove <票号>`，用法见 `scripts/AGENTS.md`）。注意 Cargo 按文件时间判断重编：不要用保留原时间的复制方式还原源文件。

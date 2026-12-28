@@ -28,7 +28,7 @@
 | `cargo run -q -p winds` | 运行产品窗口宿主；带 `--perf-probe` 时运行帧计时探针 |
 | `node scripts/verify.mjs <文件…>` | 按改动文件映射最小检查集 |
 | `node scripts/verify.mjs --plan <文件…>` | 只列出要运行的检查，不运行 |
-| `node scripts/docs-lint.mjs <文件…>` | 文档检查；无参数时检查全部文档，每次调用同时核对场景登记表与漂移 |
+| `node scripts/docs-lint.mjs <文件…>` | 文档检查（结构、导语、链接、禁词与表格数据行数）；无参数时检查全部文档，每次调用同时核对场景登记表与漂移 |
 | `node scripts/locale-check.mjs [<文件…>]` | 文案校验：格式、重复键、键格式、占位符与双语音键位及占位符对齐；无参数时检查全部文案 |
 | `node scripts/scenario-registry.mjs` | 核对 22 场景登记表、基线一致性与两类 Rust 测试漂移 |
 | `node scripts/external-links.mjs [--dry-run]` | 外链检查；只挂 nightly 报警，`--dry-run` 只收集与去重，不发网络请求 |
@@ -41,7 +41,8 @@
 | `start.bat` | 启动 dev-watch 的自动重建循环 |
 | `node scripts/dev-hold.mjs on [原因]`、`off`、`status` | 暂停、恢复或查看自动重建 |
 | `node scripts/stage-part.mjs <文件>` | 列出或暂存单个文件的部分 hunk，不改工作区 |
-| `node scripts/worktree.mjs add <票号> <短名>`、`remove <票号>` | 单票工作树助手：在主仓库兄弟目录建工作树与分支，打印该工作树用的 `CARGO_TARGET_DIR` 与 `WINDS_TEST_ID`；PR 合入后移除 |
+| `node scripts/worktree.mjs add <票号> <短名>`、`remove <票号>` | 独立工作树助手：在主仓库兄弟目录建工作树与分支，打印该工作树用的 `CARGO_TARGET_DIR` 与 `WINDS_TEST_ID`；仅主工作树被占用或多窗口手动并行时使用，用完后移除 |
+| `node scripts/pr-merge-gate.mjs <check\|authorize\|review\|merge> …` | 自动合并守门入口：`check <PR号>` 查闸门、`authorize <票号>` 写本地单票授权、`review` 发绑定 head 的评审标记、`merge <PR号>` 验授权与全局锁后执行 squash |
 | `node tools/dev/clean-temp.ps1 [-DryRun]` | 清理 `.scratch/` 一次性产物，保留 README 与 `dev-hold` 暂停标记 |
 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Criterion frameWork` | 本地性能检查：夹具、构建与三次帧计时探针 |
 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1` | 生成 typical-500 夹具 |

@@ -29,7 +29,8 @@
 - `stage-part.mjs`：列出某文件未暂存的各 hunk，可选暂存指定块（不改工作区）。
 - `worktree.mjs`：单票工作树助手。`add <票号> <短名>` 在主仓库的兄弟目录 `winds-worktrees/<票号>` 基于最新 `origin/main` 建工作树与分支 `<票号>-<短名>`（分支或目录已存在即停下，不覆盖），建 `.scratch/`，最后打印该工作树使用的 `CARGO_TARGET_DIR` 与 `WINDS_TEST_ID`，并列出主工作树里未归类的忽略文件供复查；`remove <票号>` 在工作树无未提交改动且该分支的 PR 已合入（以 PR 状态为准）后移除工作树、本地分支与独立 target。target 根目录依次取环境变量 `WINDS_PARALLEL_TARGET_ROOT`、`%LOCALAPPDATA%\Winds\parallel-gate\config.json` 的 `targetRoot`、该目录下的 `targets\`；机器路径不写进仓库。
 - `lib/worktree.mjs`：worktree 助手的纯逻辑（参数、路径推导、播种白名单、忽略文件分类、删除前校验）；无 I/O。
-- `lib/pr-merge-gate.mjs`：自动合并守门的纯判定引擎（标记解析、闸门 1–7、声明式路径过滤 skip、合并命令参数与锁占用判定）；无 I/O，入口由后续层接入。
+- `pr-merge-gate.mjs`：自动合并守门生产入口。`check <PR号>` 输出 JSON 闸门报告；`authorize <票号> [--ttl-minutes N]` 写本地单票合并授权（默认 120 分钟）；`review <PR号> <pass|changes-requested> <正文文件>` 发绑定当前 head 的 COMMENT 评审（正文第二行写 `winds-review` 标记并核对服务端 `commit_id`）；`merge <PR号>` 先查本地授权，再拿全局排他锁（原子创建、PID 存活探测、每 15 秒刷新心跳），在锁内重读 head（闸门 7）过全部闸门后执行 `gh pr merge --squash --match-head-commit`，确认 MERGED 后消费授权并把结果追加到 `audit.jsonl`。锁、授权与审计文件都在 `%LOCALAPPDATA%\Winds\parallel-gate\`。
+- `lib/pr-merge-gate.mjs`：自动合并守门的纯判定引擎（标记解析、闸门 1–7（skip 一律不放行）、合并命令参数、锁占用与 PID 存活判定、本地授权判定）；无 I/O，消费者为 `scripts/pr-merge-gate.mjs`。
 
 ## 约束
 
