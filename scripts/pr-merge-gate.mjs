@@ -35,10 +35,17 @@ const LOCK_STALE_MS = 10 * 60 * 1000;
 const HEARTBEAT_MS = 15 * 1000;
 const DEFAULT_AUTH_TTL_MINUTES = 120;
 
+class ExitSignal extends Error {
+  constructor(exitCode) {
+    super(`exit:${exitCode}`);
+    this.exitCode = exitCode;
+  }
+}
+
 function printUsageError(message) {
   if (message) console.error(`pr-merge-gate: ${message}`);
   console.error(USAGE);
-  process.exit(2);
+  throw new ExitSignal(2);
 }
 
 function run(cmd, args) {
@@ -224,12 +231,14 @@ function collectGateInput(prNumber, pr, preMergeHeadSha, meta) {
   return { repo, behindBy: compare.behind_by, reviews, checks, dependencies, preMergeHeadSha, pr };
 }
 
-function reportAndExit(report, exitCode) {
+// Report and unwind via ExitSignal instead of process.exit() so enclosing
+// `finally` blocks (notably lock release in runMerge) always run first.
+function reportAndStop(report, exitCode) {
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (exitCode !== 0) {
     for (const blocker of report.blockers ?? []) console.error(`blocker: ${blocker}`);
   }
-  process.exit(exitCode);
+  throw new ExitSignal(exitCode);
 }
 
 function runCheck(prNumber) {
@@ -237,7 +246,7 @@ function runCheck(prNumber) {
   const meta = parseWindsMeta(pr.body);
   const input = collectGateInput(prNumber, pr, pr.headRefOid, meta);
   const result = evaluateGate(input);
-  reportAndExit({ mode: 'check', ok: result.ok, pr: prNumber, head: pr.headRefOid, blockers: result.blockers }, result.ok ? 0 : 1);
+  reportAndStop({ mode: 'check', ok: result.ok, pr: prNumber, head: pr.headRefOid, blockers: result.blockers }, result.ok ? 0 : 1);
 }
 
 function runAuthorize(ticket, ttlMinutes) {
@@ -248,7 +257,7 @@ function runAuthorize(ticket, ttlMinutes) {
     createdAt: new Date(now).toISOString(),
     expiresAt: new Date(now + ttlMinutes * 60 * 1000).toISOString(),
   });
-  reportAndExit({ ok: true, ticket, expiresAt: new Date(now + ttlMinutes * 60 * 1000).toISOString() }, 0);
+  reportAndStop({ ok: true, ticket, expiresAt: new Date(now + ttlMinutes * 60 * 1000).toISOString() }, 0);
 }
 
 function runReview(prNumber, verdict, bodyFile) {
@@ -267,7 +276,7 @@ function runReview(prNumber, verdict, bodyFile) {
   // newest review overall can misattribute a concurrently posted review.
   const serverCommit = String(created?.commit_id ?? '').toLowerCase();
   const ok = Boolean(created?.id) && serverCommit === head.toLowerCase();
-  reportAndExit({
+  reportAndStop({
     ok,
     reviewId: created?.id ?? null,
     commitId: serverCommit,
@@ -283,20 +292,20 @@ function runMerge(prNumber) {
   try {
     initialMeta = parseWindsMeta(initialPr.body);
   } catch (error) {
-    reportAndExit({ mode: 'merge', ok: false, blockers: [`闸门 2：${error.message}`] }, 1);
+    reportAndStop({ mode: 'merge', ok: false, blockers: [`闸门 2：${error.message}`] }, 1);
   }
   const preAuth = authorizationDecision({
     auth: readJsonIfExists(paths.auth),
     ticket: initialMeta.ticket,
     nowMs: Date.now(),
   });
-  if (!preAuth.ok) reportAndExit({ mode: 'merge', ok: false, blockers: [preAuth.reason] }, 1);
+  if (!preAuth.ok) reportAndStop({ mode: 'merge', ok: false, blockers: [preAuth.reason] }, 1);
 
   let release;
   try {
     release = acquireLock(paths.lock);
   } catch (error) {
-    reportAndExit({ mode: 'merge', ok: false, blockers: [error.message] }, 1);
+    reportAndStop({ mode: 'merge', ok: false, blockers: [error.message] }, 1);
   }
   try {
     // Gather fresh PR data under the lock, then read head once more at the gate boundary.
@@ -315,7 +324,7 @@ function runMerge(prNumber) {
 
     if (blockers.length > 0) {
       appendAudit(paths.audit, { pr: prNumber, head: pr.headRefOid, ticket: meta.ticket, result: 'blocked', blockers });
-      reportAndExit({ mode: 'merge', ok: false, pr: prNumber, head: pr.headRefOid, blockers }, 1);
+      reportAndStop({ mode: 'merge', ok: false, pr: prNumber, head: pr.headRefOid, blockers }, 1);
     }
 
     const args = mergeCommand(prNumber, pr.headRefOid);
@@ -323,7 +332,7 @@ function runMerge(prNumber) {
     if (mergedRun.status !== 0) {
       const reason = `gh pr merge failed: ${String(mergedRun.stderr).trim()}`;
       appendAudit(paths.audit, { pr: prNumber, head: pr.headRefOid, ticket: meta.ticket, result: 'merge-error', reason });
-      reportAndExit({ mode: 'merge', ok: false, pr: prNumber, head: pr.headRefOid, blockers: [reason] }, 1);
+      reportAndStop({ mode: 'merge', ok: false, pr: prNumber, head: pr.headRefOid, blockers: [reason] }, 1);
     }
     const finalState = okOutput('gh', ['pr', 'view', String(prNumber), '--json', 'state', '-q', '.state']);
     const confirmed = mergeSucceeded(finalState);
@@ -336,7 +345,7 @@ function runMerge(prNumber) {
     if (confirmed && readJsonIfExists(paths.auth)?.ticket === meta.ticket) {
       fs.rmSync(paths.auth, { force: true });
     }
-    reportAndExit({
+    reportAndStop({
       mode: 'merge',
       ok: confirmed,
       merged: confirmed,
@@ -374,5 +383,12 @@ try {
     printUsageError('参数不符合子命令要求');
   }
 } catch (error) {
-  reportAndExit({ ok: false, blockers: [error.message] }, 1);
+  if (error instanceof ExitSignal) {
+    process.exitCode = error.exitCode;
+  } else {
+    const message = error?.message ?? String(error);
+    process.exitCode = 1;
+    process.stdout.write(`${JSON.stringify({ ok: false, blockers: [message] }, null, 2)}\n`);
+    console.error(`blocker: ${message}`);
+  }
 }
