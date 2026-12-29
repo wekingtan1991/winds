@@ -27,6 +27,9 @@ export const VERDICT_VERSION = 1;
 
 /**
  * A regression red is a session median this much above the baseline median.
+ * Same-machine sessions measured 4.22 / 3.89 ms medians (8.5% drift) with
+ * within-session ranges of 5.8% / 10.4% (2026-12-29 calibration); 25% keeps
+ * about 2.9x the margin over the drift.
  */
 export const REGRESSION_TOLERANCE = 0.25;
 
@@ -37,15 +40,17 @@ export const REGRESSION_TOLERANCE = 0.25;
  */
 export const ARCH_TIERS = Object.freeze({
   small: Object.freeze({ fixture: 'typical-500', count: 500 }),
-  large: Object.freeze({ fixture: 'arch', count: 50000 }),
+  large: Object.freeze({ fixture: 'arch', count: 10000 }),
 });
 
 /**
  * Architecture red: the increment difference between the two tiers beyond
  * this many bytes means memory grows with directory scale beyond the compact
- * snapshot cost.
+ * snapshot cost. The legitimate increment measures 9.3 MB on the recorded
+ * tiers with about 0.6 MB of noise (2026-12-29 calibration); 12 MB keeps a
+ * 1.3x margin over it and still catches the mildest full-hold regressions.
  */
-export const ARCH_WARNING_DELTA_BYTES = 64 * 1024 * 1024;
+export const ARCH_WARNING_DELTA_BYTES = 12 * 1024 * 1024;
 
 /** A session whose extreme range exceeds this share of its median is unstable (ADR-0006). */
 export const NOISE_BAND = 0.3;

@@ -75,13 +75,28 @@ trace 是 JSON 文件，`kind` 为 `winds-frame-timing`、`format` 为 1，时�
 
 ## 命令
 
-本地性能检查串起夹具、构建、三次探针与判定：
+本地性能检查串起夹具、构建、探针与判定，`-Layer` 选层：
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Criterion frameWork
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Layer experience -Criterion frameWork
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Layer regression -Criterion frameWork
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Layer arch
 ```
 
-`-Criterion` 必选，只接受 `frameWork`、`drawDuration`、`dirtyToPresent` 三个判据；`presentInterval` 仅作观测，传入会被拒绝（退出码 2）。其余可选参数为 `-Scenario typical-500`、`-Runs 3`、`-BuildProfile dev|quick|release`、`-SkipBuild`、`-SkipFixture` 与 `-Json`。默认探针每次显示窗口约 14 s，连续 3 次约 45 s。
+`-Layer` 默认 `experience`，即帧计时判据判定；`-Criterion` 必选，只接受 `frameWork`、`drawDuration`、`dirtyToPresent` 三个判据；`presentInterval` 仅作观测，传入会被拒绝（退出码 2）。其余可选参数为 `-Scenario typical-500`、`-Runs 3`、`-BuildProfile dev|quick|release`、`-SkipBuild`、`-SkipFixture` 与 `-Json`。默认探针每次显示窗口约 14 s，连续 3 次约 45 s。
+
+`-Layer regression` 的会话至少 5 次（`-Runs` 不足 5 时自动上调），帧计时判定之外再由 `tools/perf/regression.mjs judge` 对照本地滚动基线给出回退 / 未回退 / 基线失效三态结论；未回退的会话自动把基线滚动到当前会话。`-Layer arch` 不接受 `-Criterion`，临时生成与清理超规模夹具并跑 `arch-scale` 步骤，判定增量差是否超出记录的警戒值（约 2–3 分钟，大头是夹具生成与清理）。
+
+回归层基线也可独立管理：
+
+```bash
+node tools/perf/regression.mjs generate --criterion frameWork            # 首次录制基线
+node tools/perf/regression.mjs check    --criterion frameWork           # 跑会话并判定（未回退自动滚动）
+node tools/perf/regression.mjs reset    --criterion frameWork           # 失效后留痕重设
+node tools/perf/regression.mjs judge    --criterion frameWork --traces run1.json,run2.json,run3.json,run4.json,run5.json
+```
+
+四个子命令共用 `--profile`（默认 dev）、`--fixture`（默认 typical-500）、`--runs`（5–8，默认 5，波动超噪声带自动补采到 8）、`--exe` 与 `--json`；`judge` 用 `--traces` 传入既有 trace（逗号分隔，至少 5 个）而不启动探针。退出码 0 为通过或已录制、1 为回退（回归红，排除基线失效后开跟踪票）、2 为基线失效或测量失败、3 为用法错误。基线文件在 `%LOCALAPPDATA%\Winds\perf-baselines\<夹具>-<profile>-<判据>.json`，只在本地留存。
 
 重判已有 trace 或重跑步骤文件：
 
@@ -90,4 +105,4 @@ node tools/perf/frame-timing.mjs <trace.json> [...] [--criterion <name>] [--runs
 node tools/winds-probe/ui-smoke.mjs --steps <步骤文件> --criterion frameWork
 ```
 
-`frame-timing.mjs` 的 `--criterion` 必须显式传入，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一；`presentInterval` 只作观测，不接受为总判据。不带 `--criterion` 时只打印各口径 p95 与判定并以退出码 2 结束；`--runs` 指定连续判定所需次数（默认 3），`--json` 输出结构化结果；退出码 0 为 `PASS`、1 为 `FAIL`、2 为 `MEASURE-FAIL` 或 `INCOMPLETE`、3 为用法错误。`ui-smoke.mjs` 的其他选项见[探针 README](../../../tools/winds-probe/README.md)，判定引擎在 `scripts/lib/frame-timing.mjs`，自检在 `scripts/selftest.mjs`。
+`frame-timing.mjs` 的 `--criterion` 必须显式传入，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一；`presentInterval` 只作观测，不接受为总判据。不带 `--criterion` 时只打印各口径 p95 与判定并以退出码 2 结束；`--runs` 指定连续判定所需次数（默认 3），`--json` 输出结构化结果；退出码 0 为 `PASS`、1 为 `FAIL`、2 为 `MEASURE-FAIL` 或 `INCOMPLETE`、3 为用法错误。`ui-smoke.mjs` 的其他选项见[探针 README](../../../tools/winds-probe/README.md)，判定引擎在 `scripts/lib/frame-timing.mjs`，两层判定与阈值常量在 `scripts/lib/perf-judge.mjs`，自检在 `scripts/selftest.mjs`。

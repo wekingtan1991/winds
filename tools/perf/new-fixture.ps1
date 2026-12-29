@@ -38,7 +38,7 @@ $MaxEntries = 500
 $ArchMinEntries = 501
 $ArchMaxEntries = 100000
 # Must match ARCH_TIERS.large.count in scripts/lib/perf-judge.mjs.
-$ArchDefaultCount = 50000
+$ArchDefaultCount = 10000
 $ManifestFormat = 1
 # Timestamps are spread over the two years ending at this fixed UTC date,
 # so the fixture does not depend on the generation date.

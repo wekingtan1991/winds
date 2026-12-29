@@ -1048,17 +1048,17 @@ check(
 // --- perf-judge: architecture layer and arch-scale step ----------------------
 {
   const mega = 1048576;
-  const ok = judgeArchIncrement({ smallBytes: 20 * mega, largeBytes: 40 * mega });
-  const red = judgeArchIncrement({ smallBytes: 20 * mega, largeBytes: 120 * mega });
+  const ok = judgeArchIncrement({ smallBytes: 4 * mega, largeBytes: 10 * mega });
+  const red = judgeArchIncrement({ smallBytes: 4 * mega, largeBytes: 30 * mega });
   check(
     'perf-judge: the increment difference judges scale independence',
     ok.verdict === 'SCALE-INDEPENDENT' &&
-      ok.deltaBytes === 20 * mega &&
+      ok.deltaBytes === 6 * mega &&
       red.verdict === 'RED-ARCH' &&
       red.reasons[0].includes('exceeds the warning value') &&
-      ARCH_WARNING_DELTA_BYTES > 0
+      ARCH_WARNING_DELTA_BYTES === 12 * mega
   );
-  const negative = judgeArchIncrement({ smallBytes: 30 * mega, largeBytes: 28 * mega });
+  const negative = judgeArchIncrement({ smallBytes: 10 * mega, largeBytes: 8 * mega });
   check(
     'perf-judge: a negative difference is not a red',
     negative.verdict === 'SCALE-INDEPENDENT' && negative.deltaBytes === -2 * mega
