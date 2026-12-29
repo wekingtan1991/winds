@@ -8,7 +8,7 @@
 
 ## 场景登记表
 
-每行登记一个场景的纯 Rust 测试名、探针步骤文件、承接票与实现状态。测试名统一采用 `scenario_case_<场景标识>_<可观察行为>` 命名，由承接票按登记名实现，并将状态改为“已实现”。功能场景的步骤类型落地前，探针步骤文件列记为“无”。
+每行登记一个场景的纯 Rust 测试名、探针步骤文件、承接票与实现状态。测试名统一采用 `scenario_case_<场景标识>_<可观察行为>` 命名，由承接票按登记名实现，并将状态改为“已实现”。对应场景的探针步骤文件未落地前列记为“无”。
 
 | 场景 | 纯 Rust 测试名 | 探针步骤文件 | 承接票 | 状态 |
 | --- | --- | --- | --- | --- |
@@ -42,9 +42,9 @@
 场景测试按以下约定落地：
 
 - 测试用 `#[test]` 或 `#[gpui_kit::test]` 标注，名称以 `scenario_case_` 开头，放在 `winds-core`、`winds-view-logic` 或宿主 crate；归属按各 crate 职责边界决定。
-- 探针步骤文件在行为步骤类型落地后登记为仓库内相对 `.json` 路径；当前不虚构步骤文件与字段名。
+- 探针步骤文件在对应场景的界面与步骤文件落地时登记为仓库内相对 `.json` 路径；当前不虚构未落地场景的步骤文件与字段名，骨架窗口的示例步骤文件为 `tools/winds-probe/steps/product-skeleton.json`（不对应表中 22 个场景）。
 - 更新（`update`）场景尚未实现，测试名作为验收分母预登记。
-- 步骤格式与检查字段见[帧跟踪](frame-trace.md)；当前已落地的步骤类型为 `frame-timing` 与 `product-window`。
+- 步骤格式与检查字段见[帧跟踪](frame-trace.md)与[窗口探针](../gpui/probe.md)；当前已落地的步骤类型为 `frame-timing`、`product-window` 与 `behavior`。
 
 ## 漂移核对
 
@@ -56,4 +56,4 @@
 
 ## 当前状态
 
-22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee` 与 `refresh` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；功能场景的步骤类型与运行器尚未实现，当前探针支持 `frame-timing` 与 `product-window` 步骤。
+22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee` 与 `refresh` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；当前探针支持 `frame-timing`、`product-window` 与 `behavior` 步骤，各场景的探针步骤文件随对应界面落地后登记。

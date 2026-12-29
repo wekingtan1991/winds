@@ -1,14 +1,14 @@
 # Winds Probe
 
-窗口探针：通过 JSON steps 驱动隔离实例，当前支持 `frame-timing`（帧计时探针）与 `product-window`（真实产品窗口生命周期）步骤。窗口默认不抢焦点，trace 与 summary 写入输出目录；隔离实例正常退出时由应用本体清理测试标识目录，驱动在 `finally` 中兜底清理；截图与像素对照尚未实现。
+窗口探针：通过 JSON steps 驱动隔离实例，当前支持 `frame-timing`（帧计时探针）、`product-window`（真实产品窗口生命周期）与 `behavior`（输入模拟、截图与像素对照）步骤。窗口默认不抢焦点，trace、截图、状态快照与 summary 写入输出目录；隔离实例正常退出时由应用本体清理测试标识目录，驱动在 `finally` 中兜底清理。截图只含 Winds 自己的窗口画面，不截取桌面。
 
 用法：
 
 ```text
-node tools/winds-probe/ui-smoke.mjs --steps <步骤文件> [--criterion <判据>] [--exe <路径>] [--profile dev|quick|release] [--dry-run] [--json]
+node tools/winds-probe/ui-smoke.mjs --steps <步骤文件> [--criterion <判据>] [--exe <路径>] [--profile dev|quick|release] [--update-baseline] [--dry-run] [--json]
 ```
 
-`--criterion` 必须显式传入才能给出总判定，只接受 `frameWork`、`drawDuration`、`dirtyToPresent` 三个判据；`presentInterval` 仅作观测，传入会报错并以退出码 3 结束。不传 `--criterion` 时只打印各口径的 p95 与判定，不给总判定（退出码 2）。`--profile` 选择 cargo 构建 profile（默认 `dev`），`--exe` 直接指定探针程序，`--dry-run` 只打印步骤，`--json` 输出机器可读摘要。
+`--criterion` 必须显式传入才能给出总判定，只接受 `frameWork`、`drawDuration`、`dirtyToPresent` 三个判据；`presentInterval` 仅作观测，传入会报错并以退出码 3 结束。不传 `--criterion` 时只打印各口径的 p95 与判定，不给总判定（退出码 2）。`--profile` 选择 cargo 构建 profile（默认 `dev`），`--exe` 直接指定探针程序，`--update-baseline` 把行为步骤截图记为当前缩放档位的基线文件，`--dry-run` 只打印步骤，`--json` 输出机器可读摘要。
 
 步骤文件（JSON）：
 
@@ -31,19 +31,43 @@ node tools/winds-probe/ui-smoke.mjs --steps <步骤文件> [--criterion <判据>
       "type": "product-window",
       "id": "product-window",
       "holdMs": 2000
+    },
+    {
+      "type": "behavior",
+      "id": "skeleton-behavior",
+      "actions": [
+        { "action": "move", "x": 160, "y": 24 },
+        { "action": "click", "x": 160, "y": 24 },
+        { "action": "key", "key": "ctrl+a" },
+        { "action": "type", "text": "probe" },
+        { "action": "wait", "ms": 100 }
+      ],
+      "runs": 2,
+      "baseline": "tools/winds-probe/baselines/skeleton-window.png",
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": { "status": "项目总数：0" }
+      }
     }
   ]
 }
 ```
 
-- `type`：支持 `frame-timing` 与 `product-window`。
+- `type`：支持 `frame-timing`、`product-window` 与 `behavior`。
 - `id`、`fixture`：小写字母、数字与连字符；`fixture` 为 `%LOCALAPPDATA%\Winds\perf-fixtures` 下的 profile 名，默认 `typical-500`，先用 `tools/perf/new-fixture.ps1` 生成。
-- `runs`：连续运行次数，默认 3，最多 10。
+- `runs`（仅 `frame-timing`）：连续运行次数，默认 3，最多 10。
 - `warmupMs`、`calibrationMs`、`scenarioMs`、`width`、`height`：探针时间线与窗口尺寸，默认 1000 / 2500 / 10000 / 1200 / 800。
 - `active`：布尔值，默认 `false`。为 `true` 时透传 `--probe-active`，使窗口成为活动窗口（`focus:true`）；按 ADR-0006，活动窗口会话属 `MEASURE-FAIL`，只用于停顿来源复测与观测，不作门禁判定，且复测前须确认桌面空闲。
 - `holdMs`（仅 `product-window`）：产品窗口打开后保持到正常退出的毫秒数，默认 2000，范围 1–60000。
-- `outDir`：trace 与 `summary.json` 的输出目录，相对路径按仓库根解析；省略时为 `.scratch/perf-runs/<UTC 时间戳>-<id>`。
+- `actions`（仅 `behavior`）：可选的模拟输入动作数组，字段与 `--test-actions` 动作文件一致（见[测试控制](../../docs/development/gpui/test-controls.md)），1–1000 条；省略时只截图与读状态。
+- `expect`（仅 `behavior`）：可选的状态断言对象，按对象子集匹配 `--test-state` 快照（`window.scaleFactor`、`window.active`、`window.visible`、`window.viewportWidth`、`window.viewportHeight`、`page.breadcrumbs`、`page.columns`、`page.status`），数组与标量须完全相等。
+- `runs`（仅 `behavior`）：启动次数，默认 1，范围 1–10；大于 1 时每次截图都必须与第一次逐像素一致（在 `tolerance` 与 `maxDiffPixels` 内），用于核对同一窗口同一版本两次截图稳定。
+- `baseline`（仅 `behavior`）：基线 PNG 路径（仓库相对路径，须以 `.png` 结尾）；实际读取的基线在扩展名前附加当前 `window.scaleFactor` 标记，例如 `skeleton-window@1.25x.png`，不同 DPI 档位各用各的基线。缺当前档位基线判 `INCOMPLETE`，用 `--update-baseline` 录制；失败时在输出目录写 `runN.diff.png`（红点为差异像素）。
+- `tolerance`、`maxDiffPixels`（仅 `behavior`）：像素判定容差，默认 `0` / `0`；单通道差超过 `tolerance` 的像素计为差异，差异像素数不超过 `maxDiffPixels` 时通过，图像尺寸不同直接失败。`tolerance` 取 0–255 的整数。
+- `outDir`：trace、截图、状态快照与 `summary.json` 的输出目录，相对路径按仓库根解析；省略时为 `.scratch/perf-runs/<UTC 时间戳>-<id>`。
 
-`frame-timing` 的每个 run 以 `winds-test-<名称>-<随机>` 隔离标识启动 `winds --perf-probe`，默认窗口以 `focus:false` 显示而不抢焦点，不截取桌面；每次写出 `runN.json`，实例超时未退出会被强制结束。`product-window` 步骤不启动探针，而是驱动真实产品窗口：首个实例打开窗口并正常退出，同标识二次启动应收单实例锁拦截，另一个标识的实例应能打开自己的窗口，正常退出后应用本体已删除各自标识目录；四项结果均通过时判定 `PASS`，任一失败判定 `FAIL`，不参与 `--criterion`。步骤结束后（无论是否成功）驱动仍清理 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>` 兜底，并写出 `summary.json`。
+`frame-timing` 的每个 run 以 `winds-test-<名称>-<随机>` 隔离标识启动 `winds --perf-probe`，默认窗口以 `focus:false` 显示而不抢焦点，不截取桌面；每次写出 `runN.json`，实例超时未退出会被强制结束。`product-window` 步骤不启动探针，而是驱动真实产品窗口：首个实例打开窗口并正常退出，同标识二次启动应收单实例锁拦截，另一个标识的实例应能打开自己的窗口，正常退出后应用本体已删除各自标识目录；四项结果均通过时判定 `PASS`，任一失败判定 `FAIL`，不参与 `--criterion`。`behavior` 步骤以隔离标识启动产品窗口，传入 `--test-actions`（如有）、`--test-screenshot` 与 `--test-state`，实例在动作完成后经关闭路径退出；输出目录含 `actions.json`、`runN.png`、`runN.state.json`、`summary.json` 与失败的 `runN.diff.png`。截图由 `Window::render_to_image` 只读回 Winds 自身窗口画面，不截取桌面；截图前应用先等待一次已呈现帧（上限 60 ms）。`behavior` 的总判定为 `PASS`、`FAIL` 或 `INCOMPLETE`，不参与 `--criterion`。步骤结束后（无论是否成功）驱动仍清理 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>` 兜底，并写出 `summary.json`。
+
+`tools/winds-probe/steps/product-skeleton.json` 是当前可运行的示例场景步骤文件：包含 `product-window` 与 `behavior` 两步，基线为 `tools/winds-probe/baselines/skeleton-window@1.25x.png`（1.25 缩放档位）。其他缩放档位首次运行时缺基线会以退出码 2 结束，先在该档位加 `--update-baseline` 录制本档基线再运行。多 DPI 档位核对即按目标缩放档位重复这一步。
 
 退出码：0 PASS，1 FAIL，2 MEASURE-FAIL 或 INCOMPLETE，3 用法或步骤错误。

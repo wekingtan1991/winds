@@ -6,7 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 gpui = "=0.3.0"
-gpui-kit = { version = "=1.1.0", features = ["profiler"] }
+gpui-kit = { version = "=1.1.0", features = ["profiler", "test-support"] }
 serde_json = "=1.0.157"
 
 [dev-dependencies]

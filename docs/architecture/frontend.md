@@ -15,7 +15,7 @@
 | `src/frontend/pages/` | 已实现产品窗口根页面 `ProductPage`（单窗格三区骨架） | 页面视图 |
 | `src/frontend/dialogs/` | 占位 | 对话框 |
 | `src/frontend/menus/` | 占位 | 右键菜单与菜单 |
-| `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录与 trace 序列化 | 测试控制钩子与隔离实例 |
+| `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子与隔离实例 |
 | `src/platform/` | 已实现数据目录布局与 Windows 单实例锁 | 平台适配 |
 
 ## 边界

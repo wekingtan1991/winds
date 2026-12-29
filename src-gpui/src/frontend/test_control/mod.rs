@@ -18,6 +18,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 pub mod input;
+pub mod state;
 pub mod trace;
 
 pub use self::input::{TestAction, execute_action, load_actions};

@@ -34,6 +34,23 @@ impl ProductPage {
             status_text,
         }
     }
+
+    /// Returns the displayed page texts as probe state assertions see them.
+    pub fn probe_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "breadcrumbs": self
+                .breadcrumbs
+                .iter()
+                .map(|segment| segment.label.as_str())
+                .collect::<Vec<_>>(),
+            "columns": self
+                .columns
+                .iter()
+                .map(|column| column.label.as_str())
+                .collect::<Vec<_>>(),
+            "status": self.status_text,
+        })
+    }
 }
 
 impl Render for ProductPage {

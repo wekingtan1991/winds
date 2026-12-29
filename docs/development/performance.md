@@ -43,10 +43,10 @@
 
 - `tools/perf/new-fixture.ps1`：确定性生成 typical-500 稀疏文件夹具到 `%LOCALAPPDATA%\Winds\perf-fixtures\typical-500`，只写元数据并校验磁盘占用未增加。
 - `tools/perf/perf-check.ps1`：串起夹具、构建与探针三次运行；`-Criterion` 必选，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一，`presentInterval` 仅作观测且会被拒绝（退出码 2）。
-- `tools/winds-probe/ui-smoke.mjs`：按步骤文件驱动隔离测试实例；当前支持 `frame-timing` 与 `product-window` 步骤，结束时清理该测试标识在 `%APPDATA%\Winds\instances\` 与 `%LOCALAPPDATA%\Winds\instances\` 下的目录。
+- `tools/winds-probe/ui-smoke.mjs`：按步骤文件驱动隔离测试实例；当前支持 `frame-timing`、`product-window` 与 `behavior` 步骤，结束时清理该测试标识在 `%APPDATA%\Winds\instances\` 与 `%LOCALAPPDATA%\Winds\instances\` 下的目录。
 - `tools/perf/frame-timing.mjs`：对已有 trace 打印四种口径的 p95 与判定结果；总判定需要 `--criterion`。
 
-步骤文件格式、trace 字段与命令选项见[帧跟踪](performance/frame-trace.md)。截图、像素对照与其他步骤类型尚未实现。
+步骤文件格式、trace 字段与命令选项见[帧跟踪](performance/frame-trace.md)；行为步骤、窗口截图与像素对照见[窗口探针](gpui/probe.md)。
 
 ## 参考页面
 

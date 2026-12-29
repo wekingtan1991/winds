@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "product-window",
+      "id": "skeleton-window",
+      "holdMs": 1500
+    },
+    {
+      "type": "behavior",
+      "id": "skeleton-behavior",
+      "actions": [
+        { "action": "move", "x": 160, "y": 24 },
+        { "action": "click", "x": 160, "y": 24 },
+        { "action": "key", "key": "ctrl+a" },
+        { "action": "type", "text": "probe" },
+        { "action": "scroll", "x": 400, "y": 300, "dx": 0, "dy": 3, "unit": "line" },
+        { "action": "wait", "ms": 100 }
+      ],
+      "runs": 2,
+      "baseline": "tools/winds-probe/baselines/skeleton-window.png",
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "breadcrumbs": ["此电脑"],
+          "columns": ["名称", "修改日期", "类型", "大小"],
+          "status": "项目总数：0"
+        }
+      }
+    }
+  ]
+}
