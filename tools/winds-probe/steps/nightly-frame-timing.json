@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "frame-timing",
+      "id": "nightly-fps",
+      "fixture": "typical-500",
+      "runs": 3
+    }
+  ]
+}

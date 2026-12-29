@@ -9,7 +9,7 @@
 - 改动前后对照：先运行步骤文件确认当前状态，或对受影响的 `behavior` 步骤用 `--update-baseline` 录制新基线，再复跑确认 `PASS`；像素失败时查看输出目录的 `runN.diff.png`（红点为差异像素）。
 - 多 DPI 档位核对：基线文件按窗口 `window.scaleFactor` 附加 `@<scale>x` 后缀分档保存；每个目标缩放档位首次运行需 `--update-baseline` 录制本档基线，再核对同档位截图 `PASS`。不修改系统缩放设置。
 - 视觉改动需要记录实际完成的验证与遗漏；没有运行探针时不得写成已核对。
-- 性能与帧率：帧率门禁属于 L3 nightly；本地用 `tools/perf/perf-check.ps1` 按[测试分层](../testing.md) 执行。
+- 性能与帧率：帧率判据的判定与硬门禁在本地固定环境执行，本地用 `tools/perf/perf-check.ps1` 按[测试分层](../testing.md) 执行；nightly 只宽松采数，不判红。
 - headless 交互测试不读像素；像素验证走真窗口探针的窗口截图，不用 headless 截图。
 
 ## 当前可以做的验证

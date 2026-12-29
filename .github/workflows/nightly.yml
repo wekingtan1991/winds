@@ -21,7 +21,26 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --workspace
       - run: cargo test --workspace
-      # L3 fps gate, probe suite and cargo audit are added with the probe and perf tickets.
+      # L3 fps observation (ADR-0006): collect traces only, never a verdict.
+      # Runner data is not comparable across machines, so nightly records the
+      # numbers without judging red or opening tracking tickets; the criterion
+      # verdict and the hard gate stay on the local fixed machine
+      # (tools/perf/perf-check.ps1). ui-smoke exits 2 in data-only mode by
+      # design (no verdict given), so exit code 2 counts as success and only
+      # leaves a trace in the run log; other exit codes surface as failures.
+      - name: FPS observation (data only, never a verdict)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1 -Profile typical-500
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/winds-probe/ui-smoke.mjs --steps tools/winds-probe/steps/nightly-frame-timing.json --profile release --json
+          $code = $LASTEXITCODE
+          if ($code -eq 2) {
+            Write-Host "fps observation finished without a verdict by design (ADR-0006: nightly collects data only)."
+            exit 0
+          }
+          exit $code
+      # Probe suite (pixel baselines) and cargo audit are added by their own tickets.
 
   # External links are checked nightly only: failures alert without blocking anyone.
   external-links:

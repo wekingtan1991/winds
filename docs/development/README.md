@@ -133,7 +133,7 @@ node scripts/dev-hold.mjs off
 
 以下能力尚未实现，不要在文档或脚本中当作可用命令使用：
 
-- 性能基线管理与 nightly 的 fps 门禁接入；本地可用 `tools/perf/perf-check.ps1` 执行帧计时检查。
+- 性能基线管理（滚动基线的自动生成与对照）；nightly 已接入 fps 采数观测（不判红），判据判定仍用本地 `tools/perf/perf-check.ps1`。
 - `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
 - 文件操作、右键菜单、导航窗格与多标签页等真实文件管理界面其余部分；GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针、产品窗口宿主、单窗格三区骨架、分页列表与地址栏导航已落地，其余界面随实现票完成。
 
