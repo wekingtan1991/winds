@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use winds_core::contract::{DirTarget, PageRequest, PageResponse};
 
 use crate::cancellation::CancelToken;
-use crate::ports::directory::{DirectoryError, DirectoryPort};
+use crate::ports::directory::{DirectoryError, DirectoryPort, PageObservation};
 
 /// Outcome of one page request issued through [`DirectoryNavigation`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +71,11 @@ impl<P: DirectoryPort> DirectoryNavigation<P> {
         input: &str,
     ) -> Result<winds_core::paths::AddressLocation, DirectoryError> {
         self.port.resolve_address(input)
+    }
+
+    /// Returns the observation of the last completed page, if the port keeps one.
+    pub fn last_page_observation(&self) -> Option<PageObservation> {
+        self.port.last_page_observation()
     }
 
     /// Requests one page for the active navigation.

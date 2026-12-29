@@ -30,11 +30,9 @@ use self::trace::{
 use super::i18n::{Catalogs, SOURCE_LOCALE};
 use super::tables::{ListAnimations, ListTypeLabels, apply_scroll, parse_iso_utc, render_list};
 use super::theme::{Fonts, Palette, load_palette};
-use winds_core::contract::{
-    EntryAttributes, EntryIdIssuer, EntryKind, EntryName, EntryRow, FileEntry, PlaceholderState,
-    RootId,
-};
 use winds_view_logic::window::visible_rows;
+
+use super::tables::FixtureRow;
 
 /// Command-line flag that selects the probe instead of the product window.
 pub const PROBE_FLAG: &str = "--perf-probe";
@@ -244,29 +242,19 @@ fn ensure_fixture_path_under(path: &Path, root: &Path) -> Result<PathBuf, String
 
 // --- the probe view -------------------------------------------------------
 
-fn fixture_rows(entries: &[FixtureEntry]) -> Vec<EntryRow> {
-    let issuer = EntryIdIssuer::new();
-    let root = RootId("fixture".to_owned());
+/// Compacts manifest entries into render rows: names and metadata only.
+///
+/// The probe holds this compact form for the whole fixture the way
+/// `winds-core` holds a snapshot; view-level `EntryRow` values are built for
+/// the visible window only (ADR-0006 architecture layer).
+fn fixture_rows(entries: &[FixtureEntry]) -> Vec<FixtureRow> {
     entries
         .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let name = EntryName::new(entry.name.clone())
-                .or_else(|| EntryName::new(format!("entry-{index}")))
-                .expect("the fallback fixture name is valid");
-            EntryRow::Data(FileEntry {
-                id: issuer.issue_degraded(&root, 0, index as u64),
-                name,
-                kind: if entry.is_dir {
-                    EntryKind::Directory
-                } else {
-                    EntryKind::File
-                },
-                size: if entry.is_dir { None } else { Some(entry.size) },
-                modified: parse_iso_utc(&entry.mtime_utc),
-                attributes: EntryAttributes::default(),
-                placeholder: PlaceholderState::Local,
-            })
+        .map(|entry| FixtureRow {
+            name: entry.name.clone(),
+            is_dir: entry.is_dir,
+            size: if entry.is_dir { None } else { Some(entry.size) },
+            modified: parse_iso_utc(&entry.mtime_utc),
         })
         .collect()
 }
@@ -275,7 +263,7 @@ struct ProbeView {
     started_at: Instant,
     timeline: Timeline,
     window_id: WindowId,
-    entries: Rc<Vec<EntryRow>>,
+    entries: Rc<Vec<FixtureRow>>,
     labels: ListTypeLabels,
     palette: Rc<Palette>,
     fonts: Rc<Fonts>,
@@ -295,7 +283,7 @@ struct ProbeView {
 impl ProbeView {
     fn new(
         setup: Setup,
-        entries: Vec<EntryRow>,
+        entries: Vec<FixtureRow>,
         labels: ListTypeLabels,
         palette: Palette,
         fonts: Fonts,
@@ -366,7 +354,7 @@ impl ProbeView {
 
     fn scene(&self, now: Instant) -> AnyElement {
         render_list(
-            self.entries.as_slice(),
+            &self.entries,
             &self.animations,
             &self.scroll,
             &self.palette,

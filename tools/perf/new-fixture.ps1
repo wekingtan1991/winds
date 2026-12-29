@@ -12,10 +12,17 @@
 # only. The script verifies that the volume's free space did not drop and
 # removes the fixture otherwise: plain SetLength() would allocate real clusters.
 #
+# Profile arch: temporary over-scale fixture for the architecture layer of
+# ADR-0006. It is exempt from the 500-entry default cap (real-machine benchmark
+# exemption), must be generated right before the measurement and removed after
+# it (new-fixture.ps1 -Profile arch -Remove); nothing else may keep it.
+# The default count must match ARCH_TIERS.large.count in
+# scripts/lib/perf-judge.mjs.
+#
 # ASCII only: PS 5.1 reads BOM-less scripts as ANSI (checked by scripts/ps1-ascii.mjs).
 param(
     [string]$Profile = "typical-500",
-    [int]$Count = 500,
+    [int]$Count = 0,
     [int]$Seed = 20261222,
     [switch]$Force,
     [switch]$DryRun,
@@ -27,6 +34,11 @@ $ErrorActionPreference = "Stop"
 
 # Fixtures stay at or below MAX_PAGE_SIZE (winds-core).
 $MaxEntries = 500
+# Temporary benchmark ceiling for the arch profile (ADR-0006 exemption).
+$ArchMinEntries = 501
+$ArchMaxEntries = 100000
+# Must match ARCH_TIERS.large.count in scripts/lib/perf-judge.mjs.
+$ArchDefaultCount = 50000
 $ManifestFormat = 1
 # Timestamps are spread over the two years ending at this fixed UTC date,
 # so the fixture does not depend on the generation date.
@@ -38,17 +50,32 @@ $FreeSpaceAllowance = 256MB
 
 function Write-Usage {
     Write-Output "Usage: new-fixture.ps1 [-Profile typical-500] [-Count 1..$MaxEntries] [-Seed <int>] [-Force] [-DryRun] [-Remove]"
+    Write-Output "       new-fixture.ps1 -Profile arch [-Count $ArchMinEntries..$ArchMaxEntries] [-Seed <int>] [-Force] [-DryRun] [-Remove]"
 }
 
-if ($Profile -ne "typical-500") {
-    Write-Error "Unknown profile '$Profile'. Only 'typical-500' is defined."
+if ($Profile -eq "arch") {
+    if ($Count -eq 0) { $Count = $ArchDefaultCount }
+} elseif ($Count -eq 0) {
+    $Count = $MaxEntries
+}
+
+if ($Profile -ne "typical-500" -and $Profile -ne "arch") {
+    Write-Error "Unknown profile '$Profile'. Only 'typical-500' and 'arch' are defined."
     Write-Usage
     exit 2
 }
-if ($Count -lt 1 -or $Count -gt $MaxEntries) {
-    Write-Error "-Count must be between 1 and $MaxEntries (got $Count)."
-    Write-Usage
-    exit 2
+if ($Profile -eq "arch") {
+    if ($Count -lt $ArchMinEntries -or $Count -gt $ArchMaxEntries) {
+        Write-Error "-Count must be between $ArchMinEntries and $ArchMaxEntries for the arch profile (got $Count)."
+        Write-Usage
+        exit 2
+    }
+} else {
+    if ($Count -lt 1 -or $Count -gt $MaxEntries) {
+        Write-Error "-Count must be between 1 and $MaxEntries (got $Count)."
+        Write-Usage
+        exit 2
+    }
 }
 if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) {
     Write-Error "LOCALAPPDATA is not set; fixtures must live under %LOCALAPPDATA%\Winds\perf-fixtures."

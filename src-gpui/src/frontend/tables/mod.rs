@@ -6,7 +6,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui_kit::{
     AnyElement, Div, Hsla, UniformListScrollHandle, div, point, prelude::*, px, uniform_list,
 };
-use winds_core::contract::{EntryKind, EntryRow, FileEntry};
+use winds_core::contract::{
+    EntryAttributes, EntryIdIssuer, EntryKind, EntryName, EntryRow, FileEntry, PlaceholderState,
+    RootId,
+};
 use winds_view_logic::window::PageWindow;
 
 use super::i18n::Catalogs;
@@ -263,9 +266,48 @@ pub fn apply_scroll(scroll: &UniformListScrollHandle, scroll_y: f32) {
     handle.set_offset(point(px(0.0), px(-clamped)));
 }
 
+/// Compact fixture data the probe list renders from.
+///
+/// This mirrors what `winds-core` keeps in a snapshot: names and metadata for
+/// the whole directory in compact form. `EntryRow` values are built for the
+/// visible range only, so the probe never holds view-level rows for the whole
+/// fixture (ADR-0006 architecture layer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixtureRow {
+    /// Entry name as the manifest lists it.
+    pub name: String,
+    /// Whether the entry is a directory.
+    pub is_dir: bool,
+    /// Size in bytes; `None` for directories.
+    pub size: Option<u64>,
+    /// Modification time; directories may carry one too.
+    pub modified: Option<SystemTime>,
+}
+
+fn fixture_entry_row(rows: &[FixtureRow], index: usize, issuer: &EntryIdIssuer) -> EntryRow {
+    let row = &rows[index];
+    EntryRow::Data(FileEntry {
+        id: issuer.issue_degraded(&RootId("fixture".to_owned()), 0, index as u64),
+        name: EntryName::new(row.name.clone()).unwrap_or_else(|| {
+            EntryName::new(format!("entry-{index}")).expect("the fallback fixture name is valid")
+        }),
+        kind: if row.is_dir {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        },
+        size: if row.is_dir { None } else { row.size },
+        modified: row.modified,
+        attributes: EntryAttributes::default(),
+        placeholder: PlaceholderState::Local,
+    })
+}
+
 /// Renders the probe list: column strip, virtualized fixture rows and status bar.
+///
+/// Only the visible range is turned into `EntryRow` values, one per frame.
 pub fn render_list(
-    entries: &[EntryRow],
+    rows: &Rc<Vec<FixtureRow>>,
     animations: &ListAnimations,
     scroll: &UniformListScrollHandle,
     palette: &Palette,
@@ -301,17 +343,20 @@ pub fn render_list(
                 .bg(with_alpha_factor(palette.accent, 0.35 + 0.65 * pulse)),
         );
 
-    let entries = Rc::new(entries.to_vec());
+    let rows = Rc::clone(rows);
+    let issuer = EntryIdIssuer::new();
     let palette = Rc::new(palette.clone());
     let fonts = Rc::new(fonts.clone());
     let labels = Rc::new(labels.clone());
     let animations = Rc::new(animations.clone());
-    let rows = uniform_list("fixture-list", entries.len(), move |range, _, _| {
+    let total = rows.len();
+    let list = uniform_list("fixture-list", total, move |range, _, _| {
         range
             .map(|index| {
+                let row = fixture_entry_row(&rows, index, &issuer);
                 let enter = animations.enter_alpha(index, now, palette.motion_enter);
                 let selection = animations.selection_alpha(index, now, palette.motion_base);
-                render_entry_row(&entries[index], enter, selection, &palette, &fonts, &labels)
+                render_entry_row(&row, enter, selection, &palette, &fonts, &labels)
             })
             .collect::<Vec<AnyElement>>()
     })
@@ -326,7 +371,7 @@ pub fn render_list(
         .flex_col()
         .bg(canvas)
         .child(header)
-        .child(rows)
+        .child(list)
         .child(status)
         .into_any_element()
 }

@@ -9,6 +9,18 @@ use winds_core::paths::{AddressLocation, PathsError};
 
 use crate::cancellation::CancelToken;
 
+/// Observation of one completed page enumeration.
+///
+/// Diagnostics only: performance tools read it through the probe state and no
+/// verdict is computed from it inside the crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageObservation {
+    /// Wall-clock duration of the enumeration that produced the page.
+    pub duration_ms: u64,
+    /// Total rows the produced page reported for its directory.
+    pub total: u64,
+}
+
 /// Side-effect port for directory navigation: address-bar resolution and
 /// paginated enumeration.
 ///
@@ -33,6 +45,12 @@ pub trait DirectoryPort {
         request: PageRequest,
         cancel: CancelToken,
     ) -> Result<PageResponse, DirectoryError>;
+
+    /// Returns the observation of the last completed page, if the adapter
+    /// keeps one. The default keeps none.
+    fn last_page_observation(&self) -> Option<PageObservation> {
+        None
+    }
 }
 
 /// Errors produced by [`DirectoryPort`].
