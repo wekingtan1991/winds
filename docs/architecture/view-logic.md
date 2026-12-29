@@ -10,10 +10,12 @@
 
 ## 边界
 
+- 显式依赖 `winds-core`，直接复用 `winds_core::contract::EntryId` 作为选区与导航的逻辑标识，不自建最小 trait 或泛型映射层；依赖方向为 `winds-view-logic` → `winds-core`，无环。
 - 不依赖 GPUI、窗口或平台 API；`cargo test -p winds-view-logic` 可脱离窗口直接运行。
-- 过滤、排序与分页的权威实现在 `winds-core`；本 crate 只消费按页数据并计算视图侧纯逻辑。
+- 过滤、排序与分页的权威实现在 `winds-core`；本 crate 只消费按页数据并计算视图侧纯逻辑，不持有全量条目列表，不拼装路径。
+- 键盘导航换算只产出目标行与滚动跟随意图，不直接驱动滚动、焦点或文件系统操作；视图层只持可见窗口。
 - 不写全局可变状态，测试不依赖执行顺序。
 
 ## 当前实现
 
-`crates/winds-view-logic/src/selection.rs` 提供 `VisibleRange::clamp` 与一个占位测试；`crates/winds-view-logic/src/keybinding.rs` 提供键组合规范化、命令意图、冲突检测与默认键表，规则见[快捷键](../design/hotkey.md)。其余模块随实现票补充。
+`crates/winds-view-logic/src/selection.rs` 提供 `VisibleRange::clamp` 与 `SelectionModel`（单选、Shift 连选、Ctrl 隔选、全选标记与排除集合、反选，只保存逻辑标识）；`crates/winds-view-logic/src/navigation.rs` 提供键盘导航目标与滚动跟随意图换算；`crates/winds-view-logic/src/marquee.rs` 提供框选矩形到可见行区间的换算；`crates/winds-view-logic/src/keybinding.rs` 提供键组合规范化、命令意图、冲突检测与默认键表，规则见[快捷键](../design/hotkey.md)。其余模块随实现票补充。

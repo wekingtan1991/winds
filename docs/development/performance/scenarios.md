@@ -14,10 +14,10 @@
 | --- | --- | --- | --- | --- |
 | tabs | `scenario_case_tabs_new_switch_close_preserves_history` | 无 | `WND-61` | 未实现 |
 | split | `scenario_case_split_focus_switch_isolates_selection` | 无 | `WND-62` | 未实现 |
-| keyboard | `scenario_case_keyboard_shift_range_extends_from_anchor` | 无 | `WND-41` | 未实现 |
+| keyboard | `scenario_case_keyboard_shift_range_extends_from_anchor` | 无 | `WND-41` | 已实现 |
 | dragIn | `scenario_case_drag_in_drop_target_validates_payload` | 无 | `WND-69` | 未实现 |
 | dragOut | `scenario_case_drag_out_publishes_hdrop_payload` | 无 | `WND-69` | 未实现 |
-| marquee | `scenario_case_marquee_selects_rows_intersecting_rect` | 无 | `WND-41, WND-70` | 未实现 |
+| marquee | `scenario_case_marquee_selects_rows_intersecting_rect` | 无 | `WND-41, WND-70` | 已实现 |
 | rename | `scenario_case_rename_commits_and_undo_restores` | 无 | `WND-57` | 未实现 |
 | createFolder | `scenario_case_create_folder_registers_undo_transaction` | 无 | `WND-57` | 未实现 |
 | contextMenu | `scenario_case_context_menu_navigates_by_keyboard` | 无 | `WND-44` | 未实现 |
@@ -56,4 +56,4 @@
 
 ## 当前状态
 
-22 个场景的测试名已全部登记为验收分母，状态均为未实现，其中 `update` 标注尚未实现；功能场景的步骤类型与运行器尚未实现，当前探针支持 `frame-timing` 与 `product-window` 步骤。
+22 个场景的测试名已全部登记为验收分母，其中 `keyboard` 与 `marquee` 的纯逻辑测试已实现，其余状态仍为未实现，`update` 标注尚未实现；功能场景的步骤类型与运行器尚未实现，当前探针支持 `frame-timing` 与 `product-window` 步骤。
