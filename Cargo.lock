@@ -8620,6 +8620,8 @@ name = "winds-app"
 version = "0.1.0"
 dependencies = [
  "futures-lite",
+ "thiserror 2.0.23",
+ "winds-core",
 ]
 
 [[package]]
@@ -8627,6 +8629,7 @@ name = "winds-core"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "thiserror 2.0.23",
 ]
 
 [[package]]
