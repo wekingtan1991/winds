@@ -3,7 +3,11 @@
 use std::path::PathBuf;
 
 use winds_core::batch::{BatchCompletion, BatchOutcome, BatchUndoState};
-use winds_core::contract::EntryId;
+use winds_core::contract::{EntryId, EntryIdIssuer, RootId};
+
+fn fixture_id(ordinal: u64) -> EntryId {
+    EntryIdIssuer::new().issue_degraded(&RootId("fixture".to_owned()), 0, ordinal)
+}
 use winds_core::diagnostics::{
     DiagnosedError, DiagnosticContext, MessageKey, UserFacingError, UserFacingSummary,
 };
@@ -132,7 +136,7 @@ fn all_message_keys_exist_in_both_locales() {
 fn partial_batch_carries_success_skip_failure_and_an_undoable_transaction() {
     let mut outcome = BatchOutcome::new();
     for index in 0..100 {
-        let id = EntryId(format!("item-{index}"));
+        let id = fixture_id(index as u64);
         if index == 49 {
             outcome.record_failure(id, MessageKey::OPERATIONS_COPY_FAILED);
         } else if index == 70 {
@@ -155,11 +159,8 @@ fn partial_batch_carries_success_skip_failure_and_an_undoable_transaction() {
 #[test]
 fn undo_degraded_batch_retains_item_lists_and_marks_degraded() {
     let mut outcome = BatchOutcome::new();
-    outcome.record_success(EntryId("item-0".to_owned()), true);
-    outcome.record_failure(
-        EntryId("item-1".to_owned()),
-        MessageKey::OPERATIONS_DELETE_FAILED,
-    );
+    outcome.record_success(fixture_id(0), true);
+    outcome.record_failure(fixture_id(1), MessageKey::OPERATIONS_DELETE_FAILED);
     outcome.mark_undo_degraded();
 
     assert!(outcome.succeeded[0].overwrote);
@@ -172,7 +173,7 @@ fn undo_degraded_batch_retains_item_lists_and_marks_degraded() {
 #[test]
 fn complete_and_empty_batches_report_their_own_completion_status() {
     let mut complete = BatchOutcome::new();
-    complete.record_success(EntryId("item-0".to_owned()), false);
+    complete.record_success(fixture_id(0), false);
     assert_eq!(complete.completion, BatchCompletion::Complete);
     assert_eq!(complete.summary().key(), MessageKey::BATCH_COMPLETED);
 

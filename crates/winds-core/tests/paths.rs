@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use tempfile::tempdir;
-use winds_core::contract::{DirTarget, EntryId};
+use winds_core::contract::DirTarget;
 use winds_core::diagnostics::{DiagnosedError, MessageKey, UserFacingError};
 use winds_core::paths::{
     PathEngine, PathIntent, PathsError, PlaceholderProbe, PlaceholderState, RootId, RootKind,
@@ -174,8 +174,8 @@ fn engine_resolves_logical_entry_and_dir_target_from_registered_real_root() {
         .make_entry_id(&root_id, Path::new("资料").join("说明.txt"))
         .expect("logical id is created");
     assert!(
-        !entry_id.0.contains(dir.path().to_string_lossy().as_ref()),
-        "logical entry id must not carry a path string",
+        !format!("{entry_id:?}").contains(dir.path().to_string_lossy().as_ref()),
+        "logical entry id must not expose a path string in diagnostics",
     );
 
     let resolved = engine
@@ -196,7 +196,10 @@ fn engine_resolves_logical_entry_and_dir_target_from_registered_real_root() {
     );
 
     let from_target = engine
-        .resolve_dir_target(&DirTarget(entry_id.clone()), PathIntent::LocateDirectory)
+        .resolve_dir_target(
+            &DirTarget::new(entry_id.clone()),
+            PathIntent::LocateDirectory,
+        )
         .expect("dir target resolves through the same logical id");
     assert_eq!(from_target, resolved);
 }
@@ -229,24 +232,6 @@ fn engine_rejects_unknown_root_and_out_of_bounds_relative_fragments() {
     assert!(matches!(
         engine.resolve(&root_id, r"..\outside.txt", PathIntent::ReadEntry),
         Err(PathsError::OutOfBounds { .. })
-    ));
-    assert!(matches!(
-        engine.resolve_entry(&EntryId("broken-id".to_owned()), PathIntent::ReadEntry),
-        Err(PathsError::InvalidEntryId { .. })
-    ));
-    assert!(matches!(
-        engine.resolve_entry(
-            &EntryId("18446744073709551615:root-1:file.txt".to_owned()),
-            PathIntent::ReadEntry
-        ),
-        Err(PathsError::InvalidEntryId { .. })
-    ));
-    assert!(matches!(
-        engine.resolve_entry(
-            &EntryId("8:root-999:file.txt".to_owned()),
-            PathIntent::ReadEntry
-        ),
-        Err(PathsError::UnknownRoot { .. })
     ));
 }
 

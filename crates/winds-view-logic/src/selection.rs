@@ -191,13 +191,17 @@ fn remove_id(ids: &mut Vec<EntryId>, id: &EntryId) {
 #[cfg(test)]
 mod tests {
     use super::{SelectionModel, VisibleRange};
-    use winds_core::contract::EntryId;
+    use winds_core::contract::{EntryId, EntryIdIssuer, RootId};
+
+    fn fixture_id(name: &str) -> EntryId {
+        let hash = name.bytes().fold(0xcbf29ce484222325u64, |acc, byte| {
+            (acc ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        EntryIdIssuer::new().issue_degraded(&RootId("fixture".to_owned()), 0, hash)
+    }
 
     fn ids(names: &[&str]) -> Vec<EntryId> {
-        names
-            .iter()
-            .map(|name| EntryId((*name).to_owned()))
-            .collect()
+        names.iter().map(|name| fixture_id(name)).collect()
     }
 
     #[test]
@@ -228,7 +232,7 @@ mod tests {
         }
 
         let mut model = SelectionModel::new();
-        let first = EntryId("entry-1".to_owned());
+        let first = fixture_id("entry-1");
         model.select_one(first.clone());
         assert_logical_set(&model.selected);
         assert_logical_set(&model.excluded);

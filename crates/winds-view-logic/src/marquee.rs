@@ -107,12 +107,19 @@ mod tests {
     use super::{Rect, RowGeometry, rows_intersecting_rect, select_rows_in_rect};
     use crate::keybinding::Modifiers;
     use crate::selection::SelectionModel;
-    use winds_core::contract::EntryId;
+    use winds_core::contract::{EntryId, EntryIdIssuer, RootId};
 
     fn ids(names: &[&str]) -> Vec<EntryId> {
+        let issuer = EntryIdIssuer::new();
+        let root = RootId("fixture".to_owned());
         names
             .iter()
-            .map(|name| EntryId((*name).to_owned()))
+            .map(|name| {
+                let hash = name.bytes().fold(0xcbf29ce484222325u64, |acc, byte| {
+                    (acc ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+                });
+                issuer.issue_degraded(&root, 0, hash)
+            })
             .collect()
     }
 
