@@ -155,6 +155,9 @@ export function scanText(text, { identities = [] } = {}) {
   return hits.sort((a, b) => a.line - b.line || a.column - b.column || a.rule.localeCompare(b.rule));
 }
 
+const DIFF_HEADER = /^diff --git /;
+const OLD_FILE = /^--- /;
+const NEW_FILE = /^\+\+\+ /;
 const HUNK_START = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 
 /**
@@ -167,19 +170,33 @@ export function addedLinesFromDiff(diff) {
   const files = new Map();
   let current;
   let lineNo = 0;
+  let inHunk = false;
+  let awaitingNewFile = false;
   for (const line of diff.split('\n')) {
-    if (line.startsWith('+++ ')) {
+    const hunk = HUNK_START.exec(line);
+    if (DIFF_HEADER.test(line)) {
+      inHunk = false;
+      awaitingNewFile = false;
+      current = undefined;
+    } else if (!inHunk && OLD_FILE.test(line)) {
+      awaitingNewFile = true;
+    } else if (!inHunk && awaitingNewFile && NEW_FILE.test(line)) {
       // `+++ b/path`; git appends a tab to a name that contains spaces.
+      // Only the header pair outside a hunk names a file: inside a hunk,
+      // `+++ ...` is an added content line starting with `++`.
       const name = line.slice(4).trim().replace(/^b\//, '');
       current = name === '/dev/null' ? undefined : name;
       if (current && !files.has(current)) files.set(current, { file: current, lines: [], lineNumbers: [] });
-    } else if (HUNK_START.test(line)) {
-      lineNo = Number(HUNK_START.exec(line)[1]);
-    } else if (current && line.startsWith('+')) {
+      awaitingNewFile = false;
+    } else if (hunk) {
+      inHunk = true;
+      awaitingNewFile = false;
+      lineNo = Number(hunk[1]);
+    } else if (inHunk && current && line.startsWith('+')) {
       const entry = files.get(current);
       entry.lines.push(line.slice(1));
       entry.lineNumbers.push(lineNo++);
-    } else if (current && line.startsWith(' ')) {
+    } else if (inHunk && current && line.startsWith(' ')) {
       lineNo++;
     }
   }
