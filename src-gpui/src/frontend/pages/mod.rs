@@ -7,7 +7,7 @@ use gpui_kit::{
     AnyElement, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Subscription,
     TestSupportExt, UniformListScrollHandle, Window, div, point, prelude::*, px,
 };
-use winds_app::ports::directory::DirectoryPort;
+use winds_app::ports::directory::{DirectoryPort, PageObservation};
 use winds_app::usecases::directory_navigation::{DirectoryNavigation, PageLoad};
 use winds_core::contract::{FilterIntent, PageRequest};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
@@ -138,7 +138,21 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 .map(|column| column.label.as_str())
                 .collect::<Vec<_>>(),
             "status": self.status_text(),
+            "lastLoad": self.navigation.last_page_observation().map(|observation| {
+                serde_json::json!({
+                    "durationMs": observation.duration_ms,
+                    "total": observation.total,
+                })
+            }),
         })
+    }
+
+    /// Whether a page for the current location has been applied, with the total
+    /// it reported and the enumeration observation behind it (when the port
+    /// keeps one). Test-control actions poll this while waiting for a load.
+    pub(crate) fn load_state(&self) -> (bool, usize, Option<PageObservation>) {
+        let observation = self.navigation.last_page_observation();
+        (self.loaded_once, self.window.total(), observation)
     }
 
     /// Snapshot of the loaded page window used by host tests.

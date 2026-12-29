@@ -44,10 +44,11 @@
 | `node scripts/worktree.mjs add <票号> <短名>`、`remove <票号>` | 独立工作树助手：在主仓库兄弟目录建工作树与分支，打印该工作树用的 `CARGO_TARGET_DIR` 与 `WINDS_TEST_ID`；仅主工作树被占用或多窗口手动并行时使用，用完后移除 |
 | `node scripts/pr-merge-gate.mjs <check\|authorize\|review\|merge> …` | 自动合并守门入口：`check <PR号>` 查闸门、`authorize <票号>` 写本地单票授权、`review` 发绑定 head 的评审标记、`merge <PR号>` 验授权与全局锁后执行 squash |
 | `node tools/dev/clean-temp.ps1 [-DryRun]` | 清理 `.scratch/` 一次性产物，保留 README 与 `dev-hold` 暂停标记 |
-| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Criterion frameWork` | 本地性能检查：夹具、构建与三次帧计时探针 |
-| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1` | 生成 typical-500 夹具 |
-| `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` | 按步骤文件驱动隔离探针实例，当前支持 `frame-timing`、`product-window` 与 `behavior` 步骤 |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Layer experience -Criterion frameWork` | 本地性能检查：`-Layer experience\|regression\|arch` 选层；experience 与 regression 层须带 `-Criterion`，regression 层对照本地滚动基线判三态，arch 层临时生成超规模夹具测两档增量并自动清理 |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1` | 生成 typical-500 夹具；`-Profile arch` 生成临时超规模基准夹具，`-Remove` 清理 |
+| `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` | 按步骤文件驱动隔离探针实例，当前支持 `frame-timing`、`product-window`、`behavior` 与 `arch-scale` 步骤 |
 | `node tools/perf/frame-timing.mjs <trace.json…>` | 打印已有 trace 的各口径帧计时判定 |
+| `node tools/perf/regression.mjs <generate\|check\|reset\|judge> --criterion frameWork` | 回归层滚动基线：录制、判定（未回退自动滚动）、留痕重设与重判既有 trace |
 
 ## 按改动运行检查
 
@@ -133,7 +134,7 @@ node scripts/dev-hold.mjs off
 
 以下能力尚未实现，不要在文档或脚本中当作可用命令使用：
 
-- 性能基线管理（滚动基线的自动生成与对照）；nightly 已接入 fps 采数观测（不判红），判据判定仍用本地 `tools/perf/perf-check.ps1`。
+- 回归层滚动基线与架构层两档增量判定已落地（`perf-check.ps1 -Layer`、`tools/perf/regression.mjs`）；跨环境（VM、独立环境）的对照设施仍待后续票。nightly 已接入 fps 采数观测（不判红），判据判定仍用本地 `tools/perf/perf-check.ps1`。
 - `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
 - 文件操作、右键菜单、导航窗格与多标签页等真实文件管理界面其余部分；GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针、产品窗口宿主、单窗格三区骨架、分页列表与地址栏导航已落地，其余界面随实现票完成。
 

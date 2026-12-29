@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Window probe: runs a JSON steps file against isolated instances of winds.
 // Steps file: { "version": 1, "steps": [ ... ] }; step types are
-// "frame-timing", "product-window" and "behavior".
+// "frame-timing", "product-window", "behavior" and "arch-scale".
 // A frame-timing step runs a `winds --perf-probe` build under a generated
 // `winds-test-<...>` identity: it shows its window without taking focus, writes
 // one trace per run and quits by itself. Step fields (defaults in parentheses):
@@ -30,6 +30,15 @@
 // Fields: id ("behavior"), actions (none), expect (none), runs (1), baseline
 // (none), tolerance (0), maxDiffPixels (0), outDir. `--update-baseline`
 // records the first run's screenshot as the baseline file for its scale.
+// An arch-scale step drives the architecture layer of ADR-0006: one real
+// product session opens the small and the over-scale fixture directory in
+// turn (address-bar navigation, wait-loaded markers), the driver samples the
+// process memory during the idle and the settled phases, and the increment
+// difference of the two tiers is judged against the recorded warning value
+// (scripts/lib/perf-judge.mjs). It never takes part in the --criterion
+// verdict. Fields: id ("arch-scale"), outDir; the tier fixtures, the phase
+// durations and the sampling cadence are the recorded decision and are not
+// step fields.
 // Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE / MEASURE-FAIL, 3 usage or step error.
 //
 // Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]
@@ -42,6 +51,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CRITERIA, analyzeTrace, judgeRuns, parseTrace } from '../../scripts/lib/frame-timing.mjs';
+import { ARCH_TIERS, judgeArchIncrement, median } from '../../scripts/lib/perf-judge.mjs';
 import { compareImages, decodePng, diffImage, encodePng } from '../../scripts/lib/pixel-compare.mjs';
 import { formatReportHeader, formatReportNotes, formatReportRow } from '../perf/frame-timing.mjs';
 
@@ -58,6 +68,23 @@ const DEFAULTS = Object.freeze({
 });
 const PRODUCT_DEFAULTS = Object.freeze({ id: 'product-window', holdMs: 2000 });
 const BEHAVIOR_DEFAULTS = Object.freeze({ id: 'behavior', runs: 1, tolerance: 0, maxDiffPixels: 0 });
+// Architecture-layer phase durations in one product session (ADR-0006). The
+// memory sampler takes MEDIAN_SAMPLES readings per phase, MEDIAN_GAP_MS apart.
+const ARCH_DEFAULTS = Object.freeze({
+  id: 'arch-scale',
+  fixtureSmall: ARCH_TIERS.small.fixture,
+  fixtureLarge: ARCH_TIERS.large.fixture,
+  idleMs: 4000,
+  settleMs: 2500,
+  loadSmallMs: 30000,
+  loadLargeMs: 60000,
+});
+const ARCH_IDLE_RANGE = [1000, 30000];
+const ARCH_SETTLE_RANGE = [1000, 10000];
+const ARCH_LOAD_RANGE = [1000, 120000];
+const MEDIAN_SAMPLES = 5;
+const MEDIAN_GAP_MS = 250;
+const LOADED_MARKER = 'winds: page loaded entries=';
 const ACTIVE_FLAG = '--probe-active';
 const TEST_ACTIONS_FLAG = '--test-actions';
 const TEST_SCREENSHOT_FLAG = '--test-screenshot';
@@ -103,11 +130,12 @@ export function loadSteps(path) {
 export function normalizeStep(raw, index) {
   if (raw?.type === 'product-window') return normalizeProductStep(raw, index);
   if (raw?.type === 'behavior') return normalizeBehaviorStep(raw, index);
+  if (raw?.type === 'arch-scale') return normalizeArchStep(raw, index);
   const where = `step ${index + 1}`;
   if (raw?.type !== 'frame-timing') {
     throw new Error(
       `${where}: unsupported step type ${JSON.stringify(raw?.type)}; ` +
-        'only "frame-timing", "product-window" and "behavior" are implemented'
+        'only "frame-timing", "product-window", "behavior" and "arch-scale" are implemented'
     );
   }
   const step = { type: 'frame-timing' };
@@ -146,6 +174,79 @@ function normalizeProductStep(raw, index) {
   step.active = raw.active ?? false;
   step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
   return step;
+}
+
+/** The tiers are a recorded decision: the step cannot point anywhere else. */
+function normalizeArchStep(raw, index) {
+  const where = `step ${index + 1}`;
+  const step = { type: 'arch-scale' };
+  step.id = raw.id === undefined ? ARCH_DEFAULTS.id : raw.id;
+  if (typeof step.id !== 'string' || !ID_PATTERN.test(step.id)) {
+    throw new Error(`${where}: "id" must be lowercase letters, digits and dashes`);
+  }
+  const fixtures = { fixtureSmall: ARCH_TIERS.small.fixture, fixtureLarge: ARCH_TIERS.large.fixture };
+  for (const [key, wanted] of Object.entries(fixtures)) {
+    const value = raw[key] === undefined ? wanted : raw[key];
+    if (value !== wanted) {
+      throw new Error(
+        `${where}: "${key}" must stay ${JSON.stringify(wanted)}; the two tiers are a recorded decision (ADR-0006)`
+      );
+    }
+    step[key] = value;
+  }
+  const ranges = [
+    ['idleMs', ARCH_DEFAULTS.idleMs, ARCH_IDLE_RANGE],
+    ['settleMs', ARCH_DEFAULTS.settleMs, ARCH_SETTLE_RANGE],
+    ['loadSmallMs', ARCH_DEFAULTS.loadSmallMs, ARCH_LOAD_RANGE],
+    ['loadLargeMs', ARCH_DEFAULTS.loadLargeMs, ARCH_LOAD_RANGE],
+  ];
+  for (const [key, fallback, [low, high]] of ranges) {
+    const value = raw[key] === undefined ? fallback : raw[key];
+    if (!Number.isInteger(value) || value < low || value > high) {
+      throw new Error(`${where}: "${key}" must be a whole number from ${low} to ${high}`);
+    }
+    step[key] = value;
+  }
+  step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
+  return step;
+}
+
+/** The simulated input plan of one arch-scale session: idle, then two tiers. */
+export function archActions({ smallPath, largePath, idleMs, settleMs, loadSmallMs, loadLargeMs }) {
+  const navigate = (path) => [
+    { action: 'key', key: 'ctrl+l' },
+    { action: 'type', text: path },
+    { action: 'key', key: 'enter' },
+  ];
+  return [
+    { action: 'wait', ms: idleMs },
+    ...navigate(smallPath),
+    { action: 'wait-loaded', maxMs: loadSmallMs },
+    { action: 'wait', ms: settleMs },
+    ...navigate(largePath),
+    { action: 'wait-loaded', maxMs: loadLargeMs },
+    { action: 'wait', ms: settleMs },
+  ];
+}
+
+/** Parses one `private;working` memory sample line; null when it is not one. */
+export function parseMemorySample(line) {
+  const match = /^(\d+);(\d+)$/.exec(line.trim());
+  if (!match) return null;
+  return { privateBytes: Number(match[1]), workingSetBytes: Number(match[2]) };
+}
+
+/** Parses one wait-loaded marker line; null when it is not one. */
+export function parseLoadedMarker(line) {
+  const match = /^winds: page loaded entries=(\d+) enumerationMs=(\d+)/.exec(line.trim());
+  if (!match) return null;
+  return { total: Number(match[1]), enumerationMs: Number(match[2]) };
+}
+
+/** Median private bytes of a memory batch; null when no sample parsed. */
+export function medianPrivateBytes(samples) {
+  const usable = samples.filter((sample) => sample && Number.isFinite(sample.privateBytes));
+  return usable.length ? median(usable.map((sample) => sample.privateBytes)) : null;
 }
 
 function normalizeBehaviorStep(raw, index) {
@@ -324,6 +425,7 @@ function launchProduct(exe, args, testId, active, timeoutMs) {
     // window must be spawned without windowsHide.
     windowsHide: !active,
   });
+  run.child = child;
   const collect = (chunk) => {
     run.output = (run.output + chunk.toString('utf8')).slice(-4000);
   };
@@ -620,6 +722,224 @@ async function runStep(step, exe, stepsName) {
   return { outDir, testId, runs };
 }
 
+/** The fixture root every perf fixture lives under. */
+export function fixturesRoot() {
+  const localAppData = process.env.LOCALAPPDATA;
+  if (!localAppData) throw new Error('%LOCALAPPDATA% is not set');
+  return join(localAppData, 'Winds', 'perf-fixtures');
+}
+
+/** Entry count of a fixture manifest; the file must exist and carry a count. */
+export function fixtureCount(fixture) {
+  const manifestPath = join(fixturesRoot(), fixture, 'manifest.json');
+  if (!existsSync(manifestPath)) {
+    throw new Error(`the ${fixture} fixture manifest does not exist; generate it with tools/perf/new-fixture.ps1`);
+  }
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (error) {
+    throw new Error(`cannot read the ${fixture} fixture manifest: ${error.message}`);
+  }
+  if (!Number.isInteger(manifest.count) || manifest.count <= 0) {
+    throw new Error(`the ${fixture} fixture manifest has no entry count`);
+  }
+  return manifest.count;
+}
+
+/**
+ * One memory batch: `MEDIAN_SAMPLES` readings `MEDIAN_GAP_MS` apart, taken by
+ * one PowerShell process through its encoded command so no quoting can break.
+ */
+export function sampleMemoryBatch(pid) {
+  const script =
+    `$p = Get-Process -Id ${pid}; $lines = @(); ` +
+    `foreach ($i in 1..${MEDIAN_SAMPLES}) { $p.Refresh(); Start-Sleep -Milliseconds ${MEDIAN_GAP_MS}; ` +
+    `$lines += ('{0};{1}' -f $p.PrivateMemorySize64, $p.WorkingSet64) }; $lines`;
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const result = spawnSync('powershell.exe', ['-NoProfile', '-EncodedCommand', encoded], {
+    encoding: 'utf8',
+    timeout: MEDIAN_SAMPLES * MEDIAN_GAP_MS + 15000,
+    windowsHide: true,
+  });
+  if (result.error) return { samples: [], problem: `cannot run the memory sampler: ${result.error.message}` };
+  const samples = [];
+  for (const line of String(result.stdout ?? '').split(/\r?\n/)) {
+    const sample = parseMemorySample(line);
+    if (sample) samples.push(sample);
+  }
+  if (!samples.length) return { samples, problem: 'the memory sampler returned no readable reading' };
+  return { samples, problem: null };
+}
+
+/** Enumeration milliseconds of the loaded marker for `total`, or null. */
+export function loadedEnumerationMs(output, total) {
+  const match = output.match(new RegExp(`${LOADED_MARKER}${total} enumerationMs=(\\d+)`));
+  return match ? Number(match[1]) : null;
+}
+
+function addMemoryCheck(add, name, batch) {
+  if (batch.problem) {
+    add(name, 'fail', batch.problem);
+    return null;
+  }
+  const middle = medianPrivateBytes(batch.samples);
+  add(name, 'pass', `median ${(middle / 1048576).toFixed(1)} MB over ${batch.samples.length} readings`);
+  return middle;
+}
+
+/**
+ * Runs one arch-scale session: a real product window opens both tier
+ * directories in turn while the driver samples process memory, and the
+ * increment difference is judged (ADR-0006 architecture layer).
+ */
+async function runArchScaleStep(step, exe, stepsName) {
+  const outDir = runFolder(step);
+  mkdirSync(outDir, { recursive: true });
+  const testId = makeTestId(`${stepsName}-${step.id}`);
+  const statePath = join(outDir, 'run1.state.json');
+  rmSync(statePath, { force: true });
+
+  const smallCount = fixtureCount(step.fixtureSmall);
+  const largeCount = fixtureCount(step.fixtureLarge);
+  if (smallCount !== ARCH_TIERS.small.count) {
+    throw new Error(
+      `the ${step.fixtureSmall} fixture holds ${smallCount} entries, the recorded small tier is ${ARCH_TIERS.small.count}; regenerate it with tools/perf/new-fixture.ps1`
+    );
+  }
+  if (largeCount !== ARCH_TIERS.large.count) {
+    throw new Error(
+      `the ${step.fixtureLarge} fixture holds ${largeCount} entries, the recorded large tier is ${ARCH_TIERS.large.count}; generate it with tools/perf/new-fixture.ps1 -Profile arch`
+    );
+  }
+  const root = fixturesRoot();
+  const smallPath = join(root, step.fixtureSmall, 'data');
+  const largePath = join(root, step.fixtureLarge, 'data');
+  const actionsPath = join(outDir, 'actions.json');
+  writeFileSync(
+    actionsPath,
+    `${JSON.stringify({
+      version: 1,
+      actions: archActions({
+        smallPath,
+        largePath,
+        idleMs: step.idleMs,
+        settleMs: step.settleMs,
+        loadSmallMs: step.loadSmallMs,
+        loadLargeMs: step.loadLargeMs,
+      }),
+    })}\n`
+  );
+
+  const timeoutMs = step.idleMs + step.loadSmallMs + step.loadLargeMs + step.settleMs * 2 + 45000;
+  const checks = [];
+  const add = (name, status, detail) => checks.push({ label: name, status, detail });
+  const memory = { base: [], small: [], large: [] };
+  const medians = { base: null, small: null, large: null };
+  const enumeration = { smallMs: null, largeMs: null };
+  let arch = null;
+
+  const run = launchProduct(
+    exe,
+    [TEST_ACTIONS_FLAG, actionsPath, TEST_STATE_FLAG, statePath],
+    testId,
+    false,
+    timeoutMs
+  );
+  try {
+    const opened = await waitForOutput(run, WINDOW_OPENED, timeoutMs);
+    add('window', opened ? 'pass' : 'fail', opened ? 'opened without focus' : 'the window never opened');
+    if (opened) {
+      // Sit inside the idle wait but leave the batch room to finish before
+      // the first navigation starts.
+      await new Promise((resolve) => setTimeout(resolve, Math.max(300, step.idleMs - 2600)));
+      if (!run.done) {
+        const batch = sampleMemoryBatch(run.child.pid);
+        memory.base = batch.samples;
+        medians.base = addMemoryCheck(add, 'memory-base', batch);
+      }
+
+      const smallPrefix = `${LOADED_MARKER}${smallCount} enumerationMs=`;
+      if (await waitForOutput(run, smallPrefix, step.loadSmallMs + step.settleMs + 1000)) {
+        enumeration.smallMs = loadedEnumerationMs(run.output, smallCount);
+        add('loaded-small', 'pass', `enumeration ${enumeration.smallMs ?? '?'} ms`);
+        const batch = sampleMemoryBatch(run.child.pid);
+        memory.small = batch.samples;
+        medians.small = addMemoryCheck(add, 'memory-small', batch);
+      } else {
+        add('loaded-small', 'fail', `the small tier never loaded (${smallCount} entries)`);
+      }
+
+      const largePrefix = `${LOADED_MARKER}${largeCount} enumerationMs=`;
+      if (await waitForOutput(run, largePrefix, step.loadLargeMs + step.settleMs + 1000)) {
+        enumeration.largeMs = loadedEnumerationMs(run.output, largeCount);
+        add('loaded-large', 'pass', `enumeration ${enumeration.largeMs ?? '?'} ms`);
+        const batch = sampleMemoryBatch(run.child.pid);
+        memory.large = batch.samples;
+        medians.large = addMemoryCheck(add, 'memory-large', batch);
+      } else {
+        add('loaded-large', 'fail', `the large tier never loaded (${largeCount} entries)`);
+      }
+    }
+
+    const result = await run.exited;
+    const processOk = !result.timedOut && !result.error && result.code === 0;
+    add(
+      'process',
+      processOk ? 'pass' : 'fail',
+      result.error ?? (result.timedOut ? 'timed out' : `exit ${result.code}`)
+    );
+
+    let state = null;
+    if (existsSync(statePath)) {
+      try {
+        state = JSON.parse(readFileSync(statePath, 'utf8'));
+        add('state-file', 'pass', `written; last load ${state.page?.lastLoad?.total ?? '?'} entries`);
+      } catch (error) {
+        add('state-file', 'fail', `invalid json: ${error.message}`);
+      }
+    } else {
+      add('state-file', 'incomplete', 'the instance wrote no state file: is it a build with the test-control hooks?');
+    }
+
+    if (medians.base !== null && medians.small !== null && medians.large !== null) {
+      const smallIncrement = medians.small - medians.base;
+      const largeIncrement = medians.large - medians.base;
+      arch = judgeArchIncrement({ smallBytes: smallIncrement, largeBytes: largeIncrement });
+      add(
+        'arch',
+        arch.verdict === 'SCALE-INDEPENDENT' ? 'pass' : 'fail',
+        `${arch.verdict}: ${arch.reasons[0]} (small increment ${(smallIncrement / 1048576).toFixed(1)} MB, large increment ${(largeIncrement / 1048576).toFixed(1)} MB)`
+      );
+    }
+
+    const failed = checks.filter((check) => check.status === 'fail');
+    const incomplete = checks.filter((check) => check.status === 'incomplete');
+    const overall = failed.length
+      ? { verdict: 'FAIL', reason: `failed: ${failed.map((check) => check.label).join(', ')}` }
+      : incomplete.length
+        ? { verdict: 'INCOMPLETE', reason: `incomplete: ${incomplete.map((check) => check.label).join(', ')}` }
+        : { verdict: 'PASS', reason: `${checks.length} checks passed` };
+    return {
+      outDir,
+      testId,
+      runs: [
+        {
+          label: 'run1',
+          status: overall.verdict === 'PASS' ? 'pass' : overall.verdict === 'FAIL' ? 'fail' : 'incomplete',
+          checks,
+          memory: { medians, samples: memory },
+          enumeration,
+          arch,
+        },
+      ],
+      overall,
+    };
+  } finally {
+    cleanIdentity(testId);
+  }
+}
+
 // --- entry point -----------------------------------------------------------
 
 export function parseOptions(argv) {
@@ -692,6 +1012,13 @@ export async function main(argv) {
   const exe = locateExe(options.exe, options.profile);
   if (options.dryRun) {
     for (const step of steps) {
+      if (step.type === 'arch-scale') {
+        console.log(
+          `arch-scale ${step.id}: tiers ${step.fixtureSmall} -> ${step.fixtureLarge}, ` +
+            `idle ${step.idleMs} ms, settle ${step.settleMs} ms, -> ${relativeFor(runFolder(step))}`
+        );
+        continue;
+      }
       if (step.type === 'product-window') {
         console.log(
           `product-window ${step.id}${step.active ? ' [active]' : ''}: hold ${step.holdMs} ms, -> ${relativeFor(runFolder(step))}`
@@ -718,6 +1045,14 @@ export async function main(argv) {
 
   const summaries = [];
   for (const step of steps) {
+    if (step.type === 'arch-scale') {
+      const { outDir, testId, runs, overall } = await runArchScaleStep(step, exe, name);
+      const summary = { steps: name, step: { ...step, outDir: relativeFor(outDir) }, testId, runs, overall };
+      writeFileSync(join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
+      summaries.push(summary);
+      if (!options.json) printStep(summary, options.criterion);
+      continue;
+    }
     if (step.type === 'product-window') {
       const { outDir, testId, runs, overall } = await runProductStep(step, exe, name);
       const summary = { steps: name, step: { ...step, outDir: relativeFor(outDir) }, testId, runs, overall };

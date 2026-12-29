@@ -7,6 +7,9 @@
 - 性能按场景与 p95 判定，不用全局均值；连续 3 次达标才算通过。
 - 默认测试夹具为 500 项、动画全开；帧计时判据取帧工作耗时（`frameWork`）p95 ≤ 本机标定刷新周期 + 1 ms，须连续 3 次达标（见 [ADR-0001](../adr/0001-tech-stack.md) 的 spike 验收与 [ADR-0006](../adr/0006-performance-methodology.md) 的测量方法）。
 - 呈现间隔只作观测，不作判据。
+- 回归层按滚动基线判定：同机同夹具同口径的会话（至少 5 次取中位，极差超噪声带补采）与本地基线中位比较，给出回退 / 未回退 / 基线失效三态结论；未回退的会话自动把基线滚动到当前会话，基线失效须重设并留痕，重设期间不判绿也不判红。
+- 架构层按两档规模增量判定：同一产品会话先后打开小档与大档目录，两档内存增量之差超出记录的警戒值即规模无关性被破坏（架构红）。大档夹具临时生成、用完清理；探针不持有全量条目，只持紧凑元数据并为可见窗口构造行数据。
+- 回归容差、架构层档位与内存增量警戒值的取值是 ADR-0006 记录的决定，常量单点定义在 `scripts/lib/perf-judge.mjs`；调整须先修订 ADR 并经用户拍板。
 - 架构红线（分页枚举、视图层只持可见窗口）不因测试夹具规模收窄而取消。
 - 不得修改阈值凑绿：性能预算、回归容差、帧率预算或夹具规模的调整须新 ADR 并经用户拍板（见 ADR-0006 的红灯纪律）。
 
@@ -15,6 +18,7 @@
 - 记录机器、构建 profile、刷新率、电源与后台负载等条件；跨 runner、跨夹具或跨口径的数据不可直接比较。
 - 探针窗口以 `focus:false` 显示，不抢焦点；窗口不可见或获得焦点时该次测量无效。
 - 同机同夹具比较时使用相同构建 profile 与口径；环境、驱动、夹具或口径变化后基线失效，需要重设。
+- 回归层基线按「夹具 - 构建 profile - 判据」分文件存放在 `%LOCALAPPDATA%\Winds\perf-baselines`，记录机器、系统与判定引擎标识，只在本地留存、不进仓库；记录内的历史段保留生成、更新与重设留痕。
 - 夹具只放 `%LOCALAPPDATA%\Winds\perf-fixtures`，不在盘符根手建；清理避开正在运行的构建与测量。
 - 测量结果注明条件与来源；没有记录条件的数据不作为改阈值的依据。
 - 仅修改静态布局、字体、数值格式或文案时默认只核对相关画面，出现性能回归迹象再测量。
@@ -22,6 +26,7 @@
 ## 按改动选择测量
 
 - 修改帧调度、绘制路径、缓存或采样频率等持续开销逻辑时，需要实测并对照改动前后结果。
+- 修改 `winds-core` 的快照存储、条目标识或路径登记等每条目内存结构时，跑一次架构层检查对照两档增量。
 - 性能阈值或夹具变化时，先更新对应 ADR/决策记录，再修改工具；禁止通过修改脚本常数让门禁变绿。
 - 本地快速验证与 nightly/release 的分层见[测试分层](testing.md)。
 
@@ -39,12 +44,13 @@
 
 ## 工具现状
 
-帧计时探针由以下脚本组成：
+帧计时探针与两层判定由以下脚本组成：
 
-- `tools/perf/new-fixture.ps1`：确定性生成 typical-500 稀疏文件夹具到 `%LOCALAPPDATA%\Winds\perf-fixtures\typical-500`，只写元数据并校验磁盘占用未增加。
-- `tools/perf/perf-check.ps1`：串起夹具、构建与探针三次运行；`-Criterion` 必选，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一，`presentInterval` 仅作观测且会被拒绝（退出码 2）。
-- `tools/winds-probe/ui-smoke.mjs`：按步骤文件驱动隔离测试实例；当前支持 `frame-timing`、`product-window` 与 `behavior` 步骤，结束时清理该测试标识在 `%APPDATA%\Winds\instances\` 与 `%LOCALAPPDATA%\Winds\instances\` 下的目录。
+- `tools/perf/new-fixture.ps1`：确定性生成 typical-500 稀疏文件夹具到 `%LOCALAPPDATA%\Winds\perf-fixtures\typical-500`，只写元数据并校验磁盘占用未增加；`-Profile arch` 生成临时超规模基准夹具（豁免规模上限，测完用 `-Remove` 清理）。
+- `tools/perf/perf-check.ps1`：串起夹具、构建与探针运行；`-Layer experience|regression|arch` 选层。experience 与 regression 层 `-Criterion` 必选，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一，`presentInterval` 仅作观测且会被拒绝（退出码 2）；regression 层至少跑 5 次并给出三态回归结论，arch 层不接受 `-Criterion`，自动生成与清理临时大档夹具。
+- `tools/winds-probe/ui-smoke.mjs`：按步骤文件驱动隔离测试实例；当前支持 `frame-timing`、`product-window`、`behavior` 与 `arch-scale` 步骤，结束时清理该测试标识在 `%APPDATA%\Winds\instances\` 与 `%LOCALAPPDATA%\Winds\instances\` 下的目录。
 - `tools/perf/frame-timing.mjs`：对已有 trace 打印四种口径的 p95 与判定结果；总判定需要 `--criterion`。
+- `tools/perf/regression.mjs`：回归层滚动基线的 generate / check / reset / judge 子命令；check 对未回退会话自动滚动基线，reset 在留痕后重设。
 
 步骤文件格式、trace 字段与命令选项见[帧跟踪](performance/frame-trace.md)；行为步骤、窗口截图与像素对照见[窗口探针](gpui/probe.md)。
 

@@ -33,6 +33,23 @@ import {
   TOLERANCE_NS,
 } from './lib/frame-timing.mjs';
 import { checkCatalogs, parseTemplate, RULES as LOCALE_RULES } from './lib/locale-check.mjs';
+import {
+  ARCH_TIERS,
+  ARCH_WARNING_DELTA_BYTES,
+  BASELINE_VERSION,
+  baselineContextProblems,
+  baselineFileStem,
+  createBaseline,
+  judgeArchIncrement,
+  judgeRegression,
+  median,
+  MIN_COMPARE_SAMPLES,
+  NOISE_BAND,
+  relativeRange,
+  REGRESSION_TOLERANCE,
+  sessionUsable,
+  updateBaseline,
+} from './lib/perf-judge.mjs';
 import { findNonAscii } from './lib/ps1-lint.mjs';
 import { checkRegistry, collectRustTests, parseBaseline, parseRegistry } from './lib/scenario-registry.mjs';
 import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.mjs';
@@ -68,9 +85,14 @@ import {
 } from './lib/pr-merge-gate.mjs';
 import {
   JUDGEMENT_CRITERIA,
+  archActions,
   behaviorArgs,
   expectMismatches,
+  loadedEnumerationMs,
+  medianPrivateBytes,
   normalizeStep,
+  parseLoadedMarker,
+  parseMemorySample,
   parseOptions as parseProbeOptions,
   probeArgs,
   productArgs,
@@ -937,6 +959,172 @@ check(
   );
   const update = parseProbeOptions(['--steps', 'steps.json', '--update-baseline']);
   check('winds-probe: --update-baseline is parsed', update.updateBaseline === true);
+}
+
+// --- perf-judge: regression layer (ADR-0006) ---------------------------------
+{
+  const key = { fixture: 'typical-500', count: 500, seed: 20261222, buildProfile: 'dev', criterion: 'frameWork' };
+  const identity = { machine: 'guid-1', os: '10.0.1', arch: 'x64' };
+  const engine = { verdictVersion: 1, traceFormat: 1 };
+  const context = { key, identity, engine };
+  const million = 1e6;
+  const samples = [2.0, 2.1, 2.2, 2.1, 2.0].map((ms) => ms * million);
+  const record = createBaseline({ key, identity, engine, samplesNs: samples, atUtc: '2026-12-29T00:00:00Z', trigger: 'generate' });
+  check(
+    'perf-judge: a baseline record is active and carries the context',
+    record.version === BASELINE_VERSION &&
+      record.status === 'active' &&
+      record.medianNs === 2.1 * million &&
+      record.history.length === 1 &&
+      record.history[0].trigger === 'generate' &&
+      baselineContextProblems(record, context).length === 0 &&
+      baselineFileStem(key) === 'typical-500-dev-frameWork.json'
+  );
+  const stableSession = [2.05, 2.1, 2.15, 2.1, 2.05].map((ms) => ms * million);
+  const stable = judgeRegression({ record, samplesNs: stableSession, context });
+  check(
+    'perf-judge: a session within tolerance is STABLE',
+    stable.verdict === 'STABLE' && stable.deltaRatio !== null && stable.deltaRatio <= REGRESSION_TOLERANCE
+  );
+  const rolled = updateBaseline(record, { samplesNs: stableSession, atUtc: '2026-12-30T00:00:00Z' });
+  check(
+    'perf-judge: a stable session rolls the baseline forward with history',
+    rolled.medianNs === median(stableSession) &&
+      rolled.history.length === 2 &&
+      rolled.history[1].trigger === 'update' &&
+      record.medianNs === 2.1 * million
+  );
+  const regressed = judgeRegression({ record, samplesNs: [3.2, 3.3, 3.4, 3.3, 3.2].map((ms) => ms * million), context });
+  check(
+    'perf-judge: a session beyond tolerance is REGRESSED',
+    regressed.verdict === 'REGRESSED' && regressed.deltaRatio > REGRESSION_TOLERANCE && regressed.reasons[0].includes('above the baseline')
+  );
+  const drifted = { ...context, identity: { ...identity, machine: 'guid-2' } };
+  const invalid = judgeRegression({ record, samplesNs: stableSession, context: drifted });
+  check(
+    'perf-judge: a baseline from another machine is INVALID with reasons',
+    invalid.verdict === 'INVALID' && invalid.reasons.some((reason) => reason.includes('machine'))
+  );
+  const bumpedEngine = { ...context, engine: { verdictVersion: 2, traceFormat: 1 } };
+  check(
+    'perf-judge: an engine version change invalidates the baseline',
+    judgeRegression({ record, samplesNs: stableSession, context: bumpedEngine }).verdict === 'INVALID'
+  );
+  check(
+    'perf-judge: a missing baseline is INVALID',
+    judgeRegression({ record: null, samplesNs: stableSession, context }).verdict === 'INVALID'
+  );
+  check(
+    'perf-judge: fewer than five samples cannot be compared',
+    sessionUsable(stableSession.slice(0, 4)).ok === false && MIN_COMPARE_SAMPLES === 5
+  );
+  const wild = [2.0, 2.1, 2.2, 3.4, 2.1].map((ms) => ms * million);
+  const unstable = judgeRegression({ record, samplesNs: wild, context });
+  check(
+    'perf-judge: a session outside the noise band is MEASURE-FAIL',
+    unstable.verdict === 'MEASURE-FAIL' && relativeRange(wild) > NOISE_BAND && sessionUsable(wild).ok === false
+  );
+  check(
+    'perf-judge: relative range is the spread over the median',
+    Math.abs(relativeRange([100, 110, 100]) - 0.1) < 1e-9
+  );
+  const resetRecord = createBaseline({
+    key,
+    identity,
+    engine,
+    samplesNs: [1.8, 1.9, 1.9, 2.0, 1.9].map((ms) => ms * million),
+    atUtc: '2026-12-31T00:00:00Z',
+    trigger: 'reset',
+    previous: { medianNs: record.medianNs, status: 'active' },
+  });
+  check(
+    'perf-judge: a reset keeps the replaced medians in its history',
+    resetRecord.history[0].trigger === 'reset' &&
+      resetRecord.history[0].previous.medianNs === 2.1 * million &&
+      resetRecord.medianNs === 1.9 * million
+  );
+}
+
+// --- perf-judge: architecture layer and arch-scale step ----------------------
+{
+  const mega = 1048576;
+  const ok = judgeArchIncrement({ smallBytes: 4 * mega, largeBytes: 10 * mega });
+  const red = judgeArchIncrement({ smallBytes: 4 * mega, largeBytes: 30 * mega });
+  check(
+    'perf-judge: the increment difference judges scale independence',
+    ok.verdict === 'SCALE-INDEPENDENT' &&
+      ok.deltaBytes === 6 * mega &&
+      red.verdict === 'RED-ARCH' &&
+      red.reasons[0].includes('exceeds the warning value') &&
+      ARCH_WARNING_DELTA_BYTES === 12 * mega
+  );
+  const negative = judgeArchIncrement({ smallBytes: 10 * mega, largeBytes: 8 * mega });
+  check(
+    'perf-judge: a negative difference is not a red',
+    negative.verdict === 'SCALE-INDEPENDENT' && negative.deltaBytes === -2 * mega
+  );
+  let rejectedArch = false;
+  try {
+    judgeArchIncrement({ smallBytes: NaN, largeBytes: 1 });
+  } catch {
+    rejectedArch = true;
+  }
+  check('perf-judge: non-finite increments are rejected', rejectedArch && ARCH_TIERS.large.count > ARCH_TIERS.small.count);
+
+  const arch = normalizeStep({ type: 'arch-scale' }, 0);
+  let rejectedTiers = 0;
+  for (const raw of [
+    { type: 'arch-scale', fixtureSmall: 'other-500' },
+    { type: 'arch-scale', fixtureLarge: 'arch-99999' },
+    { type: 'arch-scale', idleMs: 0 },
+    { type: 'arch-scale', settleMs: 10001 },
+    { type: 'arch-scale', loadSmallMs: 100 },
+    { type: 'arch-scale', loadLargeMs: 200000 },
+    { type: 'arch-scale', id: 'Bad Id' },
+  ]) {
+    try {
+      normalizeStep(raw, 0);
+    } catch {
+      rejectedTiers += 1;
+    }
+  }
+  check(
+    'winds-probe: arch-scale pins the recorded tiers and rejects overrides',
+    arch.type === 'arch-scale' &&
+      arch.id === 'arch-scale' &&
+      arch.fixtureSmall === ARCH_TIERS.small.fixture &&
+      arch.fixtureLarge === ARCH_TIERS.large.fixture &&
+      arch.idleMs === 4000 &&
+      arch.settleMs === 2500 &&
+      arch.loadSmallMs === 30000 &&
+      arch.loadLargeMs === 60000 &&
+      rejectedTiers === 7
+  );
+  const actions = archActions({ smallPath: 'C:/fx/small/data', largePath: 'C:/fx/arch/data', idleMs: 4000, settleMs: 2500, loadSmallMs: 30000, loadLargeMs: 60000 });
+  check(
+    'winds-probe: the arch session navigates both tiers around wait-loaded',
+    actions.length === 11 &&
+      actions[0].action === 'wait' &&
+      actions[1].action === 'key' &&
+      actions[2].text === 'C:/fx/small/data' &&
+      actions[4].action === 'wait-loaded' &&
+      actions[5].ms === 2500 &&
+      actions[7].text === 'C:/fx/arch/data' &&
+      actions[9].action === 'wait-loaded' &&
+      actions[10].ms === 2500
+  );
+  check(
+    'winds-probe: memory samples and loaded markers parse',
+    parseMemorySample('123456;654321')?.privateBytes === 123456 &&
+      parseMemorySample('123456;654321')?.workingSetBytes === 654321 &&
+      parseMemorySample('garbage') === null &&
+      parseLoadedMarker('winds: page loaded entries=500 enumerationMs=42')?.total === 500 &&
+      parseLoadedMarker('winds: page loaded entries=500 enumerationMs=42')?.enumerationMs === 42 &&
+      parseLoadedMarker('winds: page loaded entries=500') === null &&
+      loadedEnumerationMs('winds: page loaded entries=50000 enumerationMs=1234', 50000) === 1234 &&
+      medianPrivateBytes([{ privateBytes: 1 }, null, { privateBytes: 3 }]) === 2 &&
+      medianPrivateBytes([null]) === null
+  );
 }
 
 // --- external-links engine (no network I/O) ---------------------------------

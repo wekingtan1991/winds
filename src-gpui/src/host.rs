@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds,
-    WindowOptions, px, size,
+    WindowHandle, WindowOptions, px, size,
 };
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
 use winds_core::listing::ListingEngine;
@@ -425,6 +425,23 @@ fn run_window(runtime: WindowRuntime) -> i32 {
                         .await;
                     continue;
                 }
+                if let TestAction::WaitLoaded { max_ms } = action {
+                    match wait_loaded(window, cx, Duration::from_millis(*max_ms)).await {
+                        Ok((total, enumeration_ms)) => {
+                            eprintln!(
+                                "winds: page loaded entries={total} enumerationMs={enumeration_ms}"
+                            );
+                        }
+                        Err(error) => {
+                            eprintln!("winds: {error}");
+                            failure_code.set(EXIT_INVALID);
+                            cx.update(|app| app.quit());
+                            return;
+                        }
+                    }
+                    settle_frame(any_window, cx).await;
+                    continue;
+                }
                 match any_window.update(cx, |_, window, app| execute_action(window, app, action)) {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
@@ -491,6 +508,34 @@ async fn settle_frame(window: AnyWindowHandle, cx: &mut AsyncApp) {
     while !painted.get() && started.elapsed() < FRAME_SETTLE_LIMIT {
         cx.background_executor()
             .timer(Duration::from_millis(2))
+            .await;
+    }
+}
+
+/// Waits until the page of the current location has loaded and returns its
+/// total with the enumeration duration the port observed.
+async fn wait_loaded(
+    window: WindowHandle<ProductPage<EngineDirectoryPort>>,
+    cx: &mut AsyncApp,
+    limit: Duration,
+) -> Result<(usize, u64), String> {
+    let started = std::time::Instant::now();
+    loop {
+        let loaded = window
+            .update(cx, |page, _, _| page.load_state())
+            .map_err(|_| "the window closed before the page loaded".to_owned())?;
+        if loaded.0 {
+            let enumeration_ms = loaded
+                .2
+                .map(|observation| observation.duration_ms)
+                .unwrap_or(0);
+            return Ok((loaded.1, enumeration_ms));
+        }
+        if started.elapsed() >= limit {
+            return Err("the page did not load in time".to_owned());
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
             .await;
     }
 }

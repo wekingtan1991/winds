@@ -119,6 +119,12 @@ pub enum TestAction {
         /// Delay in milliseconds.
         ms: u64,
     },
+    /// Waits until the page of the current location has loaded, bounded by
+    /// `max_ms`. The host reports the loaded total on standard error.
+    WaitLoaded {
+        /// Upper bound for the wait in milliseconds.
+        max_ms: u64,
+    },
 }
 
 /// Reads and parses an actions file. Errors never include the path or raw contents.
@@ -241,6 +247,14 @@ fn parse_action(raw: &Value, index: usize) -> Result<TestAction, String> {
                 .filter(|ms| (1..=MAX_WAIT_MS).contains(ms))
                 .ok_or_else(|| action_error(index, "\"ms\" must be 1 to 60000"))?;
             Ok(TestAction::Wait { ms })
+        }
+        "wait-loaded" => {
+            let max_ms = object
+                .get("maxMs")
+                .and_then(Value::as_u64)
+                .filter(|ms| (1..=MAX_WAIT_MS).contains(ms))
+                .ok_or_else(|| action_error(index, "\"maxMs\" must be 1 to 60000"))?;
+            Ok(TestAction::WaitLoaded { max_ms })
         }
         _ => Err(action_error(index, "unknown action")),
     }
@@ -581,7 +595,7 @@ pub fn execute_action(
                 window.dispatch_keystroke(key, cx);
             }
         }
-        TestAction::Wait { .. } => {}
+        TestAction::Wait { .. } | TestAction::WaitLoaded { .. } => {}
     }
     Ok(())
 }
@@ -606,12 +620,13 @@ mod tests {
                     {"action": "scroll", "x": 7, "y": 8, "dx": 0, "dy": -3, "unit": "line"},
                     {"action": "key", "key": "ctrl+a"},
                     {"action": "type", "text": "季度报表"},
-                    {"action": "wait", "ms": 25}
+                    {"action": "wait", "ms": 25},
+                    {"action": "wait-loaded", "maxMs": 30000}
                 ]
             }"#,
         )
         .expect("all supported actions parse");
-        assert_eq!(actions.len(), 10);
+        assert_eq!(actions.len(), 11);
         assert_eq!(actions[0], TestAction::Move { x: 10.0, y: 20.5 });
         assert!(matches!(
             &actions[1],
@@ -657,6 +672,7 @@ mod tests {
             }
         );
         assert_eq!(actions[9], TestAction::Wait { ms: 25 });
+        assert_eq!(actions[10], TestAction::WaitLoaded { max_ms: 30000 });
     }
 
     #[test]
