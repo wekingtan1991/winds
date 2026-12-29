@@ -405,9 +405,12 @@ check(
 // Lines a commit range added: the input of `secret-scan --diff`.
 const added = addedLinesFromDiff(
   [
-    '+++ b/new.mjs', '@@ -1 +1,2 @@', '-old', '+const a = 2;', '+const b = 3;',
-    '+++ /dev/null', '@@ -1 +0,0 @@', '-removed',
-    '+++ b/two.txt', '@@ -10,0 +11 @@', '+first', '\\ No newline at end of file', '@@ -20,0 +22,2 @@', '+third', '+fourth',
+    'diff --git a/new.mjs b/new.mjs', '--- a/new.mjs', '+++ b/new.mjs',
+    '@@ -1 +1,2 @@', '-old', '+const a = 2;', '+const b = 3;',
+    'diff --git a/old.txt b/old.txt', '--- a/old.txt', '+++ /dev/null',
+    '@@ -1 +0,0 @@', '-removed',
+    'diff --git a/two.txt b/two.txt', '--- a/two.txt', '+++ b/two.txt',
+    '@@ -10,0 +11 @@', '+first', '\\ No newline at end of file', '@@ -20,0 +22,2 @@', '+third', '+fourth',
   ].join('\n')
 );
 check(
@@ -420,9 +423,41 @@ check(
   JSON.stringify(added)
 );
 check('diff: empty diff adds nothing', addedLinesFromDiff('').length === 0);
+const tokenDiff = [
+  'diff --git a/config.env b/config.env', '--- /dev/null', '+++ b/config.env',
+  '@@ -0,0 +1 @@', `+TOKEN=${cat('gh', 'p_', 'A'.repeat(36))}`,
+].join('\n');
+check('diff: a token on an added line is a hit', scanText(addedLinesFromDiff(tokenDiff)[0].text).length === 1);
+// Compares the --diff path against scanning the whole added file: both rule
+// hits and their new-side positions must match, with exactly one source file.
+const diffMatchesFile = (file, lines) => {
+  const expected = scanText(lines.join('\n')).map(({ rule, line, column }) => `${rule}@${line}:${column}`);
+  const sources = addedLinesFromDiff(
+    [
+      `diff --git a/${file} b/${file}`, '--- /dev/null', `+++ b/${file}`,
+      `@@ -0,0 +1,${lines.length} @@`, ...lines.map((line) => `+${line}`),
+    ].join('\n')
+  );
+  const got = sources.flatMap(({ text, lineNumbers }) =>
+    scanText(text).map(({ rule, line, column }) => `${rule}@${lineNumbers[line - 1]}:${column}`)
+  );
+  return sources.length === 1 && sources[0].file === file && JSON.stringify(got) === JSON.stringify(expected);
+};
+const sampleToken = () => `TOKEN=${cat('gh', 'p_', 'A'.repeat(36))}`;
 check(
-  'diff: a token on an added line is a hit',
-  scanText(addedLinesFromDiff(['+++ b/config.env', '@@ -0,0 +1 @@', `+TOKEN=${cat('gh', 'p_', 'A'.repeat(36))}`].join('\n'))[0].text).length === 1
+  'diff: content line ++ /dev/null does not drop subsequent secrets',
+  diffMatchesFile('notes.txt', ['first', '++ /dev/null', sampleToken(), '++ /dev/null'])
+);
+check(
+  'diff: content line ++ <name> keeps attribution and token prefixes inert',
+  diffMatchesFile('notes.txt', [
+    '++ ghost.txt',
+    sampleToken(),
+    '++++ not a header',
+    '@@ -1 +1 @@',
+    'diff --git a/fake b/fake',
+    sampleToken(),
+  ])
 );
 
 // --- git hook helpers -------------------------------------------------------
