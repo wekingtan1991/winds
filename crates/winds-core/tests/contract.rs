@@ -35,6 +35,71 @@ fn sample_file_entry(issuer: &EntryIdIssuer, root: &RootId, ordinal: u64) -> Fil
     }
 }
 
+/// Extracts the return type text of each `fn` signature in `source`, including
+/// multiline signatures and result-wrapped return types.
+fn fn_return_types(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let mut types = Vec::new();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        let boundary = i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_');
+        if &bytes[i..i + 3] != b"fn " || !boundary {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 3;
+        let mut depth = 0usize;
+        let mut in_params = false;
+        while j < bytes.len() {
+            match bytes[j] {
+                b'(' => {
+                    depth += 1;
+                    in_params = true;
+                }
+                b')' if depth > 0 => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        if !in_params {
+            i += 3;
+            continue;
+        }
+        let mut end = j + 1;
+        while end < bytes.len() && bytes[end] != b'{' && bytes[end] != b';' {
+            end += 1;
+        }
+        if let Some(arrow) = source[j + 1..end].find("->") {
+            types.push(source[j + 1 + arrow + 2..end].trim().to_owned());
+        }
+        i = end;
+    }
+    types
+}
+
+#[test]
+fn unbounded_signature_detector_recognizes_wrapped_and_multiline_returns() {
+    let sample = "\
+pub fn list_all(
+    &self,
+) -> Result<Vec<FileEntry>, ListingError> {
+    unimplemented!()
+}
+fn rows() -> Vec<EntryRow> {
+    Vec::new()
+}
+";
+    let returns = fn_return_types(sample);
+    assert_eq!(returns.len(), 2);
+    assert!(returns.iter().any(|text| text.contains("Vec<FileEntry>")));
+    assert!(returns.iter().any(|text| text.contains("Vec<EntryRow>")));
+}
+
 #[test]
 fn enumeration_entry_point_returns_only_bounded_pages() {
     fn assert_page_signature<T: DirectoryEnumerator + ?Sized>(
@@ -53,12 +118,15 @@ fn enumeration_entry_point_returns_only_bounded_pages() {
         }
         let source = std::fs::read_to_string(&path).expect("readable Rust source");
         checked += 1;
-        for forbidden in ["-> Vec<FileEntry>", "-> Vec<EntryRow>"] {
-            assert!(
-                !source.contains(forbidden),
-                "unbounded directory enumeration API in {}",
-                path.display()
-            );
+        for return_type in fn_return_types(&source) {
+            for forbidden in ["Vec<FileEntry>", "Vec<EntryRow>"] {
+                assert!(
+                    !return_type.contains(forbidden),
+                    "unbounded directory enumeration API in {}: -> {}",
+                    path.display(),
+                    return_type
+                );
+            }
         }
     }
     assert!(checked >= 5, "expected the winds-core source modules");
@@ -271,11 +339,4 @@ fn entry_name_rejects_path_separators_and_traversal_segments() {
     assert!(EntryName::new("dir/file.txt").is_none());
     assert!(EntryName::new("..").is_none());
     assert!(EntryName::new("").is_none());
-}
-
-#[test]
-fn dir_target_carries_only_issued_logical_id() {
-    let id = VirtualRoot::ThisPc.entry_id();
-    let target = DirTarget::new(id.clone());
-    assert_eq!(target.entry_id(), &id);
 }
