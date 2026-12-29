@@ -1,8 +1,23 @@
-//! Path parsing and validation errors owned by this module.
+//! Path parsing, normalization, and validation owned by `winds-core`.
+//!
+//! Absolute roots are registered once during backend bootstrap. Callers across
+//! the view boundary supply only logical identifiers or relative fragments; all
+//! path assembly uses `std::path::Path` and `PathBuf` inside this module.
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::contract::{DirTarget, EntryId};
 use crate::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey, UserFacingError};
+
+/// Number of leading components forming an absolute root.
+#[cfg(windows)]
+const ROOT_COMPONENTS: usize = 2;
+/// Number of leading components forming an absolute root.
+#[cfg(not(windows))]
+const ROOT_COMPONENTS: usize = 1;
 
 /// Errors produced while resolving or validating a path.
 #[derive(Debug, Error)]
@@ -31,6 +46,18 @@ pub enum PathsError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
+    /// The logical root identifier has not been registered.
+    #[error("unknown root identifier")]
+    UnknownRoot {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
+    /// The logical entry identifier is malformed or cannot be represented.
+    #[error("invalid entry identifier")]
+    InvalidEntryId {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
 }
 
 impl UserFacingError for PathsError {
@@ -40,6 +67,8 @@ impl UserFacingError for PathsError {
             Self::InvalidDrive { .. } => MessageKey::PATHS_INVALID_DRIVE,
             Self::InvalidUnc { .. } => MessageKey::PATHS_INVALID_UNC,
             Self::ReparsePoint { .. } => MessageKey::PATHS_REPARSE_POINT,
+            Self::UnknownRoot { .. } => MessageKey::PATHS_UNKNOWN_ROOT,
+            Self::InvalidEntryId { .. } => MessageKey::PATHS_INVALID_ENTRY_ID,
         }
     }
 }
@@ -50,7 +79,497 @@ impl DiagnosedError for PathsError {
             Self::OutOfBounds { context }
             | Self::InvalidDrive { context }
             | Self::InvalidUnc { context }
-            | Self::ReparsePoint { context } => context,
+            | Self::ReparsePoint { context }
+            | Self::UnknownRoot { context }
+            | Self::InvalidEntryId { context } => context,
         }
     }
+}
+
+fn out_of_bounds(operation: &'static str, path: &Path) -> PathsError {
+    PathsError::OutOfBounds {
+        context: DiagnosticContext::with_path(operation, path),
+    }
+}
+
+fn invalid_drive(operation: &'static str, path: &Path) -> PathsError {
+    PathsError::InvalidDrive {
+        context: DiagnosticContext::with_path(operation, path),
+    }
+}
+
+#[cfg(windows)]
+fn invalid_unc(operation: &'static str, path: &Path) -> PathsError {
+    PathsError::InvalidUnc {
+        context: DiagnosticContext::with_path(operation, path),
+    }
+}
+
+fn unknown_root(operation: &'static str, path: &Path) -> PathsError {
+    PathsError::UnknownRoot {
+        context: DiagnosticContext::with_path(operation, path),
+    }
+}
+
+fn invalid_entry_id(operation: &'static str, path: &Path) -> PathsError {
+    PathsError::InvalidEntryId {
+        context: DiagnosticContext::with_path(operation, path),
+    }
+}
+
+fn contains_nul(value: &OsStr) -> bool {
+    value.to_string_lossy().contains('\0')
+}
+
+fn validate_name(name: &OsStr, operation: &'static str, path: &Path) -> Result<(), PathsError> {
+    if name.is_empty() || contains_nul(name) {
+        return Err(out_of_bounds(operation, path));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn valid_unc_component(value: &OsStr) -> bool {
+    let text = value.to_string_lossy();
+    !text.is_empty()
+        && text != "."
+        && text != ".."
+        && !text.chars().any(|ch| {
+            matches!(
+                ch,
+                '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+            )
+        })
+}
+
+#[cfg(windows)]
+fn looks_like_unc(path: &Path) -> bool {
+    path.to_string_lossy().starts_with(r"\\")
+}
+
+/// Logical identifier of a root registered inside `winds-core`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RootId(pub String);
+
+/// Classification of an absolute path root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RootKind {
+    /// Windows drive root such as `C:\`; the letter is normalized to uppercase.
+    Drive {
+        /// Uppercase ASCII drive letter.
+        letter: char,
+    },
+    /// UNC root such as `\\文件服务器\共享目录\`.
+    Unc {
+        /// Server or host name.
+        server: String,
+        /// Shared folder name.
+        share: String,
+    },
+    /// POSIX root `/`, produced only on non-Windows hosts.
+    Posix,
+}
+
+impl RootKind {
+    /// Returns the normalized drive letter for drive roots, or `None` otherwise.
+    pub fn drive_letter(&self) -> Option<char> {
+        match self {
+            Self::Drive { letter } => Some(*letter),
+            Self::Unc { .. } | Self::Posix => None,
+        }
+    }
+
+    /// Returns the server and share names for UNC roots, or `None` otherwise.
+    pub fn unc(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Unc { server, share } => Some((server, share)),
+            Self::Drive { .. } | Self::Posix => None,
+        }
+    }
+}
+
+/// Normalized absolute root retained inside the path engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathRoot {
+    kind: RootKind,
+    path: PathBuf,
+}
+
+impl PathRoot {
+    /// Returns the parsed root classification.
+    pub fn kind(&self) -> &RootKind {
+        &self.kind
+    }
+
+    /// Returns the absolute root path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Returns the normalized drive letter when this root is a drive.
+    pub fn drive_letter(&self) -> Option<char> {
+        self.kind.drive_letter()
+    }
+
+    /// Returns the server and share names when this root is a UNC share.
+    pub fn unc(&self) -> Option<(&str, &str)> {
+        self.kind.unc()
+    }
+
+    fn same_root(&self, other: &Self) -> bool {
+        self.path == other.path && self.kind == other.kind
+    }
+}
+
+/// A normalized absolute path together with its registered root and relative path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedPath {
+    root_id: RootId,
+    root_kind: RootKind,
+    absolute: PathBuf,
+    relative: PathBuf,
+}
+
+impl ResolvedPath {
+    /// Returns the logical identifier of the registered root.
+    pub fn root_id(&self) -> &RootId {
+        &self.root_id
+    }
+
+    /// Returns the classification of the registered root.
+    pub fn root_kind(&self) -> &RootKind {
+        &self.root_kind
+    }
+
+    /// Returns the normalized internal absolute path.
+    pub fn absolute(&self) -> &Path {
+        &self.absolute
+    }
+
+    /// Returns the path relative to the registered root.
+    pub fn relative(&self) -> &Path {
+        &self.relative
+    }
+
+    /// Returns the extension of the resolved entry, without the leading dot.
+    pub fn extension(&self) -> Option<&OsStr> {
+        extension(&self.absolute)
+    }
+}
+
+/// On-demand classification of a cloud placeholder entry (see ADR-0002).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceholderState {
+    /// All content is present locally.
+    Local,
+    /// Only metadata is local; content is downloaded on demand with a prompt.
+    OnDemand,
+    /// The platform probe cannot determine the state; mutations stay conservative.
+    Undetermined,
+}
+
+/// Interface slot for the platform-specific placeholder probe.
+///
+/// The probe must classify an entry without hydrating it. Platform-specific
+/// filesystem attributes are supplied by the host capability implementation.
+pub trait PlaceholderProbe {
+    /// Classifies `path` without triggering an on-demand download.
+    fn classify(&self, path: &Path) -> Result<PlaceholderState, PathsError>;
+}
+
+/// Intent carried by a port operation when resolving a logical target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathIntent {
+    /// Locate a directory for enumeration or watching.
+    LocateDirectory,
+    /// Read or open an entry; on-demand placeholders are permitted.
+    ReadEntry,
+    /// Write, rename, or delete an entry; on-demand placeholders are refused.
+    ModifyEntry,
+}
+
+/// Registry of absolute roots and the sole authority for logical-to-path resolution.
+#[derive(Default)]
+pub struct PathEngine {
+    roots: Vec<(RootId, PathRoot)>,
+    probe: Option<Box<dyn PlaceholderProbe + Send + Sync>>,
+}
+
+impl PathEngine {
+    /// Creates an engine with no registered roots and no placeholder probe.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a validated absolute root, returning its logical identifier.
+    ///
+    /// Registering the same root twice is idempotent and returns the original
+    /// identifier. Drive letters are compared case-insensitively.
+    pub fn register_root(&mut self, absolute: impl Into<PathBuf>) -> Result<RootId, PathsError> {
+        let absolute = absolute.into();
+        let root = parse_root(&absolute)?;
+        if let Some((existing_id, _)) = self
+            .roots
+            .iter()
+            .find(|(_, existing)| existing.same_root(&root))
+        {
+            return Ok(existing_id.clone());
+        }
+        let id = RootId(format!("root-{}", self.roots.len() + 1));
+        self.roots.push((id.clone(), root));
+        Ok(id)
+    }
+
+    /// Returns all registered roots in registration order.
+    pub fn roots(&self) -> &[(RootId, PathRoot)] {
+        &self.roots
+    }
+
+    /// Attaches the platform-specific placeholder probe.
+    pub fn set_placeholder_probe(&mut self, probe: Box<dyn PlaceholderProbe + Send + Sync>) {
+        self.probe = Some(probe);
+    }
+
+    /// Creates an opaque logical entry identifier for a root-relative fragment.
+    pub fn make_entry_id(
+        &self,
+        root: &RootId,
+        relative: impl AsRef<Path>,
+    ) -> Result<EntryId, PathsError> {
+        let relative = relative.as_ref();
+        let normalized = normalize_fragment("make_entry_id", relative)?;
+        if !self.roots.iter().any(|(id, _)| id == root) {
+            return Err(unknown_root("make_entry_id", relative));
+        }
+        let text = normalized
+            .to_str()
+            .ok_or_else(|| invalid_entry_id("make_entry_id", relative))?;
+        Ok(EntryId(format!("{}:{}:{}", root.0.len(), root.0, text)))
+    }
+
+    /// Resolves a logical entry identifier against a registered root and intent.
+    pub fn resolve_entry(
+        &self,
+        id: &EntryId,
+        intent: PathIntent,
+    ) -> Result<ResolvedPath, PathsError> {
+        let (root_id, relative) = decode_entry_id(id)?;
+        self.resolve(&root_id, relative, intent)
+    }
+
+    /// Resolves a declared watch/selection target through its logical identifier.
+    pub fn resolve_dir_target(
+        &self,
+        target: &DirTarget,
+        intent: PathIntent,
+    ) -> Result<ResolvedPath, PathsError> {
+        self.resolve_entry(&target.0, intent)
+    }
+
+    /// Resolves a relative fragment under a registered root and validates the intent.
+    pub fn resolve(
+        &self,
+        root: &RootId,
+        relative: impl AsRef<Path>,
+        intent: PathIntent,
+    ) -> Result<ResolvedPath, PathsError> {
+        let relative = relative.as_ref();
+        let (root_id, registered) = self
+            .roots
+            .iter()
+            .find(|(id, _)| id == root)
+            .ok_or_else(|| unknown_root("resolve", relative))?;
+        let normalized_relative = normalize_fragment("resolve", relative)?;
+        let absolute = registered.path.join(&normalized_relative);
+        let state = match &self.probe {
+            Some(probe) => probe.classify(&absolute)?,
+            None => PlaceholderState::Local,
+        };
+        if intent == PathIntent::ModifyEntry
+            && matches!(
+                state,
+                PlaceholderState::OnDemand | PlaceholderState::Undetermined
+            )
+        {
+            return Err(PathsError::ReparsePoint {
+                context: DiagnosticContext::with_path("resolve", &absolute),
+            });
+        }
+        Ok(ResolvedPath {
+            root_id: root_id.clone(),
+            root_kind: registered.kind.clone(),
+            absolute,
+            relative: normalized_relative,
+        })
+    }
+}
+
+fn decode_entry_id(id: &EntryId) -> Result<(RootId, PathBuf), PathsError> {
+    let raw = Path::new(id.0.as_str());
+    let reject = || invalid_entry_id("decode_entry_id", raw);
+    let (length_text, rest) = id.0.split_once(':').ok_or_else(reject)?;
+    let length: usize = length_text.parse().map_err(|_| reject())?;
+    if rest.len() <= length {
+        return Err(reject());
+    }
+    let Some(tail) = rest.get(length..) else {
+        return Err(reject());
+    };
+    let Some(relative) = tail.strip_prefix(':') else {
+        return Err(reject());
+    };
+    let root = &rest[..length];
+    if root.is_empty() {
+        return Err(reject());
+    }
+    Ok((RootId(root.to_owned()), PathBuf::from(relative)))
+}
+
+/// Parses an absolute base path, returning its root classification and normalized path.
+///
+/// The returned path is the full normalized absolute path, such as
+/// `C:\Winds\目录` or `\\文件服务器\共享目录\中文`, not just the volume prefix.
+#[cfg(windows)]
+pub fn parse_root(path: impl AsRef<Path>) -> Result<PathRoot, PathsError> {
+    use std::path::Prefix;
+
+    let input = path.as_ref();
+    const OPERATION: &str = "parse_root";
+    let mut components = input.components();
+    let prefix = match components.next() {
+        Some(Component::Prefix(prefix)) => prefix.kind(),
+        _ => {
+            return Err(if looks_like_unc(input) {
+                invalid_unc(OPERATION, input)
+            } else {
+                invalid_drive(OPERATION, input)
+            });
+        }
+    };
+    let has_root_dir = matches!(components.next(), Some(Component::RootDir));
+    let kind = match prefix {
+        Prefix::Disk(letter) if letter.is_ascii_alphabetic() && has_root_dir => RootKind::Drive {
+            letter: char::from(letter.to_ascii_uppercase()),
+        },
+        Prefix::UNC(server, share)
+            if has_root_dir && valid_unc_component(server) && valid_unc_component(share) =>
+        {
+            RootKind::Unc {
+                server: server.to_string_lossy().into_owned(),
+                share: share.to_string_lossy().into_owned(),
+            }
+        }
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => return Err(invalid_unc(OPERATION, input)),
+        _ => return Err(invalid_drive(OPERATION, input)),
+    };
+    let volume: PathBuf = input.components().take(ROOT_COMPONENTS).collect();
+    let path = normalize_tail(OPERATION, input, &volume)?;
+    Ok(PathRoot { kind, path })
+}
+
+/// Parses an absolute POSIX base path on non-Windows hosts.
+#[cfg(not(windows))]
+pub fn parse_root(path: impl AsRef<Path>) -> Result<PathRoot, PathsError> {
+    let input = path.as_ref();
+    if !matches!(input.components().next(), Some(Component::RootDir)) {
+        return Err(invalid_drive("parse_root", input));
+    }
+    let volume: PathBuf = input.components().take(ROOT_COMPONENTS).collect();
+    let path = normalize_tail("parse_root", input, &volume)?;
+    Ok(PathRoot {
+        kind: RootKind::Posix,
+        path,
+    })
+}
+
+fn normalize_fragment(operation: &'static str, relative: &Path) -> Result<PathBuf, PathsError> {
+    let mut stack: Vec<OsString> = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => {
+                validate_name(name, operation, relative)?;
+                stack.push(name.to_os_string());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if stack.pop().is_none() {
+                    return Err(out_of_bounds(operation, relative));
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => {
+                return Err(out_of_bounds(operation, relative));
+            }
+        }
+    }
+    let mut result = PathBuf::new();
+    for name in stack {
+        result.push(name);
+    }
+    Ok(result)
+}
+
+fn normalize_tail(
+    operation: &'static str,
+    path: &Path,
+    volume: &Path,
+) -> Result<PathBuf, PathsError> {
+    let mut stack: Vec<OsString> = Vec::new();
+    for component in path.components().skip(ROOT_COMPONENTS) {
+        match component {
+            Component::Normal(name) => {
+                validate_name(name, operation, path)?;
+                stack.push(name.to_os_string());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if stack.pop().is_none() {
+                    return Err(out_of_bounds(operation, path));
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => {
+                return Err(out_of_bounds(operation, path));
+            }
+        }
+    }
+    let mut result = volume.to_path_buf();
+    for name in stack {
+        result.push(name);
+    }
+    Ok(result)
+}
+
+/// Normalizes a relative fragment lexically, rejecting rooted or escaping input.
+pub fn normalize_relative(relative: impl AsRef<Path>) -> Result<PathBuf, PathsError> {
+    normalize_fragment("normalize_relative", relative.as_ref())
+}
+
+/// Normalizes an absolute drive or UNC path lexically without touching the filesystem.
+pub fn normalize(path: impl AsRef<Path>) -> Result<PathBuf, PathsError> {
+    Ok(parse_root(path)?.path)
+}
+
+/// Joins a relative fragment onto `base` using `PathBuf` and normalizes the result.
+pub fn join(base: impl AsRef<Path>, relative: impl AsRef<Path>) -> Result<PathBuf, PathsError> {
+    let base = normalize(base)?;
+    let relative = normalize_relative(relative)?;
+    Ok(base.join(relative))
+}
+
+/// Returns the extension of `path` without the leading dot.
+pub fn extension(path: &Path) -> Option<&OsStr> {
+    path.extension()
+}
+
+/// Returns the normalized drive letter, or `None` for a UNC or POSIX root.
+pub fn drive_letter(path: &Path) -> Result<Option<char>, PathsError> {
+    Ok(parse_root(path)?.kind.drive_letter())
+}
+
+/// Returns the `(server, share)` pair, or `None` for a drive or POSIX root.
+pub fn unc_parts(path: &Path) -> Result<Option<(String, String)>, PathsError> {
+    Ok(parse_root(path)?
+        .kind
+        .unc()
+        .map(|(server, share)| (server.to_owned(), share.to_owned())))
 }
