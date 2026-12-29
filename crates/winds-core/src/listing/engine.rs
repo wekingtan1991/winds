@@ -1,0 +1,550 @@
+//! Real filesystem enumeration, sort-key snapshots, and refresh re-enumeration.
+//!
+//! The engine owns a `PathEngine` plus active snapshots keyed by directory target. It
+//! returns only `PageResponse` values through `DirectoryEnumerator`; snapshot
+//! storage and per-entry sort keys stay private to `winds-core`.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
+
+use crate::contract::{
+    DirTarget, DirectoryEnumerator, EntryAttributes, EntryId, EntryIdIssuer, EntryIdStability,
+    EntryKind, EntryName, EntryRow, FileEntry, FileIdentity, FilterIntent, PageCursor, PageRequest,
+    PageResponse, PlaceholderState, RootId, SnapshotId, SortDirection, SortField, SortIntent,
+};
+use crate::diagnostics::{DiagnosedError, DiagnosticContext};
+use crate::listing::ListingError;
+use crate::listing::identity;
+use crate::listing::sort::{SortKey, compare_rows, sort_key_for};
+use crate::paths::{PathEngine, PathIntent, PathsError, ResolvedPath};
+
+/// Default sort intent applied when a page request omits one.
+pub const DEFAULT_SORT: SortIntent = SortIntent {
+    field: SortField::Name,
+    direction: SortDirection::Ascending,
+};
+
+/// Summary of one refresh re-enumeration of a directory target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefreshReport {
+    /// Identifier of the replacement sorted snapshot.
+    pub snapshot: SnapshotId,
+    /// Total data rows in the replacement snapshot.
+    pub total: u64,
+    /// Entries whose identifier did not exist in the previous snapshot.
+    pub added: u64,
+    /// Entries from the previous snapshot that are no longer present.
+    pub removed: u64,
+    /// Entries whose identifier was preserved and whose metadata changed.
+    pub updated: u64,
+    /// Identifier stability guarantee declared for the replacement snapshot.
+    pub id_stability: EntryIdStability,
+}
+
+/// Real directory enumerator implementing the single paged enumeration contract.
+pub struct ListingEngine {
+    paths: PathEngine,
+    store: Mutex<SnapshotStore>,
+}
+
+impl Default for ListingEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ListingEngine {
+    /// Creates an engine with no registered roots.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            paths: PathEngine::new(),
+            store: Mutex::new(SnapshotStore::default()),
+        }
+    }
+
+    /// Registers an absolute root path and returns its logical identifier.
+    pub fn register_root(&mut self, absolute: impl Into<PathBuf>) -> Result<RootId, PathsError> {
+        self.paths.register_root(absolute)
+    }
+
+    /// Mutable access to the path engine for placeholder-probe injection.
+    pub fn path_engine_mut(&mut self) -> &mut PathEngine {
+        &mut self.paths
+    }
+
+    /// Creates a logical directory target for a root-relative path.
+    pub fn directory_target(
+        &self,
+        root: &RootId,
+        relative: impl AsRef<std::path::Path>,
+    ) -> Result<DirTarget, PathsError> {
+        let id = self.paths.make_entry_id(root, relative)?;
+        Ok(DirTarget::new(id))
+    }
+
+    /// Re-enumerates `target` and replaces its active snapshot, preserving ids
+    /// where the filesystem supports persistent identity.
+    ///
+    /// An existing active snapshot keeps its sort intent; without one the
+    /// default sort intent is used. The previous snapshot is invalidated.
+    pub fn refresh(&self, target: &DirTarget) -> Result<RefreshReport, ListingError> {
+        let mut store = self.lock_store();
+        store.refresh(&self.paths, target)
+    }
+
+    fn lock_store(&self) -> MutexGuard<'_, SnapshotStore> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl DirectoryEnumerator for ListingEngine {
+    fn list_page(&self, request: &PageRequest) -> Result<PageResponse, ListingError> {
+        request.validate()?;
+        let mut store = self.lock_store();
+        let FilterIntent::None = request.filter;
+
+        if let Some(snapshot_id) = request.snapshot {
+            let Some(snapshot) = store
+                .snapshots
+                .get(&snapshot_id)
+                .filter(|snapshot| snapshot.target == request.target)
+            else {
+                return store.invalid_snapshot_page(snapshot_id, &request.target);
+            };
+            let snapshot_sort = snapshot.sort;
+            let snapshot_filter = snapshot.filter;
+            if snapshot_filter != request.filter {
+                return store.invalid_snapshot_page(snapshot_id, &request.target);
+            }
+            let effective_sort = request.sort.unwrap_or(snapshot_sort);
+            if effective_sort != snapshot_sort {
+                let new_id = store.resort_snapshot(snapshot_id, effective_sort)?;
+                let resorted = store
+                    .snapshots
+                    .get(&new_id)
+                    .ok_or_else(internal_listing_error)?;
+                return slice_snapshot(resorted, request.start, request.page_size);
+            }
+            return slice_snapshot(snapshot, request.start, request.page_size);
+        }
+
+        let sort = request.sort.unwrap_or(DEFAULT_SORT);
+        let snapshot_id = store.build_fresh(&self.paths, &request.target, sort, request.filter)?;
+        let snapshot = store
+            .snapshots
+            .get(&snapshot_id)
+            .ok_or_else(internal_listing_error)?;
+        slice_snapshot(snapshot, request.start, request.page_size)
+    }
+}
+
+struct Snapshot {
+    id: SnapshotId,
+    target: DirTarget,
+    sort: SortIntent,
+    filter: FilterIntent,
+    id_stability: EntryIdStability,
+    resolved: ResolvedPath,
+    rows: Vec<SnapshotRow>,
+}
+
+struct SnapshotRow {
+    entry: FileEntry,
+    sort_key: SortKey,
+}
+
+#[derive(Default)]
+struct SnapshotStore {
+    active: HashMap<DirTarget, SnapshotId>,
+    snapshots: HashMap<SnapshotId, Snapshot>,
+    entry_paths: HashMap<EntryId, (RootId, PathBuf)>,
+    next_snapshot_id: u64,
+    next_generation: u64,
+}
+
+impl SnapshotStore {
+    fn allocate_id(&mut self) -> SnapshotId {
+        self.next_snapshot_id = self.next_snapshot_id.wrapping_add(1);
+        SnapshotId(self.next_snapshot_id)
+    }
+
+    fn invalid_snapshot_page(
+        &self,
+        snapshot_id: SnapshotId,
+        target: &DirTarget,
+    ) -> Result<PageResponse, ListingError> {
+        let stability = self
+            .active
+            .get(target)
+            .and_then(|id| self.snapshots.get(id))
+            .map(|snapshot| snapshot.id_stability)
+            .unwrap_or(EntryIdStability::ReissuedOnRefresh);
+        let cursor = PageCursor::new(snapshot_id, 0, 0, 0, false);
+        PageResponse::new(Vec::new(), cursor, stability)
+    }
+
+    fn build_fresh(
+        &mut self,
+        paths: &PathEngine,
+        target: &DirTarget,
+        sort: SortIntent,
+        filter: FilterIntent,
+    ) -> Result<SnapshotId, ListingError> {
+        let resolved = resolve_target(&self.entry_paths, paths, target)?;
+        let stable_capable = identity::supports_stable_ids(resolved.root_kind());
+        let raw_entries = read_raw_entries(&resolved, stable_capable)?;
+        let all_stable = stable_capable && raw_entries.iter().all(|entry| entry.identity.is_some());
+        let id_stability = if all_stable {
+            EntryIdStability::Stable
+        } else {
+            EntryIdStability::ReissuedOnRefresh
+        };
+        let generation = self.allocate_generation(all_stable);
+        let mut rows = build_snapshot_rows(resolved.root_id(), raw_entries, all_stable, generation);
+        sort_rows(&mut rows, sort);
+        let id = self.allocate_id();
+        self.replace_snapshot(Snapshot {
+            id,
+            target: target.clone(),
+            sort,
+            filter,
+            id_stability,
+            resolved,
+            rows,
+        });
+        Ok(id)
+    }
+
+    fn resort_snapshot(
+        &mut self,
+        snapshot_id: SnapshotId,
+        new_sort: SortIntent,
+    ) -> Result<SnapshotId, ListingError> {
+        let Some(mut snapshot) = self.snapshots.remove(&snapshot_id) else {
+            return Err(internal_listing_error());
+        };
+        let old_id = snapshot.id;
+        let target = snapshot.target.clone();
+        sort_rows(&mut snapshot.rows, new_sort);
+        let new_id = self.allocate_id();
+        snapshot.id = new_id;
+        snapshot.sort = new_sort;
+        self.snapshots.insert(new_id, snapshot);
+        if let Some(active) = self.active.get_mut(&target)
+            && *active == old_id
+        {
+            *active = new_id;
+        }
+        Ok(new_id)
+    }
+
+    fn refresh(
+        &mut self,
+        paths: &PathEngine,
+        target: &DirTarget,
+    ) -> Result<RefreshReport, ListingError> {
+        let resolved = resolve_target(&self.entry_paths, paths, target)?;
+        let previous = self.active.get(target).and_then(|id| {
+            self.snapshots.get(id).map(|snapshot| {
+                let entries = snapshot
+                    .rows
+                    .iter()
+                    .map(|row| (row.entry.id.token().to_owned(), row.entry.clone()))
+                    .collect::<HashMap<_, _>>();
+                (snapshot.sort, snapshot.filter, entries)
+            })
+        });
+        let (sort, filter, mut old_entries) = match previous {
+            Some((sort, filter, entries)) => (sort, filter, entries),
+            None => (DEFAULT_SORT, FilterIntent::None, HashMap::new()),
+        };
+
+        let stable_capable = identity::supports_stable_ids(resolved.root_kind());
+        let raw_entries = read_raw_entries(&resolved, stable_capable)?;
+        let all_stable = stable_capable && raw_entries.iter().all(|entry| entry.identity.is_some());
+        let id_stability = if all_stable {
+            EntryIdStability::Stable
+        } else {
+            EntryIdStability::ReissuedOnRefresh
+        };
+        let generation = self.allocate_generation(all_stable);
+        let mut rows = build_snapshot_rows(resolved.root_id(), raw_entries, all_stable, generation);
+        sort_rows(&mut rows, sort);
+
+        let mut added = 0u64;
+        let mut updated = 0u64;
+        for row in &rows {
+            match old_entries.remove(row.entry.id.token()) {
+                Some(old_entry) if old_entry != row.entry => updated += 1,
+                Some(_) => {}
+                None => added += 1,
+            }
+        }
+        let removed = old_entries.len() as u64;
+        let total = rows.len() as u64;
+        let id = self.allocate_id();
+        self.replace_snapshot(Snapshot {
+            id,
+            target: target.clone(),
+            sort,
+            filter,
+            id_stability,
+            resolved,
+            rows,
+        });
+        Ok(RefreshReport {
+            snapshot: id,
+            total,
+            added,
+            removed,
+            updated,
+            id_stability,
+        })
+    }
+
+    fn allocate_generation(&mut self, all_stable: bool) -> u64 {
+        if all_stable {
+            return 0;
+        }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.next_generation
+    }
+
+    fn replace_snapshot(&mut self, snapshot: Snapshot) {
+        let id = snapshot.id;
+        if let Some(old_id) = self.active.insert(snapshot.target.clone(), id)
+            && let Some(old) = self.snapshots.remove(&old_id)
+        {
+            for row in &old.rows {
+                self.entry_paths.remove(&row.entry.id);
+            }
+        }
+        let root_id = snapshot.resolved.root_id().clone();
+        let parent_relative = snapshot.resolved.relative().to_path_buf();
+        for row in &snapshot.rows {
+            let relative = parent_relative.join(row.entry.name.as_str());
+            self.entry_paths
+                .insert(row.entry.id.clone(), (root_id.clone(), relative));
+        }
+        self.snapshots.insert(id, snapshot);
+    }
+}
+
+struct RawEntry {
+    name: EntryName,
+    kind: EntryKind,
+    size: Option<u64>,
+    modified: Option<SystemTime>,
+    attributes: EntryAttributes,
+    identity: Option<FileIdentity>,
+}
+
+fn resolve_target(
+    entry_paths: &HashMap<EntryId, (RootId, PathBuf)>,
+    paths: &PathEngine,
+    target: &DirTarget,
+) -> Result<ResolvedPath, ListingError> {
+    if let Some((root_id, relative)) = entry_paths.get(target.entry_id()) {
+        return paths
+            .resolve(root_id, relative, PathIntent::LocateDirectory)
+            .map_err(|error| resolution_failed(&error));
+    }
+    paths
+        .resolve_dir_target(target, PathIntent::LocateDirectory)
+        .map_err(|error| resolution_failed(&error))
+}
+
+fn resolution_failed(error: &PathsError) -> ListingError {
+    let mut context = DiagnosticContext::new("list_page");
+    context.path = error.diagnostic_context().path.clone();
+    ListingError::EnumerationFailed {
+        context,
+        source: io::Error::new(
+            io::ErrorKind::NotFound,
+            "directory target cannot be resolved",
+        ),
+    }
+}
+
+fn internal_listing_error() -> ListingError {
+    ListingError::EnumerationFailed {
+        context: DiagnosticContext::new("list_page"),
+        source: io::Error::other("listing snapshot is unavailable"),
+    }
+}
+
+fn enumeration_failed(path: &std::path::Path, source: io::Error) -> ListingError {
+    ListingError::EnumerationFailed {
+        context: DiagnosticContext::with_path("list_page", path),
+        source,
+    }
+}
+
+fn read_raw_entries(
+    resolved: &ResolvedPath,
+    stable_capable: bool,
+) -> Result<Vec<RawEntry>, ListingError> {
+    let directory = resolved.absolute();
+    let read_dir =
+        std::fs::read_dir(directory).map_err(|source| enumeration_failed(directory, source))?;
+    let mut entries = Vec::new();
+    for item in read_dir {
+        let item = item.map_err(|source| enumeration_failed(directory, source))?;
+        let entry_path = item.path();
+        let name_text = item.file_name().into_string().map_err(|_| {
+            enumeration_failed(
+                &entry_path,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "entry name is not valid Unicode",
+                ),
+            )
+        })?;
+        let name = EntryName::new(name_text).ok_or_else(|| {
+            enumeration_failed(
+                &entry_path,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "entry name is not representable",
+                ),
+            )
+        })?;
+        let metadata = item
+            .metadata()
+            .map_err(|source| enumeration_failed(&entry_path, source))?;
+        let (kind, attributes) = classify_metadata(&metadata);
+        let size = if kind == EntryKind::Directory {
+            None
+        } else {
+            Some(metadata.len())
+        };
+        let modified = metadata.modified().ok();
+        let identity = if stable_capable {
+            identity::probe_file_identity(&entry_path)
+        } else {
+            None
+        };
+        entries.push(RawEntry {
+            name,
+            kind,
+            size,
+            modified,
+            attributes,
+            identity,
+        });
+    }
+    Ok(entries)
+}
+
+#[cfg(windows)]
+fn classify_metadata(metadata: &std::fs::Metadata) -> (EntryKind, EntryAttributes) {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0000_0002;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x0000_0004;
+    const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x0000_0020;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+    let raw = metadata.file_attributes();
+    let reparse_point = raw & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    let kind = if reparse_point {
+        EntryKind::Link
+    } else if metadata.is_dir() {
+        EntryKind::Directory
+    } else {
+        EntryKind::File
+    };
+    let attributes = EntryAttributes {
+        read_only: raw & FILE_ATTRIBUTE_READONLY != 0,
+        hidden: raw & FILE_ATTRIBUTE_HIDDEN != 0,
+        system: raw & FILE_ATTRIBUTE_SYSTEM != 0,
+        archive: raw & FILE_ATTRIBUTE_ARCHIVE != 0,
+        reparse_point,
+    };
+    (kind, attributes)
+}
+
+#[cfg(not(windows))]
+fn classify_metadata(metadata: &std::fs::Metadata) -> (EntryKind, EntryAttributes) {
+    let file_type = metadata.file_type();
+    let reparse_point = file_type.is_symlink();
+    let kind = if reparse_point {
+        EntryKind::Link
+    } else if file_type.is_dir() {
+        EntryKind::Directory
+    } else {
+        EntryKind::File
+    };
+    let attributes = EntryAttributes {
+        reparse_point,
+        ..EntryAttributes::default()
+    };
+    (kind, attributes)
+}
+
+fn build_snapshot_rows(
+    root_id: &RootId,
+    raw_entries: Vec<RawEntry>,
+    all_stable: bool,
+    generation: u64,
+) -> Vec<SnapshotRow> {
+    let issuer = EntryIdIssuer::new();
+    raw_entries
+        .into_iter()
+        .enumerate()
+        .map(|(ordinal, raw)| {
+            let id = match (all_stable, raw.identity) {
+                (true, Some(identity)) => issuer.issue_from_file_identity(root_id, identity),
+                _ => issuer.issue_degraded(root_id, generation, ordinal as u64),
+            };
+            let entry = FileEntry {
+                id,
+                name: raw.name,
+                kind: raw.kind,
+                size: raw.size,
+                modified: raw.modified,
+                attributes: raw.attributes,
+                placeholder: PlaceholderState::Local,
+            };
+            let sort_key = sort_key_for(&entry);
+            SnapshotRow { entry, sort_key }
+        })
+        .collect()
+}
+
+fn sort_rows(rows: &mut [SnapshotRow], sort: SortIntent) {
+    rows.sort_by(|left, right| {
+        compare_rows(
+            &left.sort_key,
+            &left.entry.id,
+            &right.sort_key,
+            &right.entry.id,
+            sort,
+        )
+    });
+}
+
+fn slice_snapshot(
+    snapshot: &Snapshot,
+    start: u64,
+    page_size: usize,
+) -> Result<PageResponse, ListingError> {
+    let total = snapshot.rows.len() as u64;
+    if start > total {
+        return Err(ListingError::PageOutOfRange {
+            context: DiagnosticContext::new("list_page"),
+        });
+    }
+    let end = start.saturating_add(page_size as u64).min(total);
+    let rows = snapshot.rows[start as usize..end as usize]
+        .iter()
+        .map(|row| EntryRow::Data(row.entry.clone()))
+        .collect();
+    let cursor = PageCursor::new(snapshot.id, start, end, total, true);
+    PageResponse::new(rows, cursor, snapshot.id_stability)
+}

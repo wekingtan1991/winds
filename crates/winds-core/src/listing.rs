@@ -1,10 +1,16 @@
-//! Paginated directory enumeration errors owned by this module.
+//! Paginated directory enumeration errors, real enumeration, and sort-key snapshots.
+
+mod engine;
+mod identity;
+mod sort;
 
 use std::io;
 
 use thiserror::Error;
 
 use crate::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey, UserFacingError};
+
+pub use engine::{DEFAULT_SORT, ListingEngine, RefreshReport};
 
 /// Errors produced by paginated enumeration.
 #[derive(Debug, Error)]
