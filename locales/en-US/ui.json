@@ -34,6 +34,8 @@
   "error.paths.invalid_drive": "Invalid drive letter",
   "error.paths.invalid_unc": "Invalid network path format",
   "error.paths.reparse_point": "Placeholder files and reparse points are not permitted",
+  "error.paths.unknown_root": "Unknown root identifier",
+  "error.paths.invalid_entry_id": "Invalid entry identifier",
   "error.batch.completed": "Batch completed",
   "error.batch.partial": "Some items were skipped or failed",
   "error.batch.none": "No items were processed in the batch",

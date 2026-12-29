@@ -16,5 +16,5 @@
 - 不引入 GPUI 或窗口依赖；`cargo test -p winds-core` 必须能脱离窗口直接跑。
 - 文件系统相关测试用真实临时目录；禁止用合成 mock 替代真实 IO 行为。
 - 路径相关逻辑必须有 Windows 真实路径测试（含 UNC 与中文路径）。
-- 当前骨架只有 `contract.rs` 与 `MAX_PAGE_SIZE` 占位；新增逻辑先写测试再实现（全项目规则见 `docs/coding-standards.md` 的「测试组织」）。
+- 当前骨架已有 `contract.rs` 的逻辑标识、`diagnostics` 的诊断上下文与脱敏摘要、`batch` 的跳过并汇总结构、`paths` 的路径引擎，以及 `listing`、`operations`、`undo` 各自的 `thiserror` 错误枚举；新增逻辑先写测试再实现（全项目规则见 `docs/coding-standards.md` 的「测试组织」）。
 - 验证：`cargo test -p winds-core`；或 `node scripts/verify.mjs crates/winds-core/src/<改动文件>`。

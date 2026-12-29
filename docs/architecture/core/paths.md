@@ -16,4 +16,6 @@
 
 ## 当前实现
 
-`crates/winds-core/src/contract.rs` 目前只定义了 `EntryId` 与 `DirTarget` 占位类型；完整路径解析与校验随实现票落地。
+`crates/winds-core/src/paths.rs` 提供 `PathEngine`。`parse_root` 解析盘符与 UNC 并规范化绝对路径，`join`、`normalize` 与 `normalize_relative` 仅通过 `std::path::Path` 与 `PathBuf` 拼装和折叠路径，`extension`、`drive_letter`、`unc_parts` 提供条目属性。越界 `..`、非法盘符与畸形 UNC 返回带内部诊断上下文的 `PathsError`，跨边界只暴露脱敏 locale 键。
+
+后端启动时注册绝对根目录并取得 `RootId`；视图层与端口只传 `EntryId`、`DirTarget`、相对片段与 `PathIntent`。引擎从逻辑标识还原内部路径，并按意图校验占位文件：读取与定位允许按需下载，写入、重命名与删除在占位或状态未定时拒绝。平台专属的占位属性探测由 `PlaceholderProbe` 接口接入，其 Windows 实现随 Windows 专属文件系统能力落地。

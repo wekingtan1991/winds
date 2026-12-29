@@ -34,6 +34,8 @@
   "error.paths.invalid_drive": "盘符无效",
   "error.paths.invalid_unc": "网络路径格式无效",
   "error.paths.reparse_point": "不允许操作占位文件或重解析点",
+  "error.paths.unknown_root": "根目录标识无效",
+  "error.paths.invalid_entry_id": "条目标识无效",
   "error.batch.completed": "批处理已完成",
   "error.batch.partial": "部分项目已跳过或失败",
   "error.batch.none": "批处理未处理任何项目",

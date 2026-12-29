@@ -31,6 +31,8 @@ impl MessageKey {
         Self::PATHS_INVALID_DRIVE,
         Self::PATHS_INVALID_UNC,
         Self::PATHS_REPARSE_POINT,
+        Self::PATHS_UNKNOWN_ROOT,
+        Self::PATHS_INVALID_ENTRY_ID,
         Self::BATCH_COMPLETED,
         Self::BATCH_PARTIAL,
         Self::BATCH_NONE,
@@ -80,6 +82,10 @@ impl MessageKey {
     pub const PATHS_INVALID_UNC: Self = Self("error.paths.invalid_unc");
     /// Locale key for a disallowed placeholder or reparse point.
     pub const PATHS_REPARSE_POINT: Self = Self("error.paths.reparse_point");
+    /// Locale key for an unregistered logical root identifier.
+    pub const PATHS_UNKNOWN_ROOT: Self = Self("error.paths.unknown_root");
+    /// Locale key for a malformed logical entry identifier.
+    pub const PATHS_INVALID_ENTRY_ID: Self = Self("error.paths.invalid_entry_id");
 
     /// Locale key for a fully completed batch.
     pub const BATCH_COMPLETED: Self = Self("error.batch.completed");

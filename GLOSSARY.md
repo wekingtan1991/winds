@@ -8,7 +8,7 @@
 | Operation | 一次用户可感知的文件操作单元（如重命名、删除） |
 | Transaction | Operation 的执行单元；一个 Operation 对应一个 Transaction，两者都可包含多个条目；撤销以 Transaction 为边界 |
 | Undo Scope | 撤销栈的作用域，会话内、每窗口独立，默认深度 20 |
-| 占位文件 | 待定：具体语义随文件操作票拍板后填入 |
+| 占位文件 | 云盘按需文件：本地仅保留元数据与占位属性，内容在访问时按需下载并提示，不做全量解水合（见 [ADR-0002](docs/adr/0002-shell-integration.md) 决策 3） |
 | EntryId | 视图层与 `winds-core` 之间传递的逻辑条目标识，不含路径字符串 |
 | DirTarget | 视图层声明的监听目标，路径解析只在 `winds-core` 完成 |
 | VisibleRange | 视图层持有的可见行窗口，半开区间 `[start, end)` |
