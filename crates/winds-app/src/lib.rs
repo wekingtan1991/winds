@@ -1,20 +1,12 @@
 //! Use-case orchestration and side-effect ports.
 
-/// Side-effect port for shell interactions.
-pub trait ShellPort {}
-
-/// Side-effect port for native dialogs.
-pub trait DialogPort {}
-
-/// Side-effect port for application updates.
-pub trait UpdatePort {}
-
-/// Persistence port for application settings.
-pub trait SettingsStore {}
+pub mod ports;
 
 #[cfg(test)]
 mod tests {
-    use super::{DialogPort, SettingsStore, ShellPort, UpdatePort};
+    use super::ports::{
+        dialog::DialogPort, settings::SettingsStore, shell::ShellPort, update::UpdatePort,
+    };
 
     struct Ports;
 

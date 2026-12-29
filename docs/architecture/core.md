@@ -29,4 +29,4 @@
 
 ## 当前实现
 
-`crates/winds-core` 目前只有 `MAX_PAGE_SIZE` 与 `contract.rs` 的占位类型及基础测试；文件操作与撤销按对应票补齐。
+`crates/winds-core` 已有 `MAX_PAGE_SIZE`、`contract.rs` 的逻辑标识、`diagnostics` 的诊断上下文与脱敏摘要、`batch` 的跳过并汇总结构，以及 `paths`、`listing`、`operations`、`undo` 各自的 `thiserror` 错误枚举；文件操作与撤销的执行逻辑按对应实现补齐。

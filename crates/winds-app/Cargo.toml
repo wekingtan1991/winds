@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+thiserror = "=2.0.23"
+winds-core = { path = "../winds-core" }
 
 [dev-dependencies]
 futures-lite = "=2.7.0"
