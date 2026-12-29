@@ -8,13 +8,13 @@
 
 | 端口 | 用途 | 专属错误枚举 |
 | --- | --- | --- |
-| `DirectoryPort` | 目录分页枚举 | `DirectoryError` |
+| `DirectoryPort` | 目录分页枚举与地址栏文本解析 | `DirectoryError` |
 | `ShellPort` | 外壳交互 | `ShellError` |
 | `DialogPort` | 原生对话框 | `DialogError` |
 | `UpdatePort` | 应用更新 | `UpdateError` |
 | `SettingsStore` | 设置持久化 | `SettingsError` |
 
-`DirectoryPort` 已提供异步方法签名；其余四个端口仍是空 trait 占位，方法签名随对应用例票补齐。新增端口属于架构变化，需要同步核对[编码规范](../coding-standards.md)的“架构红线”与对应 ADR。
+`DirectoryPort` 已提供分页枚举的异步 `list_page` 签名，以及同步的 `resolve_address`（接收地址栏原始输入并返回核心解析的 `AddressLocation`，失败包装为 `DirectoryError::Paths` 并映射脱敏 `MessageKey`）；其余四个端口仍是空 trait 占位，方法签名随对应用例票补齐。新增端口属于架构变化，需要同步核对[编码规范](../coding-standards.md)的“架构红线”与对应 ADR。
 
 ## 边界
 
@@ -25,7 +25,7 @@
 
 ## 导航与枚举用例
 
-`usecases::directory_navigation::DirectoryNavigation` 编排目录导航与分页枚举。用例以泛型参数接受 `DirectoryPort` 实现，由宿主注入具体类型。`DirectoryPort::list_page` 使用原生 AFIT 异步签名，接收 `PageRequest` 与 `CancelToken`，返回 `PageResponse` 或 `DirectoryError`。
+`usecases::directory_navigation::DirectoryNavigation` 编排目录导航、分页枚举与地址解析。用例以泛型参数接受 `DirectoryPort` 实现，由宿主注入具体类型。`DirectoryPort::list_page` 使用原生 AFIT 异步签名，接收 `PageRequest` 与 `CancelToken`，返回 `PageResponse` 或 `DirectoryError`；`DirectoryNavigation::resolve_address` 透传地址栏文本给端口解析，不切换当前导航目录，成功时返回 `AddressLocation`，失败时保持当前目标不变。
 
 导航切换与取消语义：
 

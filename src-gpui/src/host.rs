@@ -11,8 +11,8 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
-use winds_core::contract::DirTarget;
 use winds_core::listing::ListingEngine;
+use winds_core::paths::AddressLocation;
 
 use crate::directory_port::EngineDirectoryPort;
 use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
@@ -245,6 +245,14 @@ pub fn run_product(args: &[String]) -> i32 {
             return EXIT_INVALID;
         }
     };
+    let location = match engine.describe_location(&target) {
+        Ok(location) => location,
+        Err(_) => {
+            eprintln!("winds: cannot describe the start directory");
+            return EXIT_INVALID;
+        }
+    };
+    let home = home_directory();
     let engine = Arc::new(engine);
     let palette = match load_palette() {
         Ok(palette) => palette,
@@ -266,7 +274,8 @@ pub fn run_product(args: &[String]) -> i32 {
         catalogs,
         focus,
         engine,
-        target,
+        home,
+        location,
         exit_after: parsed.exit_after,
         actions,
         capture: WindowCapture {
@@ -283,15 +292,20 @@ fn product_start_directory(dirs: &DataDirs) -> Result<PathBuf, String> {
     if dirs.is_isolated() {
         return Ok(dirs.staging_dir());
     }
-    let directory = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_dir().ok())
-        .ok_or_else(|| "the start directory is unavailable".to_owned())?;
+    let directory = home_directory();
     if !directory.is_dir() {
         return Err("the start directory is unavailable".to_owned());
     }
     Ok(directory)
+}
+
+/// User home directory used as the start directory and for `~` expansion.
+fn home_directory() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// Writes one frame of the window into a PNG file (test-only).
@@ -330,7 +344,8 @@ struct WindowRuntime {
     catalogs: Catalogs,
     focus: bool,
     engine: Arc<ListingEngine>,
-    target: DirTarget,
+    home: PathBuf,
+    location: AddressLocation,
     exit_after: Option<Duration>,
     actions: Option<Vec<TestAction>>,
     capture: WindowCapture,
@@ -343,7 +358,8 @@ fn run_window(runtime: WindowRuntime) -> i32 {
         catalogs,
         focus,
         engine,
-        target,
+        home,
+        location,
         exit_after,
         actions,
         capture,
@@ -370,12 +386,17 @@ fn run_window(runtime: WindowRuntime) -> i32 {
             window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
             ..WindowOptions::default()
         };
-        let opened = cx.open_window(options, move |_window, cx| {
-            let port =
-                EngineDirectoryPort::new(Arc::clone(&engine), cx.background_executor().clone());
+        let opened = cx.open_window(options, move |window, cx| {
+            let port = EngineDirectoryPort::new(
+                Arc::clone(&engine),
+                home.clone(),
+                cx.background_executor().clone(),
+            );
             let navigation = Rc::new(DirectoryNavigation::new(port));
-            navigation.navigate(target.clone());
-            cx.new(|_cx| ProductPage::new(palette, fonts, &catalogs, navigation, target))
+            navigation.navigate(location.target().clone());
+            cx.new(|cx| {
+                ProductPage::new(palette, fonts, &catalogs, navigation, location, window, cx)
+            })
         });
         let WindowCapture { screenshot, state } = capture;
         cx.spawn(async move |cx| {

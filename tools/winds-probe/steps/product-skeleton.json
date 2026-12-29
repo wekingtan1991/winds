@@ -22,8 +22,30 @@
       "expect": {
         "window": { "active": false, "visible": true },
         "page": {
-          "breadcrumbs": ["此电脑"],
+          "breadcrumbs": ["此电脑", "staging"],
+          "addressError": null,
+          "editing": false,
           "columns": ["名称", "修改日期", "类型", "大小"],
+          "status": "项目总数：0"
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "address-bar-behavior",
+      "actions": [
+        { "action": "key", "key": "ctrl+l" },
+        { "action": "type", "text": "relative/path" },
+        { "action": "key", "key": "enter" },
+        { "action": "wait", "ms": 100 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "breadcrumbs": ["此电脑", "staging"],
+          "address": "relative/path",
+          "addressError": "地址栏路径无效",
+          "editing": true,
           "status": "项目总数：0"
         }
       }

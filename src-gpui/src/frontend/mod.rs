@@ -2,6 +2,7 @@
 
 pub mod dialogs;
 pub mod i18n;
+pub mod keys;
 pub mod menus;
 pub mod pages;
 pub mod regions;

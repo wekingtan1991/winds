@@ -5,10 +5,12 @@ use thiserror::Error;
 use winds_core::contract::{PageRequest, PageResponse};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
 use winds_core::listing::ListingError;
+use winds_core::paths::{AddressLocation, PathsError};
 
 use crate::cancellation::CancelToken;
 
-/// Side-effect port for paginated directory enumeration.
+/// Side-effect port for directory navigation: address-bar resolution and
+/// paginated enumeration.
 ///
 /// Host implementations are responsible for running the synchronous
 /// `winds-core` enumerator on a background executor. Once `cancel` is
@@ -16,6 +18,12 @@ use crate::cancellation::CancelToken;
 /// producing a page.
 #[allow(async_fn_in_trait)]
 pub trait DirectoryPort {
+    /// Resolves address-bar text into a navigable location.
+    ///
+    /// Resolution is pure path logic in the host adapter; `input` is the raw
+    /// text typed into the address bar and no path string leaves this port.
+    fn resolve_address(&self, input: &str) -> Result<AddressLocation, DirectoryError>;
+
     /// Returns one bounded page for `request`.
     ///
     /// Implementations check `cancel` before producing the page and return
@@ -35,6 +43,9 @@ pub enum DirectoryError {
     /// The underlying core enumeration failed.
     #[error(transparent)]
     Listing(#[from] ListingError),
+    /// Address-bar input could not be resolved to an absolute directory path.
+    #[error(transparent)]
+    Paths(#[from] PathsError),
     /// The request was cancelled before a page was produced.
     #[error("directory enumeration cancelled")]
     Cancelled,
@@ -44,6 +55,7 @@ impl UserFacingError for DirectoryError {
     fn message_key(&self) -> MessageKey {
         match self {
             Self::Listing(error) => error.message_key(),
+            Self::Paths(error) => error.message_key(),
             Self::Cancelled => MessageKey::LISTING_CANCELLED,
         }
     }
@@ -53,6 +65,7 @@ impl UserFacingError for DirectoryError {
 mod tests {
     use winds_core::diagnostics::{DiagnosticContext, MessageKey, UserFacingError};
     use winds_core::listing::ListingError;
+    use winds_core::paths::PathsError;
 
     use super::DirectoryError;
 
@@ -69,6 +82,14 @@ mod tests {
         assert_eq!(
             listing.user_summary().key(),
             MessageKey::LISTING_PAGE_TOO_LARGE
+        );
+
+        let address = DirectoryError::from(PathsError::InvalidAddress {
+            context: DiagnosticContext::new("test"),
+        });
+        assert_eq!(
+            address.user_summary().key(),
+            MessageKey::PATHS_INVALID_ADDRESS
         );
     }
 }

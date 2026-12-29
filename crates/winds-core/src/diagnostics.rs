@@ -34,6 +34,7 @@ impl MessageKey {
         Self::PATHS_REPARSE_POINT,
         Self::PATHS_UNKNOWN_ROOT,
         Self::PATHS_INVALID_ENTRY_ID,
+        Self::PATHS_INVALID_ADDRESS,
         Self::BATCH_COMPLETED,
         Self::BATCH_PARTIAL,
         Self::BATCH_NONE,
@@ -89,6 +90,8 @@ impl MessageKey {
     pub const PATHS_UNKNOWN_ROOT: Self = Self("error.paths.unknown_root");
     /// Locale key for a malformed logical entry identifier.
     pub const PATHS_INVALID_ENTRY_ID: Self = Self("error.paths.invalid_entry_id");
+    /// Locale key for address-bar input that is not an absolute path.
+    pub const PATHS_INVALID_ADDRESS: Self = Self("error.paths.invalid_address");
 
     /// Locale key for a fully completed batch.
     pub const BATCH_COMPLETED: Self = Self("error.batch.completed");

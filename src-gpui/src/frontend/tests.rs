@@ -17,10 +17,12 @@ use winds_app::cancellation::CancelToken;
 use winds_app::ports::directory::{DirectoryError, DirectoryPort};
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
 use winds_core::contract::{
-    DirTarget, EntryAttributes, EntryIdIssuer, EntryIdStability, EntryKind, EntryName, EntryRow,
-    FileEntry, PageCursor, PageRequest, PageResponse, PlaceholderState, RootId, SnapshotId,
+    EntryAttributes, EntryIdIssuer, EntryIdStability, EntryKind, EntryName, EntryRow, FileEntry,
+    PageCursor, PageRequest, PageResponse, PlaceholderState, RootId, SnapshotId,
 };
+use winds_core::diagnostics::DiagnosticContext;
 use winds_core::listing::ListingEngine;
+use winds_core::paths::{AddressLocation, PathsError};
 
 use crate::directory_port::EngineDirectoryPort;
 
@@ -48,12 +50,13 @@ fn fake_row(index: usize) -> EntryRow {
     })
 }
 
-fn fake_target() -> DirTarget {
-    let id = EntryIdIssuer::new().issue_degraded(&RootId("fake".to_owned()), 0, 0);
-    DirTarget::new(id)
-}
-
 impl DirectoryPort for FakeDirectoryPort {
+    fn resolve_address(&self, _input: &str) -> Result<AddressLocation, DirectoryError> {
+        Err(DirectoryError::Paths(PathsError::InvalidAddress {
+            context: DiagnosticContext::new("fake-port"),
+        }))
+    }
+
     async fn list_page(
         &self,
         request: PageRequest,
@@ -73,17 +76,30 @@ impl DirectoryPort for FakeDirectoryPort {
     }
 }
 
+fn fake_location() -> AddressLocation {
+    let mut engine = ListingEngine::new();
+    let root = engine
+        .register_root(r"C:\winds-fixture")
+        .expect("fake fixture root registers");
+    let target = engine
+        .directory_target(&root, "")
+        .expect("fake fixture target is created");
+    engine
+        .describe_location(&target)
+        .expect("fake fixture location is described")
+}
+
 fn fake_navigation(
     total: usize,
     requests: Rc<RefCell<Vec<PageRequest>>>,
-) -> (Rc<DirectoryNavigation<FakeDirectoryPort>>, DirTarget) {
-    let target = fake_target();
+) -> (Rc<DirectoryNavigation<FakeDirectoryPort>>, AddressLocation) {
+    let location = fake_location();
     let navigation = Rc::new(DirectoryNavigation::new(FakeDirectoryPort {
         total,
         requests,
     }));
-    navigation.navigate(target.clone());
-    (navigation, target)
+    navigation.navigate(location.target().clone());
+    (navigation, location)
 }
 
 struct CommitField {
@@ -241,15 +257,17 @@ fn product_page_renders_the_three_region_skeleton(cx: &mut TestAppContext) {
     let fonts = Fonts::resolve(&[], &palette);
     let mut page = None;
     let requests = Rc::new(RefCell::new(Vec::new()));
-    let (navigation, target) = fake_navigation(0, Rc::clone(&requests));
+    let (navigation, location) = fake_navigation(0, Rc::clone(&requests));
     let build = |window: &mut Window, cx: &mut Context<Root>| {
-        let view = cx.new(|_| {
+        let view = cx.new(|cx| {
             ProductPage::new(
                 palette.clone(),
                 fonts.clone(),
                 &catalogs,
                 Rc::clone(&navigation),
-                target.clone(),
+                location.clone(),
+                window,
+                cx,
             )
         });
         page = Some(view.clone());
@@ -324,16 +342,18 @@ fn product_page_loads_pages_through_the_navigation_use_case(cx: &mut TestAppCont
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);
     let requests = Rc::new(RefCell::new(Vec::new()));
-    let (navigation, target) = fake_navigation(450, Rc::clone(&requests));
+    let (navigation, location) = fake_navigation(450, Rc::clone(&requests));
     let mut page = None;
     let build = |window: &mut Window, cx: &mut Context<Root>| {
-        let view = cx.new(|_| {
+        let view = cx.new(|cx| {
             ProductPage::new(
                 palette.clone(),
                 fonts.clone(),
                 &catalogs,
                 Rc::clone(&navigation),
-                target.clone(),
+                location.clone(),
+                window,
+                cx,
             )
         });
         page = Some(view.clone());
@@ -395,7 +415,14 @@ fn product_page_loads_a_real_directory_in_bounded_pages(cx: &mut TestAppContext)
     let target = engine
         .directory_target(&root_id, "")
         .expect("target the temp directory root");
-    let port = EngineDirectoryPort::new(Arc::new(engine), cx.background_executor.clone());
+    let location = engine
+        .describe_location(&target)
+        .expect("describe the temp directory root");
+    let port = EngineDirectoryPort::new(
+        Arc::new(engine),
+        root.clone(),
+        cx.background_executor.clone(),
+    );
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(target.clone());
 
@@ -404,13 +431,15 @@ fn product_page_loads_a_real_directory_in_bounded_pages(cx: &mut TestAppContext)
     let fonts = Fonts::resolve(&[], &palette);
     let mut page = None;
     let build = |window: &mut Window, cx: &mut Context<Root>| {
-        let view = cx.new(|_| {
+        let view = cx.new(|cx| {
             ProductPage::new(
                 palette.clone(),
                 fonts.clone(),
                 &catalogs,
                 Rc::clone(&navigation),
-                target.clone(),
+                location.clone(),
+                window,
+                cx,
             )
         });
         page = Some(view.clone());
@@ -451,6 +480,239 @@ fn product_page_loads_a_real_directory_in_bounded_pages(cx: &mut TestAppContext)
             "scrolling to the end loads the tail page, got {start}..{end}"
         );
         assert_eq!(view.read(cx).probe_state()["status"], "项目总数：205");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gpui_kit::test]
+fn product_page_address_bar_and_history_navigation_work(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let root = std::env::temp_dir().join(format!("winds-wnd45-address-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("sub")).expect("create temp sub directory");
+    std::fs::write(root.join("a.txt"), b"").expect("write temp file");
+    std::fs::write(root.join("sub").join("b.txt"), b"").expect("write nested temp file");
+    let leaf = root
+        .file_name()
+        .expect("temp root has a file name")
+        .to_string_lossy()
+        .into_owned();
+    let root_text = root.to_string_lossy().into_owned();
+    let sub_path = root.join("sub");
+    let sub_text = sub_path.to_string_lossy().into_owned();
+
+    let mut engine = ListingEngine::new();
+    let root_id = engine
+        .register_root(&root)
+        .expect("register the temp directory");
+    let target = engine
+        .directory_target(&root_id, "")
+        .expect("target the temp directory root");
+    let location = engine
+        .describe_location(&target)
+        .expect("describe the temp directory root");
+    let port = EngineDirectoryPort::new(
+        Arc::new(engine),
+        root.clone(),
+        cx.background_executor.clone(),
+    );
+    let navigation = Rc::new(DirectoryNavigation::new(port));
+    navigation.navigate(target.clone());
+
+    let palette = load_palette().expect("theme.json should be readable from the repo");
+    let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
+    let fonts = Fonts::resolve(&[], &palette);
+    let mut page = None;
+    let build = |window: &mut Window, cx: &mut Context<Root>| {
+        let view = cx.new(|cx| {
+            ProductPage::new(
+                palette.clone(),
+                fonts.clone(),
+                &catalogs,
+                Rc::clone(&navigation),
+                location.clone(),
+                window,
+                cx,
+            )
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    };
+    let window = cx.open_window(size(px(1440.0), px(900.0)), build);
+    let view = page.expect("the window builder ran");
+
+    // Initial location: This PC > root, with the root directory's entries.
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx).probe_state();
+        assert_eq!(
+            state["breadcrumbs"],
+            serde_json::json!(["此电脑", leaf.as_str()])
+        );
+        assert_eq!(state["status"], "项目总数：2");
+        assert_eq!(state["address"], root_text.as_str());
+        assert_eq!(state["editing"], false);
+        assert!(state["addressError"].is_null());
+        assert!(window.try_find("address-input").is_none());
+    })
+    .unwrap();
+
+    // Ctrl+L switches the breadcrumb trail into the editable address input.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("ctrl-l", cx);
+        window.render_frame(cx);
+        let input = window.find("address-input");
+        assert!(input.visible());
+        assert_eq!(input.focused(), Some(true));
+        assert_eq!(input.value(), Some(root_text.as_str()));
+        assert_eq!(view.read(cx).probe_state()["editing"], true);
+    })
+    .unwrap();
+
+    // Typing an absolute path and pressing Enter navigates into it.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.input(&sub_text, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx).probe_state();
+        assert_eq!(state["editing"], true);
+        assert_eq!(state["address"], sub_text.as_str());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx).probe_state();
+        assert_eq!(state["editing"], false);
+        assert!(window.try_find("address-input").is_none());
+        assert_eq!(
+            state["breadcrumbs"],
+            serde_json::json!(["此电脑", leaf.as_str(), "sub"])
+        );
+        assert_eq!(state["status"], "项目总数：1");
+        assert_eq!(state["address"], sub_text.as_str());
+    })
+    .unwrap();
+
+    // Alt+Left and Alt+Right walk the navigation history.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("alt-left", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx).probe_state();
+        assert_eq!(
+            state["breadcrumbs"],
+            serde_json::json!(["此电脑", leaf.as_str()])
+        );
+        assert_eq!(state["status"], "项目总数：2");
+        assert_eq!(state["address"], root_text.as_str());
+        window.press("alt-right", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx).probe_state();
+        assert_eq!(
+            state["breadcrumbs"],
+            serde_json::json!(["此电脑", leaf.as_str(), "sub"])
+        );
+        assert_eq!(state["status"], "项目总数：1");
+
+        // Clicking an ancestor breadcrumb navigates there.
+        window.click(("crumb", 0usize), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx).probe_state();
+        assert_eq!(
+            state["breadcrumbs"],
+            serde_json::json!(["此电脑", leaf.as_str()])
+        );
+        assert_eq!(state["status"], "项目总数：2");
+        assert_eq!(state["address"], root_text.as_str());
+    })
+    .unwrap();
+
+    // Rejected input keeps editing open with the localized error, without navigating.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("ctrl-l", cx);
+        window.render_frame(cx);
+        window.input("relative/path", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx).probe_state();
+        assert_eq!(state["editing"], true);
+        assert_eq!(state["address"], "relative/path");
+        assert_eq!(state["addressError"], "地址栏路径无效");
+        assert_eq!(state["status"], "项目总数：2");
+        assert!(window.find("address-error").visible());
+        assert_eq!(window.find("address-input").focused(), Some(true));
+
+        // Escape cancels editing and clears the error.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        let state = view.read(cx).probe_state();
+        assert_eq!(state["editing"], false);
+        assert!(state["addressError"].is_null());
+        assert_eq!(
+            state["breadcrumbs"],
+            serde_json::json!(["此电脑", leaf.as_str()])
+        );
+        assert_eq!(state["status"], "项目总数：2");
+        assert!(window.try_find("address-input").is_none());
+        assert!(window.try_find("address-error").is_none());
     })
     .unwrap();
 
