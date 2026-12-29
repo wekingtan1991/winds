@@ -18,4 +18,4 @@
 
 `crates/winds-core/src/paths.rs` 提供 `PathEngine`。`parse_root` 解析盘符与 UNC 并规范化绝对路径，`join`、`normalize` 与 `normalize_relative` 仅通过 `std::path::Path` 与 `PathBuf` 拼装和折叠路径，`extension`、`drive_letter`、`unc_parts` 提供条目属性。越界 `..`、非法盘符与畸形 UNC 返回带内部诊断上下文的 `PathsError`，跨边界只暴露脱敏 locale 键。
 
-后端启动时注册绝对根目录并取得 `RootId`；视图层与端口只传 `EntryId`、`DirTarget`、相对片段与 `PathIntent`。引擎从逻辑标识还原内部路径，并按意图校验占位文件：读取与定位允许按需下载，写入、重命名与删除在占位或状态未定时拒绝。平台专属的占位属性探测由 `PlaceholderProbe` 接口接入，其 Windows 实现随 Windows 专属文件系统能力落地。
+`RootId` 与 `PlaceholderState` 的定义位于[数据契约](contract.md)，由本模块重导出。后端启动时注册绝对根目录并取得 `RootId`；视图层与端口只传 `EntryId`、`DirTarget`、相对片段与 `PathIntent`。`PathEngine::make_entry_id` 签发的路径派生标识仅用于内部路径往返解析；分页条目的标识由核心按文件系统身份签发，规则见[EntryId 签发与稳定性](contract.md#entryid-签发与稳定性)。引擎从逻辑标识还原内部路径，并按意图校验占位文件：读取与定位允许按需下载，写入、重命名与删除在占位或状态未定时拒绝。平台专属的占位属性探测由 `PlaceholderProbe` 接口接入，其 Windows 实现随 Windows 专属文件系统能力落地。

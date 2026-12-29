@@ -109,12 +109,19 @@ mod tests {
     use super::{ScrollFollow, navigation_target, resolve_navigation, scroll_follow};
     use crate::keybinding::{CommandIntent, Modifiers};
     use crate::selection::{SelectionModel, VisibleRange};
-    use winds_core::contract::EntryId;
+    use winds_core::contract::{EntryId, EntryIdIssuer, RootId};
 
     fn ids(names: &[&str]) -> Vec<EntryId> {
+        let issuer = EntryIdIssuer::new();
+        let root = RootId("fixture".to_owned());
         names
             .iter()
-            .map(|name| EntryId((*name).to_owned()))
+            .map(|name| {
+                let hash = name.bytes().fold(0xcbf29ce484222325u64, |acc, byte| {
+                    (acc ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+                });
+                issuer.issue_degraded(&root, 0, hash)
+            })
             .collect()
     }
 

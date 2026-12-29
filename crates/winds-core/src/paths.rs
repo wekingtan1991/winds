@@ -9,8 +9,10 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::contract::{DirTarget, EntryId};
+use crate::contract::{DirTarget, EntryId, EntryIdKind};
 use crate::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey, UserFacingError};
+
+pub use crate::contract::{PlaceholderState, RootId};
 
 /// Number of leading components forming an absolute root.
 #[cfg(windows)]
@@ -147,10 +149,6 @@ fn looks_like_unc(path: &Path) -> bool {
     path.to_string_lossy().starts_with(r"\\")
 }
 
-/// Logical identifier of a root registered inside `winds-core`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RootId(pub String);
-
 /// Classification of an absolute path root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootKind {
@@ -257,17 +255,6 @@ impl ResolvedPath {
     }
 }
 
-/// On-demand classification of a cloud placeholder entry (see ADR-0002).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlaceholderState {
-    /// All content is present locally.
-    Local,
-    /// Only metadata is local; content is downloaded on demand with a prompt.
-    OnDemand,
-    /// The platform probe cannot determine the state; mutations stay conservative.
-    Undetermined,
-}
-
 /// Interface slot for the platform-specific placeholder probe.
 ///
 /// The probe must classify an entry without hydrating it. Platform-specific
@@ -345,7 +332,10 @@ impl PathEngine {
         let text = normalized
             .to_str()
             .ok_or_else(|| invalid_entry_id("make_entry_id", relative))?;
-        Ok(EntryId(format!("{}:{}:{}", root.0.len(), root.0, text)))
+        Ok(EntryId::from_token(
+            format!("{}:{}:{}", root.0.len(), root.0, text),
+            EntryIdKind::PathDerived,
+        ))
     }
 
     /// Resolves a logical entry identifier against a registered root and intent.
@@ -364,7 +354,7 @@ impl PathEngine {
         target: &DirTarget,
         intent: PathIntent,
     ) -> Result<ResolvedPath, PathsError> {
-        self.resolve_entry(&target.0, intent)
+        self.resolve_entry(target.entry_id(), intent)
     }
 
     /// Resolves a relative fragment under a registered root and validates the intent.
@@ -406,9 +396,10 @@ impl PathEngine {
 }
 
 fn decode_entry_id(id: &EntryId) -> Result<(RootId, PathBuf), PathsError> {
-    let raw = Path::new(id.0.as_str());
+    let token = id.token();
+    let raw = Path::new(token);
     let reject = || invalid_entry_id("decode_entry_id", raw);
-    let (length_text, rest) = id.0.split_once(':').ok_or_else(reject)?;
+    let (length_text, rest) = token.split_once(':').ok_or_else(reject)?;
     let length: usize = length_text.parse().map_err(|_| reject())?;
     if rest.len() <= length {
         return Err(reject());
@@ -572,4 +563,62 @@ pub fn unc_parts(path: &Path) -> Result<Option<(String, String)>, PathsError> {
         .kind
         .unc()
         .map(|(server, share)| (server.to_owned(), share.to_owned())))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::path::Path;
+
+    use super::{PathEngine, PathIntent, PathsError};
+    use crate::contract::{EntryId, EntryIdKind};
+
+    fn raw_id(token: &str) -> EntryId {
+        EntryId::from_token(token.to_owned(), EntryIdKind::PathDerived)
+    }
+
+    #[test]
+    fn decode_entry_id_rejects_malformed_tokens_and_unknown_roots() {
+        let mut engine = PathEngine::new();
+        engine
+            .register_root(r"C:\winds-fixture")
+            .expect("drive root is valid");
+
+        assert!(matches!(
+            engine.resolve_entry(&raw_id("broken-id"), PathIntent::ReadEntry),
+            Err(PathsError::InvalidEntryId { .. })
+        ));
+        assert!(matches!(
+            engine.resolve_entry(
+                &raw_id("18446744073709551615:root-1:file.txt"),
+                PathIntent::ReadEntry
+            ),
+            Err(PathsError::InvalidEntryId { .. })
+        ));
+        assert!(matches!(
+            engine.resolve_entry(&raw_id("8:root-999:file.txt"), PathIntent::ReadEntry),
+            Err(PathsError::UnknownRoot { .. })
+        ));
+    }
+
+    #[test]
+    fn path_derived_id_never_carries_the_registered_absolute_path() {
+        let dir = tempfile::tempdir().expect("real temporary directory is available");
+        let mut engine = PathEngine::new();
+        let root_id = engine
+            .register_root(dir.path())
+            .expect("real root is valid");
+        let relative = Path::new("资料").join("说明.txt");
+        let id = engine
+            .make_entry_id(&root_id, &relative)
+            .expect("logical id is created");
+
+        assert!(!id.token().contains(dir.path().to_string_lossy().as_ref()));
+        assert_eq!(
+            engine
+                .resolve_entry(&id, PathIntent::ReadEntry)
+                .expect("logical id resolves")
+                .relative(),
+            relative
+        );
+    }
 }

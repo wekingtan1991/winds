@@ -15,8 +15,9 @@
 
 ## 当前实现
 
-- 骨架中只有 `MAX_PAGE_SIZE` 常量与基础测试。
-- 分页枚举函数、过滤与排序接口尚未落地，签名与细节待对应实现票拍板。
+- 分页请求、响应、排序快照游标与 `RowKind` 行形态已写入 `crates/winds-core/src/contract.rs`，字段与标识语义见[数据契约](contract.md)。
+- 单页上限由 `PageResponse::new` 与 `PageRequest::validate` 守住；接口形状断言锁定 `DirectoryEnumerator::list_page` 为唯一枚举入口，禁止一次性返回整目录的 API。
+- 真实目录 IO 枚举、平台文件身份读取与过滤排序执行尚未落地，实现随对应票补齐。
 
 ## 相关规则
 
