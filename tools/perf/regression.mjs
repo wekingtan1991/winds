@@ -260,10 +260,8 @@ function printVerdict(options, context, session, verdict, record, updated) {
   console.log(`baseline ${key}`);
   if (session) {
     const middle = session.samplesNs.length ? (median(session.samplesNs) / 1e6).toFixed(2) : '-';
-    console.log(
-      `session: ${session.samplesNs.length} run(s), median of p95 ${middle} ms, ` +
-        `range ${(relativeRange(session.samplesNs) * 100).toFixed(1)}%`
-    );
+    const range = session.samplesNs.length ? (relativeRange(session.samplesNs) * 100).toFixed(1) + '%' : '-';
+    console.log(`session: ${session.samplesNs.length} run(s), median of p95 ${middle} ms, range ${range}`);
   }
   if (verdict) {
     for (const reason of verdict.reasons) console.log(`  ${reason}`);
