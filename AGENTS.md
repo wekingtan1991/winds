@@ -17,7 +17,7 @@
 
 Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 管文件操作与 undo，`winds-view-logic` 管选区 / 键盘 / 列定义 / 布局数学（纯逻辑、不起窗口），`winds-app` 管用例编排与端口 trait，`src-gpui` 是原生宿主。范围见 `docs/specs/feature-baseline.md`；路线图见 `docs/roadmap.md`，进度与执行序在 Linear（阶段标签 `phase:<阶段名>` 与界面的手动排序）。
 
-当前骨架已落地，大部分业务模块为占位：`cargo test --workspace`、`cargo check --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --check scripts/verify.mjs` 已实测通过。GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针与产品窗口宿主底座（单实例锁、数据目录布局、窗口生命周期）已落地；三区布局与文件管理功能待后续票，未实现的命令不捏造运行结果。
+当前骨架已落地，大部分业务模块为占位：`cargo test --workspace`、`cargo check --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --check scripts/verify.mjs` 已实测通过。`src-gpui` 的 GPUI 接入与模块落地现状以 `docs/development/gpui.md` 为准；未实现的命令不捏造运行结果。
 
 ## 硬性约束
 
@@ -55,7 +55,7 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 
 ## 构建与界面核对
 
-- 开发构建用 `cargo build -p winds`。GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针与产品窗口宿主底座已落地，三区布局待后续票；release 构建与耗时说明待后续票补。
+- 开发构建用 `cargo build -p winds`；GPUI 接入与模块落地现状见 `docs/development/gpui.md`。release 构建与耗时说明待后续票补。
 - 界面改动须核对实际画面，不凭想象：用 `tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` 跑受影响步骤（当前支持 `frame-timing` 与 `product-window` 步骤，截图与像素对照待接入），并遵循 `tools/AGENTS.md`。
 - 不改变画面的改动可用改动前后截图对照（截图脚本待接入后写入 `tools/AGENTS.md`）。
 - 完整检查入口与各层命令见 `docs/development/testing.md`；本地验证按「验证范围与频率」执行，不每次全量。

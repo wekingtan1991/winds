@@ -222,9 +222,9 @@ set WINDS_LOCALE=zh-CN
 
 ```markdown
 <details>
-<summary>为什么现在的宿主还不能显示窗口？</summary>
+<summary>为什么文档里的折叠块默认收起？</summary>
 
-宿主 `src-gpui` 仍是占位，GPUI 版本已定版、尚未接入。
+大多数读者不需要展开的补充内容收进折叠块，正文保留完成操作必须知道的内容。
 
 </details>
 ```

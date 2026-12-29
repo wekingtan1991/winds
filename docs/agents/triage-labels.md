@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `needs-triage` | `needs-triage` | 维护者需要评估该 issue |
 | `needs-info` | `needs-info` | 等待报告人补充信息 |
-| `ready-for-agent` | `ready-for-agent` | 已明确，可由 AFK agent 接手 |
+| `ready-for-agent` | `ready-for-agent` | 已明确；优先参考标记，派单判据见 issue-tracker.md |
 | `ready-for-human` | `ready-for-human` | 需要人工实现 |
 | `wontfix` | `wontfix` | 不处理 |
 

@@ -10,7 +10,7 @@
 
 - PowerShell 脚本只用 ASCII：PS 5.1 对无 BOM 的 .ps1 按 ANSI 读取，中文会乱码；由 `node scripts/ps1-ascii.mjs` 机器检查，`verify.mjs` 已映射 `.ps1` 改动。
 - Node 工具为零依赖 `.mjs`；新增依赖属 T1。
-- 帧计时判据口径以 ADR-0001、ADR-0006 为准；`perf-check.ps1` 的 `-Criterion`、`frame-timing.mjs` 与 `ui-smoke.mjs` 的 `--criterion` 必须显式传入，不设默认，只接受 `frameWork`、`drawDuration`、`dirtyToPresent`；`presentInterval` 仅作观测，作为判据传入时 `perf-check.ps1` 以退出码 2 拒绝。
+- 帧计时判据口径以 ADR-0001、ADR-0006 为准；`perf-check.ps1` 的 `-Criterion` 必选；`frame-timing.mjs` 与 `ui-smoke.mjs` 的 `--criterion` 给总判定必须显式传入，不设默认，省略时 `frame-timing.mjs` 只打印各 trace 报告并以退出码 2 结束、不给总判定；只接受 `frameWork`、`drawDuration`、`dirtyToPresent`；`presentInterval` 仅作观测，作为判据传入时 `perf-check.ps1` 以退出码 2 拒绝。
 - 探针运行会短暂显示不抢焦点的窗口（默认 3 次约 45 s）；测量前确认桌面空闲，运行中不要操作桌面，避免窗口变为活动窗口导致该次测量无效。
 - 工具输出不写进用户桌面路径；夹具只放 `%LOCALAPPDATA%\Winds\perf-fixtures`，trace 与 summary 放 `.scratch/perf-runs/`。
 - 界面核对与桌面礼仪规则见根 `AGENTS.md` 与 `src-gpui/AGENTS.md`。

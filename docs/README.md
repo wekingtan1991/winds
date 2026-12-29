@@ -16,7 +16,7 @@
 - [文件操作](guide/file-operations.md)：新建、重命名、复制、删除与撤销
 - [搜索与过滤](guide/search-filter.md)：搜索框、增量过滤与后端过滤边界
 - [Quick Look 预览](guide/quick-look.md)：图片、文本与 Markdown 预览
-- [文件视图与排列](guide/views.md)：图标、列表、详细信息、列视图与多栏
+- [文件视图与排列](guide/views.md)：图标、列表、详细信息、列视图与同屏多栏
 - [选择](guide/selection.md)：单选、连选、隔选、全选、框选与反选
 - [拖放](guide/drag-drop.md)：拖入、拖出、OLE 与资源管理器互拖
 - [右键菜单与属性](guide/context-menu.md)：右键菜单、上下文工具栏与属性入口

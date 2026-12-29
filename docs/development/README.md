@@ -46,7 +46,7 @@
 | `node tools/dev/clean-temp.ps1 [-DryRun]` | 清理 `.scratch/` 一次性产物，保留 README 与 `dev-hold` 暂停标记 |
 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Criterion frameWork` | 本地性能检查：夹具、构建与三次帧计时探针 |
 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1` | 生成 typical-500 夹具 |
-| `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` | 按步骤文件驱动隔离探针实例，当前支持 `frame-timing` 步骤 |
+| `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` | 按步骤文件驱动隔离探针实例，当前支持 `frame-timing` 与 `product-window` 步骤 |
 | `node tools/perf/frame-timing.mjs <trace.json…>` | 打印已有 trace 的各口径帧计时判定 |
 
 ## 按改动运行检查

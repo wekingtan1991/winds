@@ -37,7 +37,7 @@
 - [x] `Triage`：外部 issue 同步进来落这里。
 - [x] `Todo`：已明确、待开工。
 - [x] `In Progress`：正在处理。
-- [x] `Done`：关票前先在评论写结论。
+- [x] `Done`：普通关票不写评论；仅阶段收口真机走查留痕在关票前写结论评论（见 issue-tracker.md）。
 - [x] `Canceled`：对应 `wontfix`。
 - [x] `Duplicate`：与其他票重复。
 

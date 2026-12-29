@@ -11,6 +11,7 @@
 | `src/main.rs` | 产品窗口默认入口，并提供 `--perf-probe` 探针入口 | 宿主启动入口 |
 | `src/host.rs` | 已实现实例准备、产品窗口生命周期与单实例拦截 | 宿主编排与窗口生命周期 |
 | `src/frontend/theme.rs` | 读取 `resources/theme.json`，含调色板与字体解析及测试 | 主题加载与 Palette 缓存；唯一允许 `rgb(` 的文件 |
+| src/frontend/i18n.rs | 已实现文案装载、缺失键回退 zh-CN 与占位符格式化 | 多语言文案装载与格式化 |
 | `src/frontend/regions.rs` | 占位 | Region 缓存视图 |
 | `src/frontend/tables/` | 已实现表格渲染与动画 | 文件列表（`uniform_list` + delegate） |
 | `src/frontend/pages/`、`dialogs/`、`menus/` | 占位 | 页面、对话框与菜单 |

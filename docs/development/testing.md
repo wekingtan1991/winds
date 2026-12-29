@@ -16,7 +16,7 @@
 
 - L1 按改动面选择检查集，不做每次全量；UI 票额外运行 `node tools/winds-probe/ui-smoke.mjs --steps <受影响步骤>`，当前支持的步骤类型为 `frame-timing` 与 `product-window`。
 - L2 在 Windows 上运行 fmt、clippy 与测试；Linux 上只对 `winds-core`、`winds-view-logic`、`winds-app` 运行 macOS target 的 clippy。工作流使用 rust-cache 缓存，并用 concurrency 取消同组旧任务。
-- nextest 版本在 ci.yml 精确锁版（0.x 精确锁版纪律的季度审查范围）；本地 L1 提交前仍用 `cargo test`，无需安装 nextest。commit-lint 同时校验 PR 内提交信息与 PR 标题，merge 提交跳过。
+- nextest 版本在 ci.yml 精确锁版（0.x 精确锁版纪律的季度审查范围）；本地 L1 提交前仍用 `cargo test`，无需安装 nextest。CI 用 `cargo nextest run --workspace`，本地提交前用 `cargo test --workspace`，两者运行同一测试集，仅运行器与输出不同。commit-lint 同时校验 PR 内提交信息与 PR 标题，merge 提交跳过。
 - FS 测试临时目录统一用 `tempfile` dev-dependency（`winds-core`）；Drop 自动清理，断言失败路径同样清理。
 - docs-only 直推 main 的提交不经过 commit-lint job（该 job 仅 PR 触发），由 `commit-msg` 钩子把关；未启用钩子时靠提交前清单第 6 步自查。
 - L3 的 fps 门禁按 [ADR-0006](../adr/0006-performance-methodology.md)：500 项夹具、动画全开，帧工作耗时 p95 连续 3 次达标；nightly 接入待定，本地用 `tools/perf/perf-check.ps1` 执行。
@@ -53,7 +53,7 @@ git log -1 --format=%B | node scripts/commit-lint.mjs --stdin
 | fps 判据（硬门禁在本地；nightly 只观测） | UI 与本地票 | 不在 PR 运行 | 观测（红开跟踪票，不阻塞合并） | 是 |
 | probe 全套视觉 | 受影响步骤 | 无 | 是 | 是 |
 | UI 改后截图 | PR 正文附（模板强制） | 无 | 无 | 无 |
-| cargo audit | 无 | 是 | 是 | 是 |
+| cargo audit | 无 | 待接入（WND-52） | 是 | 是 |
 | secret-scan | 是（verify 每次调用；pre-commit 钩子扫暂存区） | 是（docs-lint job） | 无 | 无 |
 | 外链检查 | 无 | 无 | 是（只报警） | 无 |
 | 安装、卸载、升级冒烟 | 无 | 无 | 无 | 是 |

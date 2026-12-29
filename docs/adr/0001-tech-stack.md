@@ -5,7 +5,7 @@
 ## 决策
 
 - **技术栈**：核心与界面采用 Rust + GPUI Kit；GPUI 通过 crates.io 快照版使用，精确锁版（`=x.y.z`）。
-- **定版版本**：`gpui =0.3.0`、`gpui-kit =1.1.0`（开启 `profiler` 特性）；传递锁定 `gpui-base`、`gpui-component`、`gpui-kit-assets` 为 `1.1.0`，`gpui-pre-macros` 为 `0.3.16`，其余 `gpui_*` 与渲染器包为 `0.3.0`。
+- **定版版本**：`gpui =0.3.0`、`gpui-kit =1.1.0`（开启 `profiler` 特性）；传递锁定 `gpui-base`、`gpui-component`、`gpui-kit-assets` 为 `1.1.0`，`gpui-pre-macros` 为 `0.3.16`，其余 gpui 系包按 `Cargo.lock` 实锁（含 `gpui-fast` `0.1.24` 与 `gpui-component-macros` `1.1.0`），本 ADR 不逐一枚举。
 - **MSRV**：`gpui-macros 0.3.0` 使用 Rust 1.99 尚未稳定的库特性，实测需要 `rustc 1.100.1`；接入 GPUI 时仓库 `rust-version` 升至 `1.100`，此前保持 `1.99`，spike 分支以独立 `rust-toolchain.toml` 固定 `1.100.1`。
 - **起步不 vendor**：只有被上游缺陷阻断时才建立 `vendor/` 并维护逐条补丁台账，记录修改位置、原因、上游修复与移除条件；上游提供等价行为后删除补丁。
 - **依赖治理**：`gpui` 0.3.x 等 0.x 依赖继续精确锁版、每季度升级审查，退出条件为 `gpui` 1.0 发布或连续两个季度无破坏性变更。`gpui-kit` 1.0 已发布，触发原 alpha 豁免的退出条件，1.x 转入常规依赖管理，仍精确锁版并列入季度审查清单。
