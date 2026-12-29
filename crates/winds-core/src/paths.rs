@@ -98,6 +98,7 @@ fn invalid_drive(operation: &'static str, path: &Path) -> PathsError {
     }
 }
 
+#[cfg(windows)]
 fn invalid_unc(operation: &'static str, path: &Path) -> PathsError {
     PathsError::InvalidUnc {
         context: DiagnosticContext::with_path(operation, path),
@@ -127,6 +128,7 @@ fn validate_name(name: &OsStr, operation: &'static str, path: &Path) -> Result<(
     Ok(())
 }
 
+#[cfg(windows)]
 fn valid_unc_component(value: &OsStr) -> bool {
     let text = value.to_string_lossy();
     !text.is_empty()
@@ -140,6 +142,7 @@ fn valid_unc_component(value: &OsStr) -> bool {
         })
 }
 
+#[cfg(windows)]
 fn looks_like_unc(path: &Path) -> bool {
     path.to_string_lossy().starts_with(r"\\")
 }
@@ -407,15 +410,20 @@ fn decode_entry_id(id: &EntryId) -> Result<(RootId, PathBuf), PathsError> {
     let reject = || invalid_entry_id("decode_entry_id", raw);
     let (length_text, rest) = id.0.split_once(':').ok_or_else(reject)?;
     let length: usize = length_text.parse().map_err(|_| reject())?;
-    if rest.len() < length + 1 || !rest.is_char_boundary(length) || !rest[length..].starts_with(':')
-    {
+    if rest.len() <= length {
         return Err(reject());
     }
+    let Some(tail) = rest.get(length..) else {
+        return Err(reject());
+    };
+    let Some(relative) = tail.strip_prefix(':') else {
+        return Err(reject());
+    };
     let root = &rest[..length];
     if root.is_empty() {
         return Err(reject());
     }
-    Ok((RootId(root.to_owned()), PathBuf::from(&rest[length + 1..])))
+    Ok((RootId(root.to_owned()), PathBuf::from(relative)))
 }
 
 /// Parses an absolute base path, returning its root classification and normalized path.

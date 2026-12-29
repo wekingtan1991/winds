@@ -236,6 +236,13 @@ fn engine_rejects_unknown_root_and_out_of_bounds_relative_fragments() {
     ));
     assert!(matches!(
         engine.resolve_entry(
+            &EntryId("18446744073709551615:root-1:file.txt".to_owned()),
+            PathIntent::ReadEntry
+        ),
+        Err(PathsError::InvalidEntryId { .. })
+    ));
+    assert!(matches!(
+        engine.resolve_entry(
             &EntryId("8:root-999:file.txt".to_owned()),
             PathIntent::ReadEntry
         ),
