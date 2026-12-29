@@ -239,8 +239,10 @@ pub fn run_product(args: &[String]) -> i32 {
         focus,
         parsed.exit_after,
         actions,
-        parsed.screenshot,
-        parsed.state,
+        WindowCapture {
+            screenshot: parsed.screenshot,
+            state: parsed.state,
+        },
         test_id.is_some(),
     )
 }
@@ -270,14 +272,19 @@ fn capture_screenshot(
         .map_err(|_| "cannot write the screenshot".to_owned())
 }
 
+/// Optional test-only outputs written after the simulated actions finish.
+struct WindowCapture {
+    screenshot: Option<PathBuf>,
+    state: Option<PathBuf>,
+}
+
 fn run_window(
     palette: Palette,
     catalogs: Catalogs,
     focus: bool,
     exit_after: Option<Duration>,
     actions: Option<Vec<TestAction>>,
-    screenshot: Option<PathBuf>,
-    state: Option<PathBuf>,
+    capture: WindowCapture,
     announce: bool,
 ) -> i32 {
     let exit_code = Rc::new(Cell::new(0));
@@ -304,6 +311,7 @@ fn run_window(
         let opened = cx.open_window(options, move |_window, cx| {
             cx.new(|_cx| ProductPage::new(palette, fonts, &catalogs))
         });
+        let WindowCapture { screenshot, state } = capture;
         cx.spawn(async move |cx| {
             let Ok(window) = opened.await else {
                 eprintln!("winds: cannot open the product window");
