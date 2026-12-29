@@ -16,11 +16,13 @@ const CRUMB_PAD_X: f32 = 8.0;
 /// Horizontal padding inside the address bar in logical pixels.
 const ADDRESS_BAR_PAD_R: f32 = 6.0;
 /// Fixed width of the date-modified column in logical pixels.
-const MODIFIED_COL_W: f32 = 150.0;
+pub const MODIFIED_COL_W: f32 = 150.0;
 /// Fixed width of the type column in logical pixels.
-const TYPE_COL_W: f32 = 120.0;
+pub const TYPE_COL_W: f32 = 120.0;
 /// Fixed width of the size column in logical pixels.
-const SIZE_COL_W: f32 = 96.0;
+pub const SIZE_COL_W: f32 = 96.0;
+/// Height of the fixed chrome above and below the list body in logical pixels.
+pub const LIST_CHROME_H: f32 = 112.0;
 /// Weight of emphasized labels such as the current crumb and column titles.
 const LABEL_WEIGHT: FontWeight = FontWeight(550.0);
 
@@ -180,6 +182,7 @@ pub fn render_list_region(
     palette: &Palette,
     fonts: &Fonts,
     columns: &[ColumnHeader],
+    body: AnyElement,
 ) -> AnyElement {
     let mut header = with_ui_font(
         div()
@@ -241,9 +244,44 @@ pub fn render_list_region(
             .flex_1()
             .w_full()
             .min_h_0()
-            .bg(palette.canvas),
+            .relative()
+            .bg(palette.canvas)
+            .child(body),
     );
     region.into_any_element()
+}
+
+/// Renders a centered state message filling the list body (empty, loading, error).
+pub fn render_list_message(
+    palette: &Palette,
+    fonts: &Fonts,
+    message: &str,
+    detail: Option<&str>,
+) -> AnyElement {
+    let mut content = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .w_full()
+        .h_full()
+        .text_size(px(palette.fs_sm))
+        .line_height(px(palette.lh_sm))
+        .text_color(palette.fg_muted)
+        .child(message.to_owned());
+    if let Some(detail) = detail {
+        content = content.child(
+            div()
+                .text_size(px(palette.fs_xs))
+                .line_height(px(palette.lh_xs))
+                .text_color(palette.fg_faint)
+                .child(detail.to_owned()),
+        );
+    }
+    with_ui_font(div().size_full(), fonts)
+        .child(content)
+        .into_any_element()
 }
 
 /// Renders the status bar: a surface-1 strip with the localized item count.

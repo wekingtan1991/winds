@@ -27,8 +27,14 @@ use self::trace::{
     DrawRecord, Environment, Geometry, Output, Phase, PresentRecord, Setup, Timeline,
     VisibilitySample, pulse, scroll_position, selection_step, trace_json,
 };
-use super::tables::{ListAnimations, apply_scroll, render_list, visible_rows};
+use super::i18n::{Catalogs, SOURCE_LOCALE};
+use super::tables::{ListAnimations, ListTypeLabels, apply_scroll, parse_iso_utc, render_list};
 use super::theme::{Fonts, Palette, load_palette};
+use winds_core::contract::{
+    EntryAttributes, EntryIdIssuer, EntryKind, EntryName, EntryRow, FileEntry, PlaceholderState,
+    RootId,
+};
+use winds_view_logic::window::visible_rows;
 
 /// Command-line flag that selects the probe instead of the product window.
 pub const PROBE_FLAG: &str = "--perf-probe";
@@ -238,11 +244,39 @@ fn ensure_fixture_path_under(path: &Path, root: &Path) -> Result<PathBuf, String
 
 // --- the probe view -------------------------------------------------------
 
+fn fixture_rows(entries: &[FixtureEntry]) -> Vec<EntryRow> {
+    let issuer = EntryIdIssuer::new();
+    let root = RootId("fixture".to_owned());
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let name = EntryName::new(entry.name.clone())
+                .or_else(|| EntryName::new(format!("entry-{index}")))
+                .expect("the fallback fixture name is valid");
+            EntryRow::Data(FileEntry {
+                id: issuer.issue_degraded(&root, 0, index as u64),
+                name,
+                kind: if entry.is_dir {
+                    EntryKind::Directory
+                } else {
+                    EntryKind::File
+                },
+                size: if entry.is_dir { None } else { Some(entry.size) },
+                modified: parse_iso_utc(&entry.mtime_utc),
+                attributes: EntryAttributes::default(),
+                placeholder: PlaceholderState::Local,
+            })
+        })
+        .collect()
+}
+
 struct ProbeView {
     started_at: Instant,
     timeline: Timeline,
     window_id: WindowId,
-    entries: Rc<Vec<FixtureEntry>>,
+    entries: Rc<Vec<EntryRow>>,
+    labels: ListTypeLabels,
     palette: Rc<Palette>,
     fonts: Rc<Fonts>,
     animations: ListAnimations,
@@ -261,7 +295,8 @@ struct ProbeView {
 impl ProbeView {
     fn new(
         setup: Setup,
-        entries: Vec<FixtureEntry>,
+        entries: Vec<EntryRow>,
+        labels: ListTypeLabels,
         palette: Palette,
         fonts: Fonts,
         window_id: WindowId,
@@ -273,6 +308,7 @@ impl ProbeView {
             timeline: setup.timeline,
             window_id,
             entries: Rc::new(entries),
+            labels,
             palette: Rc::new(palette),
             fonts: Rc::new(fonts),
             animations,
@@ -315,14 +351,14 @@ impl ProbeView {
 
         let visible = visible_rows(self.animations.scroll_y, list_height, row_height, rows);
         self.animations
-            .track_visible_rows(visible.first, visible.last, now);
+            .track_visible_rows(visible.start, visible.end, now);
         let step = selection_step(into);
         if step != self.selection_step {
             self.selection_step = step;
-            let shown = visible.last.saturating_sub(visible.first);
+            let shown = visible.end.saturating_sub(visible.start);
             if shown > 0 {
                 self.animations
-                    .select(visible.first + step as usize % shown, now);
+                    .select(visible.start + step as usize % shown, now);
             }
         }
         self.animations.pulse = pulse(into, self.palette.motion_fast);
@@ -335,6 +371,7 @@ impl ProbeView {
             &self.scroll,
             &self.palette,
             &self.fonts,
+            &self.labels,
             now,
         )
     }
@@ -462,6 +499,11 @@ pub fn run_probe(args: &ProbeArgs) -> i32 {
         Ok(palette) => palette,
         Err(error) => return fail(error),
     };
+    let catalogs = match Catalogs::load(SOURCE_LOCALE) {
+        Ok(catalogs) => catalogs,
+        Err(error) => return fail(error),
+    };
+    let labels = ListTypeLabels::from_catalogs(&catalogs);
 
     let output = Rc::new(Output {
         trace_out: args.trace_out.clone(),
@@ -487,7 +529,7 @@ pub fn run_probe(args: &ProbeArgs) -> i32 {
         row_height: palette.row_h,
         output,
     };
-    let entries = fixture.entries;
+    let entries = fixture_rows(&fixture.entries);
     let (width, height) = (args.width as f32, args.height as f32);
     let focus = args.probe_active;
 
@@ -514,7 +556,17 @@ pub fn run_probe(args: &ProbeArgs) -> i32 {
         let opened = cx.open_window(options, move |window, cx| {
             let environment = Environment::capture(window, cx);
             let window_id = window.window_handle().window_id();
-            cx.new(|_| ProbeView::new(setup, entries, palette, fonts, window_id, environment))
+            cx.new(|_| {
+                ProbeView::new(
+                    setup,
+                    entries,
+                    labels,
+                    palette,
+                    fonts,
+                    window_id,
+                    environment,
+                )
+            })
         });
         // The window opens asynchronously; without one the probe must not wait forever.
         cx.spawn(async move |cx| {

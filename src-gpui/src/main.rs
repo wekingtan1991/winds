@@ -2,6 +2,7 @@
 //!
 //! `--perf-probe` runs the frame-timing probe instead of the product window.
 
+mod directory_port;
 mod frontend;
 mod host;
 mod platform;

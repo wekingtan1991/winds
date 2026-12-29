@@ -4,17 +4,18 @@
 
 ## 当前结构
 
-`src-gpui` 的包名是 `winds`，入口为 `src/main.rs`。主题、表格动画、帧计时探针、产品窗口宿主底座与单窗格三区骨架已落地，其余界面模块随实现票完成。
+`src-gpui` 的包名是 `winds`，入口为 `src/main.rs`。主题、表格动画、帧计时探针、产品窗口宿主底座、单窗格三区骨架与分页列表已落地，其余界面模块随实现票完成。
 
 | 路径 | 当前状态 | 计划职责 |
 | --- | --- | --- |
 | `src/main.rs` | 产品窗口默认入口，并提供 `--perf-probe` 探针入口 | 宿主启动入口 |
-| `src/host.rs` | 已实现实例准备、隔离目录清理、产品窗口生命周期与单实例拦截 | 宿主编排与窗口生命周期 |
-| `src/frontend/theme.rs` | 读取 `resources/theme.json`，含调色板与字体解析及测试 | 主题加载与 Palette 缓存；唯一允许 `rgb(` 的文件 |
+| `src/host.rs` | 已实现实例准备、隔离目录清理、启动目录解析、产品窗口生命周期与单实例拦截 | 宿主编排与窗口生命周期 |
+| `src/directory_port.rs` | 已实现基于 `winds-core` 分页枚举引擎的后台目录端口 | 宿主侧目录枚举端口实现 |
+| `src/frontend/theme.rs` | 读取 `resources/theme.json`，含调色板与字体解析、数值范围校验及测试 | 主题加载与 Palette 缓存；唯一允许 `rgb(` 的文件 |
 | src/frontend/i18n.rs | 已实现文案装载、缺失键回退 zh-CN 与占位符格式化 | 多语言文案装载与格式化 |
-| `src/frontend/regions.rs` | 已实现单窗格三区区域渲染 | 区域视图与缓存 |
-| `src/frontend/tables/` | 已实现表格渲染与动画 | 文件列表（`uniform_list` + delegate） |
-| `src/frontend/pages/` | 已实现产品窗口根页面 `ProductPage` | 页面视图 |
+| `src/frontend/regions.rs` | 已实现单窗格三区区域渲染与列表状态文案 | 区域视图与缓存 |
+| `src/frontend/tables/` | 已实现基于 `winds-core` 条目行的虚拟化列表、探针动画与时间/大小格式化 | 文件列表（`uniform_list` + delegate） |
+| `src/frontend/pages/` | 已实现产品窗口根页面 `ProductPage`（经 `winds-app` 用例分页加载并只持当前页窗口） | 页面视图 |
 | `src/frontend/dialogs/`、`menus/` | 占位 | 对话框与菜单 |
 | `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子 |
 | `src/platform/` | 已实现数据目录布局、隔离目录清理与 Windows 单实例锁 | 平台适配与系统集成 |

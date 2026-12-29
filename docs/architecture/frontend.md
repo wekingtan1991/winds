@@ -1,18 +1,19 @@
 # 前端与界面
 
-本页说明 `src-gpui` 的界面层职责与模块划分。包名为 `winds`，GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针、产品窗口宿主与单窗格三区骨架已落地，其余界面模块仍待实现。
+本页说明 `src-gpui` 的界面层职责与模块划分。包名为 `winds`，GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针、产品窗口宿主、单窗格三区骨架与分页列表已落地，其余界面模块仍待实现。
 
 ## 模块
 
 | 模块 | 当前状态 | 计划职责 |
 | --- | --- | --- |
 | `src/main.rs` | 产品窗口默认入口，并提供 `--perf-probe` 探针入口 | 宿主启动入口 |
-| `src/host.rs` | 已实现实例准备、产品窗口生命周期与单实例拦截 | 宿主编排与窗口生命周期 |
-| `src/frontend/theme.rs` | 读取 `theme.json`，含调色板与字体解析及测试 | 主题加载与 Palette 缓存，唯一允许 `rgb(` 的文件 |
+| `src/host.rs` | 已实现实例准备、产品窗口生命周期、单实例拦截与启动目录解析 | 宿主编排与窗口生命周期 |
+| `src/directory_port.rs` | 已实现 `DirectoryPort` 到 `winds-core` 分页枚举引擎的适配 | 宿主侧目录枚举端口实现 |
+| `src/frontend/theme.rs` | 读取 `theme.json`，含调色板与字体解析、数值范围校验及测试 | 主题加载与 Palette 缓存，唯一允许 `rgb(` 的文件 |
 | `src/frontend/i18n.rs` | 读取 `locales/<locale>/ui.json`，含缺失键回退、占位符解析及测试 | 界面文案装载与格式化 |
-| `src/frontend/regions.rs` | 已实现单窗格三区区域渲染（地址/面包屑区、列表区、状态栏） | 区域视图与缓存 |
-| `src/frontend/tables/` | 已实现表格渲染与动画 | 文件列表（`uniform_list` + delegate） |
-| `src/frontend/pages/` | 已实现产品窗口根页面 `ProductPage`（单窗格三区骨架） | 页面视图 |
+| `src/frontend/regions.rs` | 已实现单窗格三区区域渲染（地址/面包屑区、列表区、状态栏）与列表状态文案 | 区域视图与缓存 |
+| `src/frontend/tables/` | 已实现基于 `winds-core` 条目行的虚拟化列表、探针动画与空/加载/失败态 | 文件列表（`uniform_list` + delegate） |
+| `src/frontend/pages/` | 已实现产品窗口根页面 `ProductPage`（经 `winds-app` 导航用例按可见窗口翻页） | 页面视图 |
 | `src/frontend/dialogs/` | 占位 | 对话框 |
 | `src/frontend/menus/` | 占位 | 右键菜单与菜单 |
 | `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子与隔离实例 |
@@ -26,4 +27,4 @@
 
 ## 当前实现
 
-`cargo check -p winds` 与 `cargo run -q -p winds` 可运行产品窗口宿主；GPUI 依赖已接入，主题、文案装载、表格动画、帧计时探针、单实例锁、数据目录布局与单窗格三区骨架已落地，窗口标题与三区文案取自 `locales/`，其余界面模块仍为占位。
+`cargo check -p winds` 与 `cargo run -q -p winds` 可运行产品窗口宿主；GPUI 依赖已接入，主题、文案装载、表格动画、帧计时探针、单实例锁、数据目录布局、单窗格三区骨架与分页列表已落地。真实实例启动时在用户目录中经 `winds-app` 导航用例打开一页真实目录，隔离实例在其隔离暂存目录中打开；视口内只保留至多一页条目，滚动到未加载区间再请求下一页。窗口标题与三区文案取自 `locales/`，其余界面模块仍为占位。

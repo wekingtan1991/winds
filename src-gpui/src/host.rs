@@ -3,13 +3,18 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
 };
+use winds_app::usecases::directory_navigation::DirectoryNavigation;
+use winds_core::contract::DirTarget;
+use winds_core::listing::ListingEngine;
 
+use crate::directory_port::EngineDirectoryPort;
 use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
 use crate::frontend::pages::ProductPage;
 use crate::frontend::test_control::state::{self, write_snapshot};
@@ -218,6 +223,29 @@ pub fn run_product(args: &[String]) -> i32 {
             return EXIT_INVALID;
         }
     };
+    let start_dir = match product_start_directory(&_instance._dirs) {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("winds: {error}");
+            return EXIT_INVALID;
+        }
+    };
+    let mut engine = ListingEngine::new();
+    let root = match engine.register_root(&start_dir) {
+        Ok(root) => root,
+        Err(_) => {
+            eprintln!("winds: cannot register the start directory");
+            return EXIT_INVALID;
+        }
+    };
+    let target = match engine.directory_target(&root, "") {
+        Ok(target) => target,
+        Err(_) => {
+            eprintln!("winds: cannot create the start directory target");
+            return EXIT_INVALID;
+        }
+    };
+    let engine = Arc::new(engine);
     let palette = match load_palette() {
         Ok(palette) => palette,
         Err(error) => {
@@ -233,18 +261,37 @@ pub fn run_product(args: &[String]) -> i32 {
         }
     };
     let focus = parsed.active || test_id.is_none();
-    run_window(
+    run_window(WindowRuntime {
         palette,
         catalogs,
         focus,
-        parsed.exit_after,
+        engine,
+        target,
+        exit_after: parsed.exit_after,
         actions,
-        WindowCapture {
+        capture: WindowCapture {
             screenshot: parsed.screenshot,
             state: parsed.state,
         },
-        test_id.is_some(),
-    )
+        announce: test_id.is_some(),
+    })
+}
+
+/// Picks the directory the product window opens: the user profile for a real
+/// instance, or the isolated instance's empty staging directory for probes.
+fn product_start_directory(dirs: &DataDirs) -> Result<PathBuf, String> {
+    if dirs.is_isolated() {
+        return Ok(dirs.staging_dir());
+    }
+    let directory = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .ok_or_else(|| "the start directory is unavailable".to_owned())?;
+    if !directory.is_dir() {
+        return Err("the start directory is unavailable".to_owned());
+    }
+    Ok(directory)
 }
 
 /// Writes one frame of the window into a PNG file (test-only).
@@ -278,15 +325,30 @@ struct WindowCapture {
     state: Option<PathBuf>,
 }
 
-fn run_window(
+struct WindowRuntime {
     palette: Palette,
     catalogs: Catalogs,
     focus: bool,
+    engine: Arc<ListingEngine>,
+    target: DirTarget,
     exit_after: Option<Duration>,
     actions: Option<Vec<TestAction>>,
     capture: WindowCapture,
     announce: bool,
-) -> i32 {
+}
+
+fn run_window(runtime: WindowRuntime) -> i32 {
+    let WindowRuntime {
+        palette,
+        catalogs,
+        focus,
+        engine,
+        target,
+        exit_after,
+        actions,
+        capture,
+        announce,
+    } = runtime;
     let exit_code = Rc::new(Cell::new(0));
     let failure_code = Rc::clone(&exit_code);
     gpui_kit::application().run(move |cx: &mut App| {
@@ -309,7 +371,11 @@ fn run_window(
             ..WindowOptions::default()
         };
         let opened = cx.open_window(options, move |_window, cx| {
-            cx.new(|_cx| ProductPage::new(palette, fonts, &catalogs))
+            let port =
+                EngineDirectoryPort::new(Arc::clone(&engine), cx.background_executor().clone());
+            let navigation = Rc::new(DirectoryNavigation::new(port));
+            navigation.navigate(target.clone());
+            cx.new(|_cx| ProductPage::new(palette, fonts, &catalogs, navigation, target))
         });
         let WindowCapture { screenshot, state } = capture;
         cx.spawn(async move |cx| {
@@ -412,7 +478,7 @@ async fn settle_frame(window: AnyWindowHandle, cx: &mut AsyncApp) {
 mod tests {
     use super::{
         ACTIVE_FLAG, EXIT_AFTER_FLAG, Instance, TEST_ACTIONS_FLAG, TEST_SCREENSHOT_FLAG,
-        TEST_STATE_FLAG, parse_product_args,
+        TEST_STATE_FLAG, parse_product_args, product_start_directory,
     };
     use crate::platform::data::DataDirs;
     use crate::platform::windows::SingleInstanceLock;
@@ -500,6 +566,28 @@ mod tests {
                 parse_product_args(&args(&[flag, "out", EXIT_AFTER_FLAG, "10"]), test_id).is_err()
             );
         }
+    }
+
+    #[test]
+    fn isolated_instances_start_in_their_own_empty_staging_directory() {
+        let root = std::env::temp_dir().join(format!("winds-start-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = DataDirs::for_instance(
+            &root.join("local"),
+            &root.join("roaming"),
+            Some("winds-test-start"),
+        );
+        dirs.ensure().expect("isolated layout is creatable");
+        let start = product_start_directory(&dirs).expect("isolated start directory");
+        assert_eq!(start, dirs.staging_dir());
+        assert!(start.is_dir());
+        assert_eq!(
+            std::fs::read_dir(&start)
+                .expect("staging directory is readable")
+                .count(),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(windows)]

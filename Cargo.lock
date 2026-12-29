@@ -8613,6 +8613,9 @@ dependencies = [
  "gpui",
  "gpui-kit",
  "serde_json",
+ "winds-app",
+ "winds-core",
+ "winds-view-logic",
 ]
 
 [[package]]
