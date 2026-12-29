@@ -60,6 +60,12 @@ pub enum PathsError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
+    /// The address-bar text is not a usable absolute path.
+    #[error("invalid address input")]
+    InvalidAddress {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
 }
 
 impl UserFacingError for PathsError {
@@ -71,6 +77,7 @@ impl UserFacingError for PathsError {
             Self::ReparsePoint { .. } => MessageKey::PATHS_REPARSE_POINT,
             Self::UnknownRoot { .. } => MessageKey::PATHS_UNKNOWN_ROOT,
             Self::InvalidEntryId { .. } => MessageKey::PATHS_INVALID_ENTRY_ID,
+            Self::InvalidAddress { .. } => MessageKey::PATHS_INVALID_ADDRESS,
         }
     }
 }
@@ -83,7 +90,8 @@ impl DiagnosedError for PathsError {
             | Self::InvalidUnc { context }
             | Self::ReparsePoint { context }
             | Self::UnknownRoot { context }
-            | Self::InvalidEntryId { context } => context,
+            | Self::InvalidEntryId { context }
+            | Self::InvalidAddress { context } => context,
         }
     }
 }
@@ -116,6 +124,12 @@ fn unknown_root(operation: &'static str, path: &Path) -> PathsError {
 fn invalid_entry_id(operation: &'static str, path: &Path) -> PathsError {
     PathsError::InvalidEntryId {
         context: DiagnosticContext::with_path(operation, path),
+    }
+}
+
+fn invalid_address(operation: &'static str, text: &str) -> PathsError {
+    PathsError::InvalidAddress {
+        context: DiagnosticContext::with_path(operation, text),
     }
 }
 
@@ -252,6 +266,69 @@ impl ResolvedPath {
     /// Returns the extension of the resolved entry, without the leading dot.
     pub fn extension(&self) -> Option<&OsStr> {
         extension(&self.absolute)
+    }
+}
+
+/// One navigable breadcrumb step of an [`AddressLocation`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocationSegment {
+    label: String,
+    target: DirTarget,
+    display: String,
+}
+
+impl LocationSegment {
+    /// Display label of the step, which is the anchor or folder name.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// Logical directory target reached by selecting this step.
+    pub fn target(&self) -> &DirTarget {
+        &self.target
+    }
+
+    /// Normalized absolute path text of this step; display only.
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+}
+
+/// A navigable directory resolved from address-bar text or a logical target.
+///
+/// `display` and the segment labels are display text only; navigation and
+/// history state refer to the logical [`DirTarget`]s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressLocation {
+    target: DirTarget,
+    display: String,
+    segments: Vec<LocationSegment>,
+}
+
+impl AddressLocation {
+    /// Returns the logical target of the current directory.
+    pub fn target(&self) -> &DirTarget {
+        &self.target
+    }
+
+    /// Returns the normalized absolute path text shown in the address bar.
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+
+    /// Returns the breadcrumb steps from the anchor root down to this location.
+    pub fn segments(&self) -> &[LocationSegment] {
+        &self.segments
+    }
+
+    /// Returns the ancestor location represented by breadcrumb step `index`.
+    pub fn segment_location(&self, index: usize) -> Option<Self> {
+        let segment = self.segments.get(index)?;
+        Some(Self {
+            target: segment.target.clone(),
+            display: segment.display.clone(),
+            segments: self.segments[..=index].to_vec(),
+        })
     }
 }
 
@@ -393,6 +470,122 @@ impl PathEngine {
             relative: normalized_relative,
         })
     }
+
+    /// Describes a registered logical target as display text and breadcrumb trail.
+    ///
+    /// The trail starts at the anchor root that owns the target, so a target
+    /// below a registered directory root shows that directory as its first step.
+    pub fn describe_location(&self, target: &DirTarget) -> Result<AddressLocation, PathsError> {
+        let resolved = self.resolve_dir_target(target, PathIntent::LocateDirectory)?;
+        let (_, root) = self
+            .roots
+            .iter()
+            .find(|(id, _)| id == resolved.root_id())
+            .ok_or_else(|| unknown_root("describe_location", resolved.absolute()))?;
+        self.location_at(resolved.root_id(), root.path(), resolved.relative())
+    }
+
+    /// Resolves address-bar text into a navigable location.
+    ///
+    /// Text inside an already registered root anchors at the longest matching
+    /// root; any other absolute path registers its volume root (drive or UNC
+    /// share) as the anchor and resolves relative to it.
+    pub fn resolve_address(
+        &mut self,
+        input: &str,
+        home: &Path,
+    ) -> Result<AddressLocation, PathsError> {
+        let absolute = parse_address_text(input, home)?;
+        let (root_id, anchor) = match self.match_registered_root(&absolute) {
+            Some((root_id, anchor)) => (root_id.clone(), anchor.to_path_buf()),
+            None => {
+                let volume: PathBuf = absolute.components().take(ROOT_COMPONENTS).collect();
+                let root_id = self.register_root(&volume)?;
+                let anchor = self
+                    .roots
+                    .iter()
+                    .find(|(id, _)| id == &root_id)
+                    .map(|(_, root)| root.path().to_path_buf())
+                    .ok_or_else(|| unknown_root("resolve_address", &volume))?;
+                (root_id, anchor)
+            }
+        };
+        let relative = absolute
+            .strip_prefix(&anchor)
+            .map(Path::to_path_buf)
+            .map_err(|_| unknown_root("resolve_address", &absolute))?;
+        self.location_at(&root_id, &anchor, &relative)
+    }
+
+    fn match_registered_root(&self, absolute: &Path) -> Option<(&RootId, &Path)> {
+        self.roots
+            .iter()
+            .filter(|(_, root)| absolute.starts_with(root.path()))
+            .max_by_key(|(_, root)| root.path().as_os_str().len())
+            .map(|(id, root)| (id, root.path()))
+    }
+
+    fn location_at(
+        &self,
+        root_id: &RootId,
+        anchor: &Path,
+        relative: &Path,
+    ) -> Result<AddressLocation, PathsError> {
+        let anchor_display = anchor.to_string_lossy().into_owned();
+        let mut segments = vec![LocationSegment {
+            label: anchor_label(anchor),
+            target: DirTarget::new(self.make_entry_id(root_id, "")?),
+            display: anchor_display,
+        }];
+        let mut cumulative = PathBuf::new();
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return Err(out_of_bounds("location_at", relative));
+            };
+            cumulative.push(name);
+            segments.push(LocationSegment {
+                label: name.to_string_lossy().into_owned(),
+                target: DirTarget::new(self.make_entry_id(root_id, &cumulative)?),
+                display: anchor.join(&cumulative).to_string_lossy().into_owned(),
+            });
+        }
+        let Some(last) = segments.last() else {
+            return Err(out_of_bounds("location_at", relative));
+        };
+        Ok(AddressLocation {
+            target: last.target.clone(),
+            display: last.display.clone(),
+            segments,
+        })
+    }
+}
+
+/// Display label of an anchor root: the volume label for volume roots, or
+/// the final directory name for directory roots.
+fn anchor_label(anchor: &Path) -> String {
+    if anchor.components().count() == ROOT_COMPONENTS {
+        #[cfg(windows)]
+        if let Some(Component::Prefix(prefix)) = anchor.components().next() {
+            use std::path::Prefix;
+            match prefix.kind() {
+                Prefix::Disk(letter) => {
+                    return format!("{}:", char::from(letter).to_ascii_uppercase());
+                }
+                Prefix::UNC(server, share) => {
+                    return format!(
+                        r"\\{}\{}",
+                        server.to_string_lossy(),
+                        share.to_string_lossy()
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    anchor
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| anchor.to_string_lossy().into_owned())
 }
 
 fn decode_entry_id(id: &EntryId) -> Result<(RootId, PathBuf), PathsError> {
@@ -415,6 +608,123 @@ fn decode_entry_id(id: &EntryId) -> Result<(RootId, PathBuf), PathsError> {
         return Err(reject());
     }
     Ok((RootId(root.to_owned()), PathBuf::from(relative)))
+}
+
+/// Parses raw address-bar text into a normalized absolute path.
+///
+/// A matched pair of double quotes around the whole input is stripped, a
+/// leading `~` or `~\` expands to `home`, and repeated separators collapse
+/// into one while the leading UNC pair stays. Windows drive and UNC forms are
+/// accepted, including a bare `D:` for a drive root. Empty, relative,
+/// unpaired-quote and `~name` forms are rejected with
+/// [`PathsError::InvalidAddress`]; malformed UNC shares and escaping `..`
+/// fragments keep their dedicated errors.
+pub fn parse_address_text(input: &str, home: &Path) -> Result<PathBuf, PathsError> {
+    const OPERATION: &str = "parse_address_text";
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(invalid_address(OPERATION, input));
+    }
+    let unquoted =
+        strip_wrapping_quotes(trimmed).ok_or_else(|| invalid_address(OPERATION, trimmed))?;
+    let text = unquoted.trim();
+    if text.is_empty() || text.contains('\0') || text.contains('"') {
+        return Err(invalid_address(OPERATION, text));
+    }
+    let candidate = expand_home(text, home).ok_or_else(|| invalid_address(OPERATION, text))?;
+    #[cfg(windows)]
+    {
+        parse_windows_address(&candidate, text)
+    }
+    #[cfg(not(windows))]
+    {
+        if !candidate.is_absolute() {
+            return Err(invalid_address(OPERATION, text));
+        }
+        Ok(parse_root(&candidate)?.path)
+    }
+}
+
+fn strip_wrapping_quotes(text: &str) -> Option<&str> {
+    if let Some(inner) = text.strip_prefix('"') {
+        return inner.strip_suffix('"').filter(|inner| !inner.contains('"'));
+    }
+    if text.contains('"') {
+        return None;
+    }
+    Some(text)
+}
+
+fn expand_home(text: &str, home: &Path) -> Option<PathBuf> {
+    if text == "~" {
+        return Some(home.to_path_buf());
+    }
+    if let Some(rest) = text.strip_prefix("~\\").or_else(|| text.strip_prefix("~/")) {
+        return Some(if rest.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rest)
+        });
+    }
+    if text.starts_with('~') {
+        return None;
+    }
+    Some(PathBuf::from(text))
+}
+
+#[cfg(windows)]
+fn parse_windows_address(candidate: &Path, raw: &str) -> Result<PathBuf, PathsError> {
+    const OPERATION: &str = "parse_address_text";
+    let text = candidate
+        .to_str()
+        .ok_or_else(|| invalid_address(OPERATION, raw))?;
+    let collapsed = collapse_windows_separators(text);
+    let bytes = collapsed.as_bytes();
+    let has_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let is_unc = collapsed.starts_with(r"\\");
+    if !has_drive && !is_unc {
+        return Err(invalid_address(OPERATION, raw));
+    }
+    let normalized = if bytes.len() == 2 {
+        format!("{}:\\", char::from(bytes[0]).to_ascii_uppercase())
+    } else if has_drive {
+        let mut upper = collapsed.clone();
+        let letter = char::from(bytes[0]).to_ascii_uppercase().to_string();
+        upper.replace_range(0..1, &letter);
+        upper
+    } else {
+        collapsed
+    };
+    Ok(parse_root(&normalized)?.path)
+}
+
+#[cfg(windows)]
+fn collapse_windows_separators(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut leading = 0usize;
+    while matches!(chars.peek(), Some('\\') | Some('/')) {
+        chars.next();
+        leading += 1;
+    }
+    match leading {
+        0 => {}
+        1 => out.push('\\'),
+        _ => out.push_str(r"\\"),
+    }
+    let mut previous_was_separator = leading > 0;
+    for ch in chars {
+        if ch == '\\' || ch == '/' {
+            if !previous_was_separator {
+                out.push('\\');
+            }
+            previous_was_separator = true;
+        } else {
+            out.push(ch);
+            previous_was_separator = false;
+        }
+    }
+    out
 }
 
 /// Parses an absolute base path, returning its root classification and normalized path.

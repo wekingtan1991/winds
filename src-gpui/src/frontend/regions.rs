@@ -32,6 +32,12 @@ pub const ADDRESS_REGION_ID: &str = "address-region";
 pub const ADDRESS_BAR_ID: &str = "address-bar";
 /// Element id of the breadcrumb trail.
 pub const BREADCRUMB_ID: &str = "breadcrumb";
+/// Element id of the editable address input shown while editing.
+pub const ADDRESS_INPUT_ID: &str = "address-input";
+/// Element id of the empty area of the address bar that switches to editing.
+pub const ADDRESS_EDIT_ZONE_ID: &str = "address-edit-zone";
+/// Element id of the rejected address-bar input message.
+pub const ADDRESS_ERROR_ID: &str = "address-error";
 /// Element id of the list region.
 pub const LIST_REGION_ID: &str = "list-region";
 /// Element id of the list column header strip.
@@ -40,13 +46,6 @@ pub const LIST_HEADER_ID: &str = "list-header";
 pub const LIST_BODY_ID: &str = "list-body";
 /// Element id of the status bar.
 pub const STATUS_BAR_ID: &str = "status-bar";
-
-/// One display segment of the breadcrumb trail.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BreadcrumbSegment {
-    /// Text shown for this segment, resolved from the locale catalogs.
-    pub label: String,
-}
 
 /// Horizontal sizing of a list column header.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -95,52 +94,42 @@ fn with_ui_font(mut element: Div, fonts: &Fonts) -> Div {
     element
 }
 
-/// Renders the address/breadcrumb region: a surface-1 row holding an inset
-/// surface-2 address bar with the breadcrumb trail.
-pub fn render_address_region(
-    palette: &Palette,
-    fonts: &Fonts,
-    segments: &[BreadcrumbSegment],
-    separator: &str,
-) -> AnyElement {
-    let mut crumbs = div()
-        .id(BREADCRUMB_ID)
-        .test_support()
+/// Renders the background of one breadcrumb step without click handling.
+///
+/// Interactive steps attach their own element id and click handler on the
+/// returned element; the current step uses emphasized text.
+pub fn breadcrumb_item(palette: &Palette, label: &str, is_current: bool) -> Div {
+    let mut item = div()
+        .h(px(CRUMB_H))
+        .px(px(CRUMB_PAD_X))
         .flex()
         .items_center()
-        .flex_1()
-        .min_w(px(0.0))
-        .overflow_hidden();
-    for (index, segment) in segments.iter().enumerate() {
-        if index > 0 {
-            crumbs = crumbs.child(
-                div()
-                    .flex_none()
-                    .text_color(palette.fg_faint)
-                    .child(separator.to_owned()),
-            );
-        }
-        let is_current = index + 1 == segments.len();
-        let mut item = div()
-            .h(px(CRUMB_H))
-            .px(px(CRUMB_PAD_X))
-            .flex()
-            .items_center()
-            .flex_none()
-            .whitespace_nowrap()
-            .text_color(if is_current {
-                palette.fg
-            } else {
-                palette.fg_muted
-            })
-            .child(segment.label.clone());
-        if is_current {
-            item = item.font_weight(LABEL_WEIGHT);
-        }
-        crumbs = crumbs.child(item);
+        .flex_none()
+        .whitespace_nowrap()
+        .text_color(if is_current {
+            palette.fg
+        } else {
+            palette.fg_muted
+        })
+        .child(label.to_owned());
+    if is_current {
+        item = item.font_weight(LABEL_WEIGHT);
     }
+    item
+}
 
-    let address_bar = div()
+/// Renders the separator glyph between two breadcrumb steps.
+pub fn breadcrumb_separator(palette: &Palette, separator: &str) -> Div {
+    div()
+        .flex_none()
+        .text_color(palette.fg_faint)
+        .child(separator.to_owned())
+}
+
+/// Renders the inset address bar shell that holds the breadcrumb trail or the
+/// editable address input.
+pub fn render_address_bar(palette: &Palette, children: Vec<AnyElement>) -> AnyElement {
+    div()
         .id(ADDRESS_BAR_ID)
         .test_support()
         .h(px(palette.ctl_h))
@@ -156,8 +145,13 @@ pub fn render_address_region(
         .rounded(px(palette.radius_ctl))
         .text_size(px(palette.fs_sm))
         .line_height(px(palette.lh_sm))
-        .child(crumbs);
+        .children(children)
+        .into_any_element()
+}
 
+/// Renders the address/breadcrumb region: a surface-1 row holding the inset
+/// address bar built by [`render_address_bar`].
+pub fn render_address_region(palette: &Palette, fonts: &Fonts, bar: AnyElement) -> AnyElement {
     let region = with_ui_font(
         div()
             .h(px(ADDRESS_REGION_H))
@@ -173,7 +167,7 @@ pub fn render_address_region(
     )
     .id(ADDRESS_REGION_ID)
     .test_support()
-    .child(address_bar);
+    .child(bar);
     region.into_any_element()
 }
 

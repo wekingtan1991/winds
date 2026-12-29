@@ -15,6 +15,7 @@ mod tests {
         update::UpdatePort,
     };
     use winds_core::contract::{PageRequest, PageResponse};
+    use winds_core::paths::{AddressLocation, PathsError};
 
     struct Ports;
 
@@ -24,6 +25,12 @@ mod tests {
     impl SettingsStore for Ports {}
 
     impl DirectoryPort for Ports {
+        fn resolve_address(&self, _input: &str) -> Result<AddressLocation, DirectoryError> {
+            Err(DirectoryError::Paths(PathsError::InvalidAddress {
+                context: winds_core::diagnostics::DiagnosticContext::new("ports-test"),
+            }))
+        }
+
         async fn list_page(
             &self,
             _request: PageRequest,

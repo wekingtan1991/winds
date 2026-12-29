@@ -7,7 +7,8 @@ use winds_core::contract::DirTarget;
 use winds_core::diagnostics::{DiagnosedError, MessageKey, UserFacingError};
 use winds_core::paths::{
     PathEngine, PathIntent, PathsError, PlaceholderProbe, PlaceholderState, RootId, RootKind,
-    drive_letter, extension, join, normalize, normalize_relative, parse_root, unc_parts,
+    drive_letter, extension, join, normalize, normalize_relative, parse_address_text, parse_root,
+    unc_parts,
 };
 
 #[test]
@@ -332,4 +333,178 @@ fn path_engine_errors_retain_internal_path_for_diagnosis_but_never_leak_it() {
         ),
         "out-of-bounds error is structurally typed",
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn address_text_parses_quoted_tilde_collapsed_drive_and_unc_forms() {
+    let home = Path::new(r"C:\home-fixture");
+
+    assert_eq!(
+        parse_address_text(r"d:\资料\中文 报告.txt", home).expect("drive path is valid"),
+        PathBuf::from(r"D:\资料\中文 报告.txt")
+    );
+    assert_eq!(
+        parse_address_text("c:", home).expect("bare drive addresses its root"),
+        PathBuf::from(r"C:\")
+    );
+    assert_eq!(
+        parse_address_text(r"C:/资料///子目录\\文件", home).expect("separators collapse"),
+        PathBuf::from(r"C:\资料\子目录\文件")
+    );
+    assert_eq!(
+        parse_address_text(r#"  "C:\\Program Files\\Winds"  "#, home)
+            .expect("quoted path with spaces is valid"),
+        PathBuf::from(r"C:\Program Files\Winds")
+    );
+    assert_eq!(
+        parse_address_text("~", home).expect("bare tilde expands to home"),
+        PathBuf::from(r"C:\home-fixture")
+    );
+    assert_eq!(
+        parse_address_text(r"~\文档", home).expect("tilde subpath expands to home"),
+        PathBuf::from(r"C:\home-fixture\文档")
+    );
+    assert_eq!(
+        parse_address_text("~/资料", home).expect("tilde forward-slash subpath expands to home"),
+        PathBuf::from(r"C:\home-fixture\资料")
+    );
+    assert_eq!(
+        parse_address_text(r"C:\资料\.\缓存\..\报告.txt", home).expect("inner dot segments fold"),
+        PathBuf::from(r"C:\资料\报告.txt")
+    );
+    assert_eq!(
+        parse_address_text(r"\\文件服务器\\共享目录\\中文", home)
+            .expect("UNC with repeated separators is valid"),
+        PathBuf::from(r"\\文件服务器\共享目录\中文")
+    );
+    assert_eq!(
+        parse_address_text(r#""\\文件服务器/共享目录/中文""#, home)
+            .expect("quoted UNC with forward slashes is valid"),
+        PathBuf::from(r"\\文件服务器\共享目录\中文")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn address_text_rejects_empty_relative_malformed_and_escaping_forms() {
+    let home = Path::new(r"C:\home-fixture");
+    let is_invalid_address = |input: &str| {
+        matches!(
+            parse_address_text(input, home),
+            Err(PathsError::InvalidAddress { .. })
+        )
+    };
+
+    assert!(is_invalid_address(""));
+    assert!(is_invalid_address("   "));
+    assert!(is_invalid_address(r"relative\path"));
+    assert!(is_invalid_address(r#""C:\未闭合"#));
+    assert!(is_invalid_address(r#"C:\带"引号"\目录"#));
+    assert!(is_invalid_address("~someone"));
+    assert!(is_invalid_address(r"1:\data"));
+
+    assert!(matches!(
+        parse_address_text(r"C:\a\..\..\b", home),
+        Err(PathsError::OutOfBounds { .. })
+    ));
+    assert!(matches!(
+        parse_address_text(r"\\server", home),
+        Err(PathsError::InvalidUnc { .. })
+    ));
+
+    let error = parse_address_text(r"relative\private\report.txt", home)
+        .expect_err("relative input is rejected");
+    assert_eq!(
+        error.user_summary().key(),
+        MessageKey::PATHS_INVALID_ADDRESS
+    );
+    assert!(!format!("{error}").contains("private"));
+}
+
+#[cfg(windows)]
+#[test]
+fn engine_resolves_address_input_into_anchor_relative_segments_and_targets() {
+    let dir = tempdir().expect("real temporary directory is available");
+    let subdir = dir.path().join("子目录");
+    std::fs::create_dir(&subdir).expect("subdirectory is created");
+    let mut engine = PathEngine::new();
+    let root = engine
+        .register_root(dir.path())
+        .expect("temp root registers");
+
+    let location = engine
+        .resolve_address(&subdir.to_string_lossy(), dir.path())
+        .expect("path inside the registered root resolves");
+    let labels: Vec<&str> = location
+        .segments()
+        .iter()
+        .map(|segment| segment.label())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            dir.path()
+                .file_name()
+                .expect("leaf name")
+                .to_str()
+                .expect("utf-8"),
+            "子目录"
+        ],
+        "a location inside a registered root anchors at that root",
+    );
+    assert_eq!(location.display(), subdir.to_string_lossy());
+    assert_eq!(engine.roots().len(), 1, "existing root is reused");
+
+    let resolved = engine
+        .resolve_dir_target(location.target(), PathIntent::LocateDirectory)
+        .expect("resolved target points at the real directory");
+    assert_eq!(resolved.absolute(), subdir);
+    assert_eq!(
+        engine
+            .describe_location(location.target())
+            .expect("round trip"),
+        location
+    );
+
+    let ancestor = location
+        .segment_location(0)
+        .expect("anchor step resolves to its own location");
+    let root_target = DirTarget::new(
+        engine
+            .make_entry_id(&root, "")
+            .expect("root target id is created"),
+    );
+    assert_eq!(ancestor.target(), &root_target);
+    assert_eq!(ancestor.segments().len(), 1);
+    assert_eq!(ancestor.display(), dir.path().to_string_lossy());
+    assert_eq!(location.segment_location(2), None);
+
+    let home_location = engine
+        .resolve_address("~", dir.path())
+        .expect("tilde expands to the supplied home");
+    assert_eq!(home_location.target(), ancestor.target());
+
+    let outside = engine
+        .resolve_address(r"C:\Windows\System32", dir.path())
+        .expect("path outside registered roots resolves from its volume");
+    assert_eq!(engine.roots().len(), 2, "volume root is registered once");
+    assert_eq!(engine.roots()[1].1.kind(), &RootKind::Drive { letter: 'C' });
+    let labels: Vec<&str> = outside
+        .segments()
+        .iter()
+        .map(|segment| segment.label())
+        .collect();
+    assert_eq!(labels, vec!["C:", "Windows", "System32"]);
+    assert_eq!(outside.display(), r"C:\Windows\System32");
+
+    let unc = engine
+        .resolve_address(r"\\文件服务器\共享目录\中文", dir.path())
+        .expect("UNC path resolves from its share root");
+    let labels: Vec<&str> = unc
+        .segments()
+        .iter()
+        .map(|segment| segment.label())
+        .collect();
+    assert_eq!(labels, vec![r"\\文件服务器\共享目录", "中文"]);
 }

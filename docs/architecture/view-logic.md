@@ -18,4 +18,4 @@
 
 ## 当前实现
 
-`crates/winds-view-logic/src/selection.rs` 提供 `VisibleRange::clamp` 与 `SelectionModel`（单选、Shift 连选、Ctrl 隔选、全选标记与排除集合、反选，只保存逻辑标识）；`crates/winds-view-logic/src/navigation.rs` 提供键盘导航目标与滚动跟随意图换算；`crates/winds-view-logic/src/marquee.rs` 提供框选矩形到可见行区间的换算；`crates/winds-view-logic/src/window.rs` 提供像素滚动偏移到可见行的防御性换算（`visible_rows`），以及只持单页的 `PageWindow` 与未加载区间翻页请求规划（`request_for_visible`）；`crates/winds-view-logic/src/keybinding.rs` 提供键组合规范化、命令意图、冲突检测与默认键表，规则见[快捷键](../design/hotkey.md)。其余模块随实现票补充。
+`crates/winds-view-logic/src/selection.rs` 提供 `VisibleRange::clamp` 与 `SelectionModel`（单选、Shift 连选、Ctrl 隔选、全选标记与排除集合、反选，只保存逻辑标识）；`crates/winds-view-logic/src/navigation.rs` 提供键盘导航目标与滚动跟随意图换算；`crates/winds-view-logic/src/marquee.rs` 提供框选矩形到可见行区间的换算；`crates/winds-view-logic/src/window.rs` 提供像素滚动偏移到可见行的防御性换算（`visible_rows`），以及只持单页的 `PageWindow` 与未加载区间翻页请求规划（`request_for_visible`）；`crates/winds-view-logic/src/history.rs` 提供通用导航历史栈 `NavigationHistory<T>`（重复当前不重复入栈、跳转新位置截断前进分支、越界进退保持不动）；`crates/winds-view-logic/src/keybinding.rs` 提供键组合规范化、命令意图、冲突检测与默认键表，规则见[快捷键](../design/hotkey.md)。其余模块随实现票补充。

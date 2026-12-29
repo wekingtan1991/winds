@@ -61,6 +61,18 @@ impl<P: DirectoryPort> DirectoryNavigation<P> {
             .map(|active| active.target.clone())
     }
 
+    /// Resolves address-bar text through the port without switching navigation.
+    ///
+    /// The caller switches navigation with [`Self::navigate`] only after a
+    /// successful resolution, so rejected input leaves the active directory
+    /// untouched.
+    pub fn resolve_address(
+        &self,
+        input: &str,
+    ) -> Result<winds_core::paths::AddressLocation, DirectoryError> {
+        self.port.resolve_address(input)
+    }
+
     /// Requests one page for the active navigation.
     ///
     /// When `request` targets a directory other than the active navigation,
@@ -114,6 +126,7 @@ mod tests {
     struct FakeState {
         calls: Mutex<Vec<PageRequest>>,
         tokens: Mutex<Vec<CancelToken>>,
+        address_inputs: Mutex<Vec<String>>,
         pages_produced: AtomicUsize,
         pending_once: AtomicBool,
         ignore_cancel: AtomicBool,
@@ -125,6 +138,22 @@ mod tests {
     }
 
     impl DirectoryPort for FakeDirectoryPort {
+        fn resolve_address(
+            &self,
+            input: &str,
+        ) -> Result<winds_core::paths::AddressLocation, DirectoryError> {
+            self.state
+                .address_inputs
+                .lock()
+                .expect("address inputs lock")
+                .push(input.to_owned());
+            Err(DirectoryError::Paths(
+                winds_core::paths::PathsError::InvalidAddress {
+                    context: DiagnosticContext::new("test"),
+                },
+            ))
+        }
+
         async fn list_page(
             &self,
             request: PageRequest,
@@ -312,6 +341,33 @@ mod tests {
             MessageKey::LISTING_PAGE_TOO_LARGE
         );
         assert_eq!(state.pages_produced.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn resolve_address_delegates_text_to_the_port_without_switching_navigation() {
+        let state = Arc::new(FakeState::default());
+        let navigation = DirectoryNavigation::new(FakeDirectoryPort {
+            state: state.clone(),
+        });
+        let target = directory_target(1);
+        navigation.navigate(target.clone());
+
+        let error = navigation
+            .resolve_address(r"relative\input")
+            .expect_err("rejected address input surfaces the port error");
+        assert_eq!(
+            error.user_summary().key(),
+            MessageKey::PATHS_INVALID_ADDRESS
+        );
+        assert_eq!(
+            state.address_inputs.lock().expect("inputs lock").as_slice(),
+            [r"relative\input".to_owned()]
+        );
+        assert_eq!(
+            navigation.current_target(),
+            Some(target),
+            "failed resolution leaves the active directory untouched"
+        );
     }
 
     #[test]

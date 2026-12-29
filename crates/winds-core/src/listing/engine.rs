@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
@@ -19,7 +19,7 @@ use crate::diagnostics::{DiagnosedError, DiagnosticContext};
 use crate::listing::ListingError;
 use crate::listing::identity;
 use crate::listing::sort::{SortKey, compare_rows, sort_key_for};
-use crate::paths::{PathEngine, PathIntent, PathsError, ResolvedPath};
+use crate::paths::{AddressLocation, PathEngine, PathIntent, PathsError, ResolvedPath};
 
 /// Default sort intent applied when a page request omits one.
 pub const DEFAULT_SORT: SortIntent = SortIntent {
@@ -46,7 +46,7 @@ pub struct RefreshReport {
 
 /// Real directory enumerator implementing the single paged enumeration contract.
 pub struct ListingEngine {
-    paths: PathEngine,
+    paths: Mutex<PathEngine>,
     store: Mutex<SnapshotStore>,
 }
 
@@ -61,29 +61,40 @@ impl ListingEngine {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            paths: PathEngine::new(),
+            paths: Mutex::new(PathEngine::new()),
             store: Mutex::new(SnapshotStore::default()),
         }
     }
 
     /// Registers an absolute root path and returns its logical identifier.
     pub fn register_root(&mut self, absolute: impl Into<PathBuf>) -> Result<RootId, PathsError> {
-        self.paths.register_root(absolute)
+        self.lock_paths_mut().register_root(absolute)
     }
 
     /// Mutable access to the path engine for placeholder-probe injection.
     pub fn path_engine_mut(&mut self) -> &mut PathEngine {
-        &mut self.paths
+        self.lock_paths_mut()
     }
 
     /// Creates a logical directory target for a root-relative path.
     pub fn directory_target(
         &self,
         root: &RootId,
-        relative: impl AsRef<std::path::Path>,
+        relative: impl AsRef<Path>,
     ) -> Result<DirTarget, PathsError> {
-        let id = self.paths.make_entry_id(root, relative)?;
+        let paths = self.lock_paths();
+        let id = paths.make_entry_id(root, relative)?;
         Ok(DirTarget::new(id))
+    }
+
+    /// Describes a logical target as address-bar display text and breadcrumb trail.
+    pub fn describe_location(&self, target: &DirTarget) -> Result<AddressLocation, PathsError> {
+        self.lock_paths().describe_location(target)
+    }
+
+    /// Resolves address-bar text into a navigable location.
+    pub fn resolve_address(&self, input: &str, home: &Path) -> Result<AddressLocation, PathsError> {
+        self.lock_paths().resolve_address(input, home)
     }
 
     /// Re-enumerates `target` and replaces its active snapshot, preserving ids
@@ -92,8 +103,17 @@ impl ListingEngine {
     /// An existing active snapshot keeps its sort intent; without one the
     /// default sort intent is used. The previous snapshot is invalidated.
     pub fn refresh(&self, target: &DirTarget) -> Result<RefreshReport, ListingError> {
+        let paths = self.lock_paths();
         let mut store = self.lock_store();
-        store.refresh(&self.paths, target)
+        store.refresh(&paths, target)
+    }
+
+    fn lock_paths(&self) -> MutexGuard<'_, PathEngine> {
+        self.paths.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_paths_mut(&mut self) -> &mut PathEngine {
+        self.paths.get_mut().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn lock_store(&self) -> MutexGuard<'_, SnapshotStore> {
@@ -104,6 +124,7 @@ impl ListingEngine {
 impl DirectoryEnumerator for ListingEngine {
     fn list_page(&self, request: &PageRequest) -> Result<PageResponse, ListingError> {
         request.validate()?;
+        let paths = self.lock_paths();
         let mut store = self.lock_store();
         let FilterIntent::None = request.filter;
 
@@ -133,7 +154,7 @@ impl DirectoryEnumerator for ListingEngine {
         }
 
         let sort = request.sort.unwrap_or(DEFAULT_SORT);
-        let snapshot_id = store.build_fresh(&self.paths, &request.target, sort, request.filter)?;
+        let snapshot_id = store.build_fresh(&paths, &request.target, sort, request.filter)?;
         let snapshot = store
             .snapshots
             .get(&snapshot_id)

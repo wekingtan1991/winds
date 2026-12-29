@@ -2,31 +2,50 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, Context, IntoElement, Render, UniformListScrollHandle, Window, div, prelude::*,
+    AnyElement, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Subscription,
+    TestSupportExt, UniformListScrollHandle, Window, div, point, prelude::*, px,
 };
 use winds_app::ports::directory::DirectoryPort;
 use winds_app::usecases::directory_navigation::{DirectoryNavigation, PageLoad};
-use winds_core::contract::{DirTarget, FilterIntent, PageRequest};
+use winds_core::contract::{FilterIntent, PageRequest};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
+use winds_core::paths::AddressLocation;
+use winds_view_logic::history::NavigationHistory;
+use winds_view_logic::keybinding::CommandIntent;
 use winds_view_logic::window::{LIST_PAGE_SIZE, PageRange, PageWindow, visible_rows};
 
 use super::i18n::Catalogs;
-use super::regions::{self, BreadcrumbSegment, ColumnHeader, LIST_CHROME_H};
+use super::keys;
+use super::regions::{self, ColumnHeader, LIST_CHROME_H};
 use super::tables::{self, ListTypeLabels};
 use super::theme::{Fonts, Palette};
+
+/// Width of the address-bar area that switches from the breadcrumb trail to
+/// text editing on click, in logical pixels.
+const ADDRESS_EDIT_ZONE_W: f32 = 44.0;
 
 /// Root view of the product window: address/breadcrumb region, paged list region and status bar.
 pub struct ProductPage<P: DirectoryPort> {
     palette: Palette,
     fonts: Fonts,
     catalogs: Catalogs,
-    breadcrumbs: Vec<BreadcrumbSegment>,
+    this_pc: String,
     breadcrumb_separator: String,
+    address_label: String,
     columns: Vec<ColumnHeader>,
     type_labels: ListTypeLabels,
     navigation: Rc<DirectoryNavigation<P>>,
-    target: DirTarget,
+    location: AddressLocation,
+    history: NavigationHistory<AddressLocation>,
+    focus: FocusHandle,
+    address: Entity<InputState>,
+    address_editing: bool,
+    address_draft: String,
+    address_error: Option<MessageKey>,
+    _subscriptions: Vec<Subscription>,
+    epoch: u64,
     scroll: UniformListScrollHandle,
     window: Rc<PageWindow>,
     pending: Option<PageRange>,
@@ -36,31 +55,61 @@ pub struct ProductPage<P: DirectoryPort> {
 }
 
 impl<P: DirectoryPort + 'static> ProductPage<P> {
-    /// Builds the single pane from loaded theme, fonts, locale catalogs and the
-    /// paged directory navigation use case.
+    /// Builds the single pane from loaded theme, fonts, locale catalogs, the
+    /// paged directory navigation use case and the initial location.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         palette: Palette,
         fonts: Fonts,
         catalogs: &Catalogs,
         navigation: Rc<DirectoryNavigation<P>>,
-        target: DirTarget,
+        location: AddressLocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
-        let breadcrumbs = vec![BreadcrumbSegment {
-            label: catalogs.resolve("nav.this_pc", &[]),
-        }];
+        let focus = cx.focus_handle();
+        let address = cx.new(|cx| InputState::new(window, cx));
+        let display = location.display().to_owned();
+        address.update(cx, |state, cx| state.set_value(display.clone(), window, cx));
+        let mut history = NavigationHistory::new();
+        history.push(location.clone());
+        let this_pc = catalogs.resolve("nav.this_pc", &[]);
         let breadcrumb_separator = catalogs.resolve("breadcrumb.separator", &[]);
+        let address_label = catalogs.resolve("address.input_label", &[]);
         let columns = regions::default_columns(catalogs);
         let type_labels = ListTypeLabels::from_catalogs(catalogs);
+        // Input events are handled on a deferred tick so handlers never update
+        // the emitting input entity while its own event is being delivered.
+        let subscription = cx.subscribe_in(
+            &address,
+            window,
+            |_this, _state, event: &InputEvent, window, cx| {
+                let event = event.clone();
+                cx.defer_in(window, move |this, window, cx| {
+                    this.on_address_event(event, window, cx);
+                });
+            },
+        );
+        window.focus(&focus, cx);
         Self {
             palette,
             fonts,
             catalogs: catalogs.clone(),
-            breadcrumbs,
+            this_pc,
             breadcrumb_separator,
+            address_label,
             columns,
             type_labels,
             navigation,
-            target,
+            address_draft: display,
+            location,
+            history,
+            focus,
+            address,
+            address_editing: false,
+            address_error: None,
+            _subscriptions: vec![subscription],
+            epoch: 0,
             scroll: UniformListScrollHandle::new(),
             window: Rc::new(PageWindow::empty()),
             pending: None,
@@ -73,11 +122,16 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// Returns the displayed page texts as probe state assertions see them.
     pub fn probe_state(&self) -> serde_json::Value {
         serde_json::json!({
-            "breadcrumbs": self
-                .breadcrumbs
-                .iter()
-                .map(|segment| segment.label.as_str())
-                .collect::<Vec<_>>(),
+            "breadcrumbs": self.breadcrumb_labels(),
+            "address": if self.address_editing {
+                self.address_draft.clone()
+            } else {
+                self.location.display().to_owned()
+            },
+            "addressError": self
+                .address_error
+                .map(|key| self.catalogs.resolve(key.as_str(), &[])),
+            "editing": self.address_editing,
             "columns": self
                 .columns
                 .iter()
@@ -101,13 +155,282 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     #[cfg(test)]
     pub(crate) fn scroll_to_for_test(&self, scroll_y: f32) {
         let handle = &self.scroll.0.borrow().base_handle;
-        handle.set_offset(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(-scroll_y)));
+        handle.set_offset(point(px(0.0), px(-scroll_y)));
+    }
+
+    /// Breadcrumb labels shown for the current location, starting with This PC.
+    fn breadcrumb_labels(&self) -> Vec<String> {
+        let mut labels = Vec::with_capacity(self.location.segments().len() + 1);
+        labels.push(self.this_pc.clone());
+        labels.extend(
+            self.location
+                .segments()
+                .iter()
+                .map(|segment| segment.label().to_owned()),
+        );
+        labels
     }
 
     fn status_text(&self) -> String {
         self.catalogs.resolve(
             "status.item_count",
             &[("count", &self.window.total().to_string())],
+        )
+    }
+
+    /// Switches to `location` and starts loading its first page.
+    fn enter_location(
+        &mut self,
+        location: AddressLocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigation.navigate(location.target().clone());
+        self.address_editing = false;
+        self.address_error = None;
+        self.address_draft = location.display().to_owned();
+        let display = location.display().to_owned();
+        self.address
+            .update(cx, |state, cx| state.set_value(display, window, cx));
+        self.location = location;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pending = None;
+        self.loaded_once = false;
+        self.failed = None;
+        self.failed_range = None;
+        self.window = Rc::new(PageWindow::empty());
+        self.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.0), px(0.0)));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Records `location` in the history and navigates to it.
+    fn go_to(&mut self, location: AddressLocation, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.push(location.clone());
+        self.enter_location(location, window, cx);
+    }
+
+    /// Enters address editing showing the current normalized path text.
+    fn begin_address_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.address_editing {
+            return;
+        }
+        self.address_editing = true;
+        self.address_error = None;
+        self.address_draft = self.location.display().to_owned();
+        let display = self.address_draft.clone();
+        self.address.update(cx, |state, cx| {
+            state.set_value(display, window, cx);
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Leaves address editing without navigating.
+    fn cancel_address_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.address_editing {
+            return;
+        }
+        self.address_editing = false;
+        self.address_error = None;
+        self.address_draft = self.location.display().to_owned();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Resolves the edited address text and navigates, or reports the rejection.
+    fn commit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.address_editing {
+            return;
+        }
+        let input = self.address.read(cx).value().to_string();
+        match self.navigation.resolve_address(&input) {
+            Ok(location) => {
+                self.address_error = None;
+                if location.target() == self.location.target() {
+                    self.address_draft = location.display().to_owned();
+                    let display = location.display().to_owned();
+                    self.address
+                        .update(cx, |state, cx| state.set_value(display, window, cx));
+                    self.location = location;
+                    self.address_editing = false;
+                    window.focus(&self.focus, cx);
+                    cx.notify();
+                } else {
+                    self.go_to(location, window, cx);
+                }
+            }
+            Err(error) => {
+                self.address_error = Some(error.user_summary().key());
+                cx.notify();
+            }
+        }
+    }
+
+    fn on_address_event(&mut self, event: InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::Change => {
+                if self.address_editing {
+                    self.address_draft = self.address.read(cx).value().to_string();
+                    if self.address_error.take().is_some() {
+                        cx.notify();
+                    }
+                }
+            }
+            InputEvent::PressEnter { secondary, shift } => {
+                if !secondary && !shift {
+                    self.commit_address(window, cx);
+                }
+            }
+            InputEvent::Focus | InputEvent::Blur => {}
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(intent) = keys::command_for_keystroke(&event.keystroke) else {
+            return;
+        };
+        match intent {
+            CommandIntent::FocusAddressBar => {
+                self.begin_address_edit(window, cx);
+                cx.stop_propagation();
+            }
+            CommandIntent::NavigateBack if !self.address_editing => {
+                self.navigate_back(window, cx);
+                cx.stop_propagation();
+            }
+            CommandIntent::NavigateForward if !self.address_editing => {
+                self.navigate_forward(window, cx);
+                cx.stop_propagation();
+            }
+            CommandIntent::NavigateToParent if !self.address_editing => {
+                self.navigate_parent(window, cx);
+                cx.stop_propagation();
+            }
+            CommandIntent::CancelOrClearSelection if self.address_editing => {
+                self.cancel_address_edit(window, cx);
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
+    }
+
+    fn navigate_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(location) = self.history.back().cloned() {
+            self.enter_location(location, window, cx);
+        }
+    }
+
+    fn navigate_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(location) = self.history.forward().cloned() {
+            self.enter_location(location, window, cx);
+        }
+    }
+
+    fn navigate_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(parent_index) = self.location.segments().len().checked_sub(2) else {
+            return;
+        };
+        if let Some(parent) = self.location.segment_location(parent_index) {
+            self.go_to(parent, window, cx);
+        }
+    }
+
+    fn select_crumb(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(location) = self.location.segment_location(index) else {
+            return;
+        };
+        if location.target() == self.location.target() {
+            return;
+        }
+        self.go_to(location, window, cx);
+    }
+
+    fn render_address_region(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = &self.palette;
+        let children = if self.address_editing {
+            let mut children = vec![
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        Input::new(&self.address)
+                            .id(regions::ADDRESS_INPUT_ID)
+                            .aria_label(self.address_label.clone())
+                            .appearance(false)
+                            .bordered(false)
+                            .h_full(),
+                    )
+                    .into_any_element(),
+            ];
+            if let Some(key) = self.address_error {
+                let message = self.catalogs.resolve(key.as_str(), &[]);
+                children.push(
+                    div()
+                        .id(regions::ADDRESS_ERROR_ID)
+                        .test_support()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .text_color(palette.fg_muted)
+                        .child(message)
+                        .into_any_element(),
+                );
+            }
+            children
+        } else {
+            let total = self.location.segments().len();
+            let mut crumbs = div()
+                .id(regions::BREADCRUMB_ID)
+                .test_support()
+                .flex()
+                .items_center()
+                .flex_1()
+                .min_w(px(0.0))
+                .overflow_hidden()
+                .child(regions::breadcrumb_item(palette, &self.this_pc, false));
+            for (index, segment) in self.location.segments().iter().enumerate() {
+                crumbs = crumbs
+                    .child(regions::breadcrumb_separator(
+                        palette,
+                        &self.breadcrumb_separator,
+                    ))
+                    .child(
+                        regions::breadcrumb_item(palette, segment.label(), index + 1 == total)
+                            .id(("crumb", index))
+                            .test_support()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_crumb(index, window, cx);
+                            })),
+                    );
+            }
+            vec![
+                crumbs.into_any_element(),
+                div()
+                    .id(regions::ADDRESS_EDIT_ZONE_ID)
+                    .test_support()
+                    .flex_none()
+                    .w(px(ADDRESS_EDIT_ZONE_W))
+                    .h_full()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.begin_address_edit(window, cx);
+                    }))
+                    .into_any_element(),
+            ]
+        };
+        regions::render_address_region(
+            palette,
+            &self.fonts,
+            regions::render_address_bar(palette, children),
         )
     }
 
@@ -149,7 +472,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 
     fn request_page(&mut self, range: PageRange, cx: &mut Context<Self>) {
         let request = PageRequest {
-            target: self.target.clone(),
+            target: self.location.target().clone(),
             start: range.start as u64,
             page_size: range.page_size,
             snapshot: self.window.snapshot(),
@@ -157,11 +480,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             filter: FilterIntent::None,
         };
         self.pending = Some(range);
+        let epoch = self.epoch;
         let navigation = Rc::clone(&self.navigation);
         cx.spawn(async move |this, cx| {
             let result = navigation.load_page(request).await;
             let _ = this.update(cx, |page, cx| {
-                page.finish_page_load(range, result, cx);
+                page.finish_page_load(epoch, range, result, cx);
                 cx.notify();
             });
         })
@@ -170,10 +494,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 
     fn finish_page_load(
         &mut self,
+        epoch: u64,
         range: PageRange,
         result: Result<PageLoad, winds_app::ports::directory::DirectoryError>,
         cx: &mut Context<Self>,
     ) {
+        if epoch != self.epoch {
+            return;
+        }
         self.pending = None;
         match result {
             Ok(PageLoad::Page(page)) => {
@@ -228,17 +556,15 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_page(window, cx);
         let body = self.render_body();
+        let address = self.render_address_region(cx);
+        let status = self.status_text();
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(self.palette.canvas)
-            .child(regions::render_address_region(
-                &self.palette,
-                &self.fonts,
-                &self.breadcrumbs,
-                &self.breadcrumb_separator,
-            ))
+            .track_focus(&self.focus)
+            .child(address)
             .child(regions::render_list_region(
                 &self.palette,
                 &self.fonts,
@@ -248,7 +574,8 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             .child(regions::render_status_bar(
                 &self.palette,
                 &self.fonts,
-                &self.status_text(),
+                &status,
             ))
+            .on_key_down(cx.listener(Self::on_key_down))
     }
 }

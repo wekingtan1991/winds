@@ -29,4 +29,4 @@
 
 ## 当前实现
 
-`crates/winds-core` 已有 `MAX_PAGE_SIZE`、`contract.rs` 的分页契约与 `EntryId` 签发体系（含 `FileEntry`、`EntryRow`、游标与虚拟根标识）、`diagnostics` 的诊断上下文与脱敏摘要、`batch` 的跳过并汇总结构、`paths` 的路径引擎与占位语义接口位、`listing` 的真实目录枚举与排序键快照（含刷新重枚举与 NTFS 文件身份探测），以及 `listing`、`operations`、`undo` 各自的 `thiserror` 错误枚举；文件操作、撤销与过滤执行逻辑按对应实现补齐。
+`crates/winds-core` 已有 `MAX_PAGE_SIZE`、`contract.rs` 的分页契约与 `EntryId` 签发体系（含 `FileEntry`、`EntryRow`、游标与虚拟根标识）、`diagnostics` 的诊断上下文与脱敏摘要、`batch` 的跳过并汇总结构、`paths` 的路径引擎与地址栏输入解析/位置描述（`parse_address_text`、`describe_location`、`resolve_address`）及占位语义接口位、`listing` 的真实目录枚举与排序键快照（含刷新重枚举与 NTFS 文件身份探测），以及 `listing`、`operations`、`undo` 各自的 `thiserror` 错误枚举；文件操作、撤销与过滤执行逻辑按对应实现补齐。
