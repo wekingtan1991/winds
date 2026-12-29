@@ -86,7 +86,12 @@ pub fn select_rows_in_rect(
     };
     let ids = &visible_ids[range.clone()];
     if modifiers.shift {
-        if let Some(target) = ids.last() {
+        let target = if rect.height < 0 {
+            ids.first()
+        } else {
+            ids.last()
+        };
+        if let Some(target) = target {
             selection.extend_range(visible_ids, target.clone());
         }
     } else if modifiers.ctrl {
@@ -224,6 +229,30 @@ mod tests {
                 y: 65,
                 width: 50,
                 height: 10,
+            },
+            mods(false, true),
+        );
+
+        assert_eq!(
+            selection.visible_selected(&visible),
+            vec![visible[1].clone(), visible[2].clone(), visible[3].clone()]
+        );
+    }
+
+    #[test]
+    fn marquee_shift_drag_up_extends_to_drag_end_row() {
+        let mut selection = SelectionModel::new();
+        let visible = ids(&["a", "b", "c", "d", "e"]);
+        selection.select_one(visible[3].clone());
+        select_rows_in_rect(
+            &mut selection,
+            &visible,
+            &rows(),
+            Rect {
+                x: 0,
+                y: 70,
+                width: 50,
+                height: -50,
             },
             mods(false, true),
         );

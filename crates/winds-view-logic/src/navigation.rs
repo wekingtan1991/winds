@@ -46,6 +46,7 @@ pub fn navigation_target(
     }
     let page = page_size.max(1);
     let last = total_rows - 1;
+    let focused_row = focused_row.map(|row| row.min(last));
     match intent {
         CommandIntent::MoveUp => Some(focused_row.map(|row| row.saturating_sub(1)).unwrap_or(last)),
         CommandIntent::MoveDown => Some(
@@ -141,6 +142,14 @@ mod tests {
             Some(4)
         );
         assert_eq!(
+            navigation_target(CommandIntent::MoveUp, Some(10), 5, 10),
+            Some(3)
+        );
+        assert_eq!(
+            navigation_target(CommandIntent::PageUp, Some(10), 5, 10),
+            Some(0)
+        );
+        assert_eq!(
             navigation_target(CommandIntent::Rename, Some(1), 5, 10),
             None
         );
@@ -220,6 +229,19 @@ mod tests {
             out_of_view.scroll_follow,
             ScrollFollow::ScrollDown { target_row: 14 }
         );
+
+        let stale_focus = resolve_navigation(
+            CommandIntent::MoveUp,
+            mods(false),
+            Some(30),
+            VisibleRange { start: 15, end: 20 },
+            &visible,
+            20,
+            4,
+        )
+        .unwrap();
+        assert_eq!(stale_focus.target_row, 18);
+        assert_eq!(stale_focus.scroll_follow, ScrollFollow::None);
     }
 
     #[test]
