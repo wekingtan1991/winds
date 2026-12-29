@@ -16,4 +16,4 @@
 
 ## 当前状态
 
-没有实现任何文件视图；`winds-view-logic` 目前只有 `VisibleRange` 占位类型。
+文件视图界面尚未实现；视图层的键盘选区与可见窗口逻辑已在 `winds-view-logic` 落地，排序、分组投影与分页由 `winds-core` 提供，排序与分组口径见[分页与文件列表](../architecture/core/listing.md)。

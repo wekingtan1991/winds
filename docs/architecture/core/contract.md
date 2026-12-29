@@ -18,6 +18,7 @@
 | `SnapshotId`、`PageCursor` | `src/contract.rs` | 排序快照标识与索引区间游标 |
 | `SortIntent`、`SortField`、`SortDirection`、`FilterIntent` | `src/contract.rs` | 排序与过滤意图，执行位置在 `winds-core` |
 | `PageRequest`、`PageResponse`、`DirectoryEnumerator` | `src/contract.rs` | 分页请求、受上限约束的响应与唯一枚举契约 |
+| `ListingEngine`、`RefreshReport`、`DEFAULT_SORT` | `src/listing.rs` | 真实目录枚举引擎、刷新摘要与默认排序意图 |
 | `MessageKey` | `src/diagnostics.rs` | 错误与汇总对应的 `locales/` 键，键位集合由双语文案校验 |
 | `DiagnosticContext` | `src/diagnostics.rs` | 内部诊断上下文，保留操作名与路径，仅供本地诊断 |
 | `UserFacingSummary` | `src/diagnostics.rs` | 跨视图边界的脱敏摘要，只携带 `MessageKey` |
@@ -63,15 +64,17 @@
 
 `PageCursor` 随响应下发 `snapshot`、`start`、`end`、`total` 与 `snapshot_valid`，以排序快照索引区间寻址，支持滚动任意跳转，并让调用方识别快照失效。行形态由 `RowKind` 与 `EntryRow` 抽象，区分数据行与组头行；首版只产数据行，分组视图接入时无需改动契约。
 
-`PageResponse` 的字段私有，只能经 `PageResponse::new` 构造，构造函数拒绝超过 `MAX_PAGE_SIZE` 的行。`DirectoryEnumerator::list_page` 是唯一目录枚举入口，接口形状断言以函数指针锁定其签名，并以源码形状断言禁止返回整目录 `Vec` 的 API。类型级断言同时排除请求与游标中的路径字符串，并禁止逻辑类型实现 `AsRef<Path>`。
+`PageResponse` 的字段私有，只能经 `PageResponse::new` 构造，构造函数拒绝超过 `MAX_PAGE_SIZE` 的行。`DirectoryEnumerator::list_page` 是唯一目录枚举入口，接口形状断言以函数指针锁定其签名，并以递归源码形状断言禁止返回整目录 `Vec` 的 API。类型级断言同时排除请求与游标中的路径字符串，并禁止逻辑类型实现 `AsRef<Path>`。
+
+`ListingEngine` 是 `DirectoryEnumerator` 的真实实现，持有 `PathEngine` 与内部快照存储。快照新建、复用、排序重算、刷新与失效响应语义，以及排序与分组口径见[分页与文件列表](listing.md)。
 
 ## 待定项
 
 - 文件操作结果结构与各模块错误变体的扩展随对应实现票确定。
-- 真实目录枚举 IO 与 NTFS FileId 的平台探测随对应实现票落地。
+- 虚拟根目录枚举、占位文件探测与介质判定随对应平台能力票落地。
 - `FilterIntent` 的具体过滤变体随过滤能力票补充。
 - 当前类型的序列化方式、跨层边界与命名在代码审阅中确认。
 
 ## 验证
 
-`cargo test -p winds-core` 覆盖 `MAX_PAGE_SIZE` 基线值、分页入口形状与无全量返回 API 断言、单页上限构造约束、类型级路径排除、`EntryId` 签发稳定性与虚拟根确定性、目录项元数据、组头行预留，以及错误对象诊断上下文与脱敏摘要的完整性。
+`cargo test -p winds-core` 覆盖 `MAX_PAGE_SIZE` 基线值、分页入口形状与递归无全量返回 API 断言、单页上限构造约束、类型级路径排除、`EntryId` 签发稳定性与虚拟根确定性、目录项元数据、组头行预留、真实临时目录分页与排序、快照复用与排序重算、刷新保持标识、中文与 UNC 路径，以及错误对象诊断上下文与脱敏摘要的完整性。

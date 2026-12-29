@@ -3,6 +3,7 @@
 //! These tests pin the interface shape: no whole-directory API, bounded pages,
 //! opaque core-issued identifiers, and no path strings crossing the view boundary.
 
+use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use winds_core::contract::{
@@ -12,7 +13,7 @@ use winds_core::contract::{
     SortField, SortIntent, VirtualRoot,
 };
 use winds_core::diagnostics::{DiagnosedError, MessageKey, UserFacingError};
-use winds_core::listing::ListingError;
+use winds_core::listing::{ListingEngine, ListingError};
 
 fn sample_file_entry(issuer: &EntryIdIssuer, root: &RootId, ordinal: u64) -> FileEntry {
     FileEntry {
@@ -109,13 +110,22 @@ fn enumeration_entry_point_returns_only_bounded_pages() {
     }
     assert_page_signature::<dyn DirectoryEnumerator>(DirectoryEnumerator::list_page);
 
-    let src_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
-    let mut checked = 0;
-    for item in std::fs::read_dir(src_dir).expect("core source directory exists") {
-        let path = item.expect("readable directory entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
+    fn collect_rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for item in std::fs::read_dir(dir).expect("core source directory exists") {
+            let path = item.expect("readable directory entry").path();
+            if path.is_dir() {
+                collect_rust_sources(&path, out);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                out.push(path);
+            }
         }
+    }
+
+    let src_dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    let mut sources = Vec::new();
+    collect_rust_sources(Path::new(src_dir), &mut sources);
+    let mut checked = 0;
+    for path in sources {
         let source = std::fs::read_to_string(&path).expect("readable Rust source");
         checked += 1;
         for return_type in fn_return_types(&source) {
@@ -130,6 +140,12 @@ fn enumeration_entry_point_returns_only_bounded_pages() {
         }
     }
     assert!(checked >= 5, "expected the winds-core source modules");
+}
+
+#[test]
+fn listing_engine_implements_the_contract_and_is_send_sync() {
+    fn assert_engine<T: DirectoryEnumerator + Send + Sync + 'static>() {}
+    assert_engine::<ListingEngine>();
 }
 
 #[test]

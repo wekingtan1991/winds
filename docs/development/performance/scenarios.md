@@ -27,7 +27,7 @@
 | properties→openEntry | `scenario_case_properties_open_entry_resolves_alt_enter` | 无 | `WND-71` | 未实现 |
 | settings | `scenario_case_settings_change_persists_and_applies` | 无 | `WND-72` | 未实现 |
 | watch | `scenario_case_watch_merges_events_and_unregisters_on_leave` | 无 | `WND-38` | 未实现 |
-| refresh | `scenario_case_refresh_updates_snapshot_preserving_entry_ids` | 无 | `WND-31, WND-38` | 未实现 |
+| refresh | `scenario_case_refresh_updates_snapshot_preserving_entry_ids` | 无 | `WND-31, WND-38` | 已实现 |
 | notifications | `scenario_case_notifications_report_progress_and_cancel` | 无 | `WND-59` | 未实现 |
 | update | `scenario_case_update_rejects_tampered_package` | 无 | `WND-78` | 尚未实现 |
 | columns | `scenario_case_columns_navigate_between_panes` | 无 | `WND-63` | 未实现 |
@@ -41,7 +41,7 @@
 
 场景测试按以下约定落地：
 
-- 测试用 `#[test]` 或 `#[gpui_kit::test]` 标注，名称以 `scenario_case_` 开头，放在 `winds-view-logic` 或宿主 crate；归属按各 crate 职责边界决定。
+- 测试用 `#[test]` 或 `#[gpui_kit::test]` 标注，名称以 `scenario_case_` 开头，放在 `winds-core`、`winds-view-logic` 或宿主 crate；归属按各 crate 职责边界决定。
 - 探针步骤文件在行为步骤类型落地后登记为仓库内相对 `.json` 路径；当前不虚构步骤文件与字段名。
 - 更新（`update`）场景尚未实现，测试名作为验收分母预登记。
 - 步骤格式与检查字段见[帧跟踪](frame-trace.md)；当前已落地的步骤类型为 `frame-timing` 与 `product-window`。
@@ -56,4 +56,4 @@
 
 ## 当前状态
 
-22 个场景的测试名已全部登记为验收分母，其中 `keyboard` 与 `marquee` 的纯逻辑测试已实现，其余状态仍为未实现，`update` 标注尚未实现；功能场景的步骤类型与运行器尚未实现，当前探针支持 `frame-timing` 与 `product-window` 步骤。
+22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee` 与 `refresh` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；功能场景的步骤类型与运行器尚未实现，当前探针支持 `frame-timing` 与 `product-window` 步骤。
