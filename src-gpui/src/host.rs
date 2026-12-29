@@ -1,14 +1,20 @@
 //! Product host: start-up preparation, single-instance gate and window lifecycle.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds,
+    WindowOptions, px, size,
+};
 
 use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
 use crate::frontend::pages::ProductPage;
-use crate::frontend::test_control::{EXIT_INVALID, TEST_ID_ENV, validate_test_id};
+use crate::frontend::test_control::{
+    EXIT_INVALID, TEST_ID_ENV, TestAction, execute_action, load_actions, validate_test_id,
+};
 use crate::frontend::theme::{Fonts, Palette, load_palette};
 use crate::platform::data::DataDirs;
 use crate::platform::windows::{LockError, SingleInstanceLock, instance_lock_name};
@@ -24,6 +30,10 @@ const MIN_WINDOW_HEIGHT: f32 = 560.0;
 pub const ACTIVE_FLAG: &str = "--probe-active";
 /// Test-only flag that leaves an isolated product window after a delay.
 pub const EXIT_AFTER_FLAG: &str = "--probe-exit-ms";
+/// Test-only flag naming a JSON actions file that drives simulated input.
+pub const TEST_ACTIONS_FLAG: &str = "--test-actions";
+/// Upper bound for waiting on a rendered frame between simulated actions.
+const FRAME_SETTLE_LIMIT: Duration = Duration::from_millis(60);
 /// Diagnostic marker printed after the product window of an isolated instance opens.
 pub const WINDOW_OPENED_MARKER: &str = "winds: product window opened";
 /// Diagnostic marker printed when the single-instance lock stops a second launch.
@@ -36,6 +46,8 @@ pub struct ProductArgs {
     pub active: bool,
     /// Leave through the last-window-closed path after this delay (`--probe-exit-ms`).
     pub exit_after: Option<Duration>,
+    /// JSON file with simulated input actions (`--test-actions`).
+    pub actions: Option<PathBuf>,
 }
 
 /// Outcome of preparing an instance before it opens a window.
@@ -52,25 +64,44 @@ pub struct Instance {
     _dirs: DataDirs,
 }
 
-/// Resolves the data layout, creates its directories and acquires the identity lock.
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // Runs while the lock is still held, before fields are dropped.
+        self._dirs.cleanup();
+    }
+}
+
+/// Resolves the data layout, acquires the identity lock and prepares its directories.
 pub fn enter_instance(test_id: Option<&str>) -> Result<EnterInstance, String> {
     let dirs = DataDirs::resolve(test_id)?;
-    dirs.ensure()
-        .map_err(|error| format!("cannot prepare the data directories: {}", error.kind()))?;
     match SingleInstanceLock::acquire(&instance_lock_name(test_id)) {
-        Ok(lock) => Ok(EnterInstance::Ready(Instance {
-            _lock: lock,
-            _dirs: dirs,
-        })),
+        Ok(lock) => {
+            let instance = Instance {
+                _lock: lock,
+                _dirs: dirs,
+            };
+            if instance._dirs.is_isolated() {
+                // Wipe whatever a killed run of the same identity left behind.
+                instance._dirs.cleanup();
+            }
+            if let Err(error) = instance._dirs.ensure() {
+                return Err(format!(
+                    "cannot prepare the data directories: {}",
+                    error.kind()
+                ));
+            }
+            Ok(EnterInstance::Ready(instance))
+        }
         Err(LockError::AlreadyRunning) => Ok(EnterInstance::AlreadyRunning),
         Err(LockError::Unavailable) => Err("cannot acquire the single-instance lock".to_owned()),
     }
 }
 
-/// Parses product start-up arguments; `--probe-exit-ms` is reserved for isolated instances.
+/// Parses product start-up arguments; test-only flags require an isolated identity.
 pub fn parse_product_args(args: &[String], test_id: Option<&str>) -> Result<ProductArgs, String> {
     let mut active = false;
     let mut exit_after = None;
+    let mut actions = None;
     let mut flags = args.iter().map(String::as_str);
     while let Some(flag) = flags.next() {
         match flag {
@@ -85,13 +116,30 @@ pub fn parse_product_args(args: &[String], test_id: Option<&str>) -> Result<Prod
                     .map_err(|_| "`--probe-exit-ms` must be a whole number of milliseconds")?;
                 exit_after = Some(Duration::from_millis(millis));
             }
+            TEST_ACTIONS_FLAG => {
+                let value = flags
+                    .next()
+                    .filter(|value| !value.starts_with("--"))
+                    .ok_or("`--test-actions` needs a file path")?;
+                actions = Some(PathBuf::from(value));
+            }
             _ => return Err("unknown host argument".to_owned()),
         }
     }
     if exit_after.is_some() && test_id.is_none() {
         return Err("`--probe-exit-ms` requires an isolated test identity".to_owned());
     }
-    Ok(ProductArgs { active, exit_after })
+    if actions.is_some() && test_id.is_none() {
+        return Err("`--test-actions` requires an isolated test identity".to_owned());
+    }
+    if actions.is_some() && exit_after.is_some() {
+        return Err("`--test-actions` cannot be combined with `--probe-exit-ms`".to_owned());
+    }
+    Ok(ProductArgs {
+        active,
+        exit_after,
+        actions,
+    })
 }
 
 /// Runs the product host and returns the process exit code.
@@ -109,6 +157,16 @@ pub fn run_product(args: &[String]) -> i32 {
             eprintln!("winds: {error}");
             return EXIT_INVALID;
         }
+    };
+    let actions = match parsed.actions.as_deref() {
+        Some(path) => match load_actions(path) {
+            Ok(actions) => Some(actions),
+            Err(error) => {
+                eprintln!("winds: {error}");
+                return EXIT_INVALID;
+            }
+        },
+        None => None,
     };
     let _instance = match enter_instance(test_id.as_deref()) {
         Ok(EnterInstance::Ready(instance)) => instance,
@@ -141,6 +199,7 @@ pub fn run_product(args: &[String]) -> i32 {
         catalogs,
         focus,
         parsed.exit_after,
+        actions,
         test_id.is_some(),
     )
 }
@@ -150,6 +209,7 @@ fn run_window(
     catalogs: Catalogs,
     focus: bool,
     exit_after: Option<Duration>,
+    actions: Option<Vec<TestAction>>,
     announce: bool,
 ) -> i32 {
     let exit_code = Rc::new(Cell::new(0));
@@ -183,8 +243,37 @@ fn run_window(
                 cx.update(|app| app.quit());
                 return;
             };
+            let window: AnyWindowHandle = window.into();
             if announce {
                 eprintln!("{WINDOW_OPENED_MARKER}");
+            }
+            if let Some(actions) = actions {
+                settle_frame(window, cx).await;
+                for action in &actions {
+                    if let TestAction::Wait { ms } = action {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(*ms))
+                            .await;
+                        continue;
+                    }
+                    match window.update(cx, |_, window, app| execute_action(window, app, action)) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            eprintln!("winds: {error}");
+                            failure_code.set(EXIT_INVALID);
+                            cx.update(|app| app.quit());
+                            return;
+                        }
+                        Err(_) => {
+                            failure_code.set(EXIT_INVALID);
+                            cx.update(|app| app.quit());
+                            return;
+                        }
+                    }
+                    settle_frame(window, cx).await;
+                }
+                let _ = window.update(cx, |_, window, _| window.remove_window());
+                return;
             }
             if let Some(delay) = exit_after {
                 cx.background_executor().timer(delay).await;
@@ -196,9 +285,31 @@ fn run_window(
     exit_code.get()
 }
 
+/// Lets the event loop draw at least one frame, bounded so a hidden window cannot stall.
+async fn settle_frame(window: AnyWindowHandle, cx: &mut AsyncApp) {
+    let painted = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&painted);
+    let attached = window.update(cx, |_, window, _| {
+        window.refresh();
+        window.on_next_frame(move |_, _| flag.set(true));
+    });
+    if attached.is_err() {
+        return;
+    }
+    let started = std::time::Instant::now();
+    while !painted.get() && started.elapsed() < FRAME_SETTLE_LIMIT {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ACTIVE_FLAG, EXIT_AFTER_FLAG, parse_product_args};
+    use super::{ACTIVE_FLAG, EXIT_AFTER_FLAG, Instance, TEST_ACTIONS_FLAG, parse_product_args};
+    use crate::platform::data::DataDirs;
+    use crate::platform::windows::SingleInstanceLock;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     fn args(items: &[&str]) -> Vec<String> {
@@ -210,12 +321,18 @@ mod tests {
         let plain = parse_product_args(&[], None).expect("empty arguments are valid");
         assert!(!plain.active);
         assert_eq!(plain.exit_after, None);
+        assert_eq!(plain.actions, None);
 
         let test_id = Some("winds-test-a");
         let parsed = parse_product_args(&args(&[ACTIVE_FLAG, EXIT_AFTER_FLAG, "1500"]), test_id)
             .expect("isolated arguments are valid");
         assert!(parsed.active);
         assert_eq!(parsed.exit_after, Some(Duration::from_millis(1500)));
+        assert_eq!(parsed.actions, None);
+
+        let scripted = parse_product_args(&args(&[TEST_ACTIONS_FLAG, "actions.json"]), test_id)
+            .expect("an isolated actions file is valid");
+        assert_eq!(scripted.actions, Some(PathBuf::from("actions.json")));
     }
 
     #[test]
@@ -226,5 +343,83 @@ mod tests {
             parse_product_args(&args(&[EXIT_AFTER_FLAG, "later"]), Some("winds-test-a")).is_err()
         );
         assert!(parse_product_args(&args(&["--unexpected"]), None).is_err());
+    }
+
+    #[test]
+    fn rejects_actions_without_a_test_identity_or_with_the_exit_delay() {
+        assert!(parse_product_args(&args(&[TEST_ACTIONS_FLAG, "actions.json"]), None).is_err());
+        assert!(parse_product_args(&args(&[TEST_ACTIONS_FLAG]), Some("winds-test-a")).is_err());
+        assert!(
+            parse_product_args(
+                &args(&[TEST_ACTIONS_FLAG, "--probe-active"]),
+                Some("winds-test-a")
+            )
+            .is_err()
+        );
+        assert!(
+            parse_product_args(
+                &args(&[TEST_ACTIONS_FLAG, "actions.json", EXIT_AFTER_FLAG, "10"]),
+                Some("winds-test-a")
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dropping_an_isolated_instance_removes_its_roots_but_a_real_instance_keeps_theirs() {
+        let root =
+            std::env::temp_dir().join(format!("winds-instance-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let local = root.join("local");
+        let roaming = root.join("roaming");
+
+        let isolated = DataDirs::for_instance(&local, &roaming, Some("winds-test-a"));
+        isolated.ensure().expect("isolated layout is creatable");
+        std::fs::write(isolated.settings_file(), "{\"stale\":true}").expect("stale write");
+        let lock = SingleInstanceLock::acquire(&format!(
+            "Local\\Winds.Test.Guard.{}.isolated",
+            std::process::id()
+        ))
+        .expect("test lock acquires");
+        drop(Instance {
+            _lock: lock,
+            _dirs: isolated,
+        });
+        assert!(
+            !local
+                .join("Winds")
+                .join("instances")
+                .join("winds-test-a")
+                .exists()
+        );
+        assert!(
+            !roaming
+                .join("Winds")
+                .join("instances")
+                .join("winds-test-a")
+                .exists()
+        );
+
+        let real = DataDirs::for_instance(&local, &roaming, None);
+        real.ensure().expect("real layout is creatable");
+        let lock = SingleInstanceLock::acquire(&format!(
+            "Local\\Winds.Test.Guard.{}.real",
+            std::process::id()
+        ))
+        .expect("test lock acquires");
+        drop(Instance {
+            _lock: lock,
+            _dirs: real,
+        });
+        assert!(local.join("Winds").join("logs").is_dir());
+        assert!(
+            roaming
+                .join("Winds")
+                .join("settings.json")
+                .parent()
+                .is_some_and(|p| p.is_dir())
+        );
+        std::fs::remove_dir_all(&root).expect("temp root cleanup succeeds");
     }
 }

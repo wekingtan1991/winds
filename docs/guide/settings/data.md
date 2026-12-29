@@ -8,7 +8,7 @@
 - `%LOCALAPPDATA%\Winds\logs\`：日志目录。
 - `%LOCALAPPDATA%\Winds\staging\`：撤销覆盖暂存区，仅会话内有效，启动时清空（见 [ADR-0004](../../adr/0004-undo-semantics.md)）。
 - `%LOCALAPPDATA%\Winds\perf-fixtures\`：性能夹具根，测试与探针共用。
-- `%APPDATA%\Winds\instances\<测试标识>\` 与 `%LOCALAPPDATA%\Winds\instances\<测试标识>\`：带 `WINDS_TEST_ID` 的隔离实例数据根，内部沿用 `settings.json`、`logs\`、`staging\` 的相对布局；清理时整体删除这两个实例目录。
+- `%APPDATA%\Winds\instances\<测试标识>\` 与 `%LOCALAPPDATA%\Winds\instances\<测试标识>\`：带 `WINDS_TEST_ID` 的隔离实例数据根，内部沿用 `settings.json`、`logs\`、`staging\` 的相对布局；隔离实例正常退出时由应用本体整体删除这两个实例目录，启动取得锁后也会先清空同标识残留内容。
 
 ## 已知
 

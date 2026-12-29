@@ -17,7 +17,10 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+pub mod input;
 pub mod trace;
+
+pub use self::input::{TestAction, execute_action, load_actions};
 
 use self::trace::{
     DrawRecord, Environment, Geometry, Output, Phase, PresentRecord, Setup, Timeline,

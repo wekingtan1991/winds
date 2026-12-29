@@ -1,6 +1,6 @@
 # Winds Probe
 
-窗口探针：通过 JSON steps 驱动隔离实例，当前支持 `frame-timing`（帧计时探针）与 `product-window`（真实产品窗口生命周期）步骤。窗口默认不抢焦点，trace 与 summary 写入输出目录，结束后清理测试标识目录；截图与像素对照尚未实现。
+窗口探针：通过 JSON steps 驱动隔离实例，当前支持 `frame-timing`（帧计时探针）与 `product-window`（真实产品窗口生命周期）步骤。窗口默认不抢焦点，trace 与 summary 写入输出目录；隔离实例正常退出时由应用本体清理测试标识目录，驱动在 `finally` 中兜底清理；截图与像素对照尚未实现。
 
 用法：
 
@@ -44,6 +44,6 @@ node tools/winds-probe/ui-smoke.mjs --steps <步骤文件> [--criterion <判据>
 - `holdMs`（仅 `product-window`）：产品窗口打开后保持到正常退出的毫秒数，默认 2000，范围 1–60000。
 - `outDir`：trace 与 `summary.json` 的输出目录，相对路径按仓库根解析；省略时为 `.scratch/perf-runs/<UTC 时间戳>-<id>`。
 
-`frame-timing` 的每个 run 以 `winds-test-<名称>-<随机>` 隔离标识启动 `winds --perf-probe`，默认窗口以 `focus:false` 显示而不抢焦点，不截取桌面；每次写出 `runN.json`，实例超时未退出会被强制结束。`product-window` 步骤不启动探针，而是驱动真实产品窗口：首个实例打开窗口并正常退出，同标识二次启动应收单实例锁拦截，另一个标识的实例应能打开自己的窗口；三项结果均通过时判定 `PASS`，任一失败判定 `FAIL`，不参与 `--criterion`。步骤结束后（无论是否成功）删除 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>`，并写出 `summary.json`。
+`frame-timing` 的每个 run 以 `winds-test-<名称>-<随机>` 隔离标识启动 `winds --perf-probe`，默认窗口以 `focus:false` 显示而不抢焦点，不截取桌面；每次写出 `runN.json`，实例超时未退出会被强制结束。`product-window` 步骤不启动探针，而是驱动真实产品窗口：首个实例打开窗口并正常退出，同标识二次启动应收单实例锁拦截，另一个标识的实例应能打开自己的窗口，正常退出后应用本体已删除各自标识目录；四项结果均通过时判定 `PASS`，任一失败判定 `FAIL`，不参与 `--criterion`。步骤结束后（无论是否成功）驱动仍清理 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>` 兜底，并写出 `summary.json`。
 
 退出码：0 PASS，1 FAIL，2 MEASURE-FAIL 或 INCOMPLETE，3 用法或步骤错误。
