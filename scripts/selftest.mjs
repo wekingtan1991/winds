@@ -66,7 +66,17 @@ import {
   parseWindsReview,
   ticketIn,
 } from './lib/pr-merge-gate.mjs';
-import { JUDGEMENT_CRITERIA, normalizeStep, parseOptions as parseProbeOptions, probeArgs, productArgs } from '../tools/winds-probe/ui-smoke.mjs';
+import {
+  JUDGEMENT_CRITERIA,
+  behaviorArgs,
+  expectMismatches,
+  normalizeStep,
+  parseOptions as parseProbeOptions,
+  probeArgs,
+  productArgs,
+  scaledBaselinePath,
+} from '../tools/winds-probe/ui-smoke.mjs';
+import { compareImages, decodePng, diffImage, encodePng } from './lib/pixel-compare.mjs';
 
 let passed = 0;
 const failures = [];
@@ -811,6 +821,122 @@ check(
       productArgs(productActive).join() === '--probe-exit-ms,500,--probe-active' &&
       rejectedProduct === 5
   );
+}
+
+// --- probe driver: behavior steps and pixel compare -------------------------
+{
+  const solid = { width: 2, height: 2, data: new Uint8Array(16).fill(255) };
+  const decoded = decodePng(encodePng(solid));
+  check(
+    'pixel-compare: png encode/decode roundtrip preserves RGBA pixels',
+    decoded.width === 2 &&
+      decoded.height === 2 &&
+      Buffer.compare(Buffer.from(decoded.data), Buffer.from(solid.data)) === 0
+  );
+  const darker = { width: 2, height: 2, data: new Uint8Array(solid.data) };
+  darker.data[0] = 250;
+  const exact = compareImages(solid, decoded);
+  const off = compareImages(solid, darker);
+  const tolerant = compareImages(solid, darker, { tolerance: 5 });
+  const within = compareImages(solid, darker, { tolerance: 0, maxDiffPixels: 1 });
+  const sized = compareImages(solid, { width: 1, height: 1, data: new Uint8Array(4).fill(255) });
+  check(
+    'pixel-compare: exact, tolerance, maxDiffPixels and size mismatch judgements',
+    exact.withinTolerance &&
+      exact.diffPixels === 0 &&
+      !off.withinTolerance &&
+      off.diffPixels === 1 &&
+      off.maxChannelDelta === 5 &&
+      tolerant.withinTolerance &&
+      tolerant.diffPixels === 0 &&
+      within.withinTolerance &&
+      within.diffPixels === 1 &&
+      !sized.withinTolerance &&
+      !sized.sameSize
+  );
+  const visual = diffImage(solid, darker, 0);
+  check(
+    'pixel-compare: diff image highlights changed pixels',
+    visual.width === 2 && visual.data[0] === 255 && visual.data[1] === 0 && visual.data[4] === 89
+  );
+  let badPng = false;
+  try {
+    decodePng(Buffer.from('not a png'));
+  } catch {
+    badPng = true;
+  }
+  check('pixel-compare: rejects non-PNG input', badPng);
+
+  const behavior = normalizeStep({ type: 'behavior' }, 0);
+  const full = normalizeStep(
+    {
+      type: 'behavior',
+      id: 'skeleton',
+      runs: 2,
+      baseline: 'tools/winds-probe/baselines/skeleton.png',
+      tolerance: 2,
+      maxDiffPixels: 4,
+      expect: { window: { active: false } },
+      actions: [{ action: 'wait', ms: 1 }],
+    },
+    0
+  );
+  let rejectedBehavior = 0;
+  for (const raw of [
+    { type: 'behavior', runs: 0 },
+    { type: 'behavior', runs: 11 },
+    { type: 'behavior', baseline: 'base.txt' },
+    { type: 'behavior', expect: [] },
+    { type: 'behavior', actions: [] },
+    { type: 'behavior', actions: [{ action: 'wait' }, 'x'] },
+    { type: 'behavior', tolerance: 256 },
+    { type: 'behavior', maxDiffPixels: -1 },
+    { type: 'behavior', id: 'Bad Id' },
+  ]) {
+    try {
+      normalizeStep(raw, 0);
+    } catch {
+      rejectedBehavior += 1;
+    }
+  }
+  const behaviorPaths = { actionsPath: 'a.json', screenshotPath: 's.png', statePath: 'st.json' };
+  check(
+    'winds-probe: behavior step defaults, args and rejected inputs',
+    behavior.type === 'behavior' &&
+      behavior.id === 'behavior' &&
+      behavior.runs === 1 &&
+      behavior.actions === null &&
+      behavior.expect === null &&
+      behavior.baseline === null &&
+      behavior.tolerance === 0 &&
+      behavior.maxDiffPixels === 0 &&
+      full.runs === 2 &&
+      full.tolerance === 2 &&
+      full.maxDiffPixels === 4 &&
+      behaviorArgs(behavior, behaviorPaths).join() === '--test-screenshot,s.png,--test-state,st.json' &&
+      behaviorArgs(full, behaviorPaths).join() === '--test-actions,a.json,--test-screenshot,s.png,--test-state,st.json' &&
+      rejectedBehavior === 9
+  );
+  check(
+    'winds-probe: baselines carry the scale factor in their name',
+    scaledBaselinePath('C:/repo/baselines/skeleton.png', 1).endsWith('skeleton@1x.png') &&
+      scaledBaselinePath('C:/repo/baselines/skeleton.png', 1.25).endsWith('skeleton@1.25x.png') &&
+      scaledBaselinePath('C:/repo/baselines/skeleton.png', 2).endsWith('skeleton@2x.png') &&
+      scaledBaselinePath('C:/repo/baselines/skeleton.png', 10).endsWith('skeleton@10x.png')
+  );
+  const state = {
+    window: { active: false, scaleFactor: 1.25 },
+    page: { breadcrumbs: ['此电脑'], status: '项目总数：0' },
+  };
+  check(
+    'winds-probe: expect matches an object subset and reports mismatches',
+    expectMismatches(state, { window: { active: false }, page: { breadcrumbs: ['此电脑'] } }).length === 0 &&
+      expectMismatches(state, { window: { active: true } }).length === 1 &&
+      expectMismatches(state, { window: { missing: 1 } })[0].includes('missing') &&
+      expectMismatches(state, { page: { breadcrumbs: ['其他'] } })[0].includes('page.breadcrumbs')
+  );
+  const update = parseProbeOptions(['--steps', 'steps.json', '--update-baseline']);
+  check('winds-probe: --update-baseline is parsed', update.updateBaseline === true);
 }
 
 // --- external-links engine (no network I/O) ---------------------------------

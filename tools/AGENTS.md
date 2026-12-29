@@ -2,7 +2,7 @@
 
 ## 现在有什么
 
-- `winds-probe/`：窗口探针。入口 `winds-probe/ui-smoke.mjs --steps <步骤文件>`，当前支持 `frame-timing` 步骤（隔离标识、窗口不抢焦点、超时结束、清理标识目录）与 `product-window` 步骤（真实产品窗口生命周期，不参与 `--criterion`）；截图与像素对照尚未实现。说明见 `winds-probe/README.md`。
+- `winds-probe/`：窗口探针。入口 `winds-probe/ui-smoke.mjs --steps <步骤文件>`，当前支持 `frame-timing` 步骤（隔离标识、窗口不抢焦点、超时结束、清理标识目录）、`product-window` 步骤（真实产品窗口生命周期，不参与 `--criterion`）与 `behavior` 步骤（模拟输入、状态断言、仅含 Winds 窗口的截图、按缩放档位分档的基线像素对照与多次运行稳定性，不参与 `--criterion`）。步骤文件示例在 `winds-probe/steps/`，基线在 `winds-probe/baselines/`；说明见 `winds-probe/README.md`。
 - `perf/`：`new-fixture.ps1` 确定性生成 typical-500 稀疏文件夹具；`perf-check.ps1` 串起夹具、构建、三次帧计时探针与判定，`-Criterion` 必选且只接受三判据；`frame-timing.mjs` 重判已有 trace。
 - `dev/`：`clean-temp.ps1` 清理 `.scratch/` 下除 README 与 `dev-hold` 暂停标记外的一次性产物；支持 `-DryRun`。
 

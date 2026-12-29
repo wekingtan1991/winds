@@ -17,4 +17,4 @@
 - 视图层只持可见窗口；不持有全量列表，不做文件监听；监听只声明 `DirTarget`。
 - 接入 GPUI / gpui-kit 前需用户拍板；定版版本与接入时的工具链要求以 ADR-0001 为准。
 - 当前可跑：`cargo check -p winds`、`cargo run -q -p winds`；测试 `cargo test -p winds`。headless 交互测试在 `src-gpui/src/frontend/tests.rs`（dev-dependency 开启 `gpui-kit/test-support`），能力边界与限制见 `docs/development/testing.md`。
-- 探针步骤当前实现了 `frame-timing`（帧计时）与 `product-window`（真实产品窗口生命周期）；截图与像素对照待接入。
+- 探针步骤当前实现了 `frame-timing`（帧计时）、`product-window`（真实产品窗口生命周期）与 `behavior`（输入模拟、窗口截图与状态快照）；`--test-screenshot` 依赖 `gpui-kit` 的 `test-support` 特性提供的 `Window::render_to_image`。

@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
 use crate::frontend::pages::ProductPage;
+use crate::frontend::test_control::state::{self, write_snapshot};
 use crate::frontend::test_control::{
     EXIT_INVALID, TEST_ID_ENV, TestAction, execute_action, load_actions, validate_test_id,
 };
@@ -32,6 +33,10 @@ pub const ACTIVE_FLAG: &str = "--probe-active";
 pub const EXIT_AFTER_FLAG: &str = "--probe-exit-ms";
 /// Test-only flag naming a JSON actions file that drives simulated input.
 pub const TEST_ACTIONS_FLAG: &str = "--test-actions";
+/// Test-only flag naming a PNG file the window screenshot is written to.
+pub const TEST_SCREENSHOT_FLAG: &str = "--test-screenshot";
+/// Test-only flag naming a JSON file the window and page state is written to.
+pub const TEST_STATE_FLAG: &str = "--test-state";
 /// Upper bound for waiting on a rendered frame between simulated actions.
 const FRAME_SETTLE_LIMIT: Duration = Duration::from_millis(60);
 /// Diagnostic marker printed after the product window of an isolated instance opens.
@@ -48,6 +53,10 @@ pub struct ProductArgs {
     pub exit_after: Option<Duration>,
     /// JSON file with simulated input actions (`--test-actions`).
     pub actions: Option<PathBuf>,
+    /// PNG file the window screenshot is written to (`--test-screenshot`).
+    pub screenshot: Option<PathBuf>,
+    /// JSON file the window and page state is written to (`--test-state`).
+    pub state: Option<PathBuf>,
 }
 
 /// Outcome of preparing an instance before it opens a window.
@@ -102,6 +111,8 @@ pub fn parse_product_args(args: &[String], test_id: Option<&str>) -> Result<Prod
     let mut active = false;
     let mut exit_after = None;
     let mut actions = None;
+    let mut screenshot = None;
+    let mut state = None;
     let mut flags = args.iter().map(String::as_str);
     while let Some(flag) = flags.next() {
         match flag {
@@ -123,6 +134,20 @@ pub fn parse_product_args(args: &[String], test_id: Option<&str>) -> Result<Prod
                     .ok_or("`--test-actions` needs a file path")?;
                 actions = Some(PathBuf::from(value));
             }
+            TEST_SCREENSHOT_FLAG => {
+                let value = flags
+                    .next()
+                    .filter(|value| !value.starts_with("--"))
+                    .ok_or("`--test-screenshot` needs a file path")?;
+                screenshot = Some(PathBuf::from(value));
+            }
+            TEST_STATE_FLAG => {
+                let value = flags
+                    .next()
+                    .filter(|value| !value.starts_with("--"))
+                    .ok_or("`--test-state` needs a file path")?;
+                state = Some(PathBuf::from(value));
+            }
             _ => return Err("unknown host argument".to_owned()),
         }
     }
@@ -135,10 +160,24 @@ pub fn parse_product_args(args: &[String], test_id: Option<&str>) -> Result<Prod
     if actions.is_some() && exit_after.is_some() {
         return Err("`--test-actions` cannot be combined with `--probe-exit-ms`".to_owned());
     }
+    if screenshot.is_some() && test_id.is_none() {
+        return Err("`--test-screenshot` requires an isolated test identity".to_owned());
+    }
+    if screenshot.is_some() && exit_after.is_some() {
+        return Err("`--test-screenshot` cannot be combined with `--probe-exit-ms`".to_owned());
+    }
+    if state.is_some() && test_id.is_none() {
+        return Err("`--test-state` requires an isolated test identity".to_owned());
+    }
+    if state.is_some() && exit_after.is_some() {
+        return Err("`--test-state` cannot be combined with `--probe-exit-ms`".to_owned());
+    }
     Ok(ProductArgs {
         active,
         exit_after,
         actions,
+        screenshot,
+        state,
     })
 }
 
@@ -200,8 +239,43 @@ pub fn run_product(args: &[String]) -> i32 {
         focus,
         parsed.exit_after,
         actions,
+        WindowCapture {
+            screenshot: parsed.screenshot,
+            state: parsed.state,
+        },
         test_id.is_some(),
     )
+}
+
+/// Writes one frame of the window into a PNG file (test-only).
+fn capture_screenshot(
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let image = window
+        .update(cx, |_, window, _| window.render_to_image())
+        .map_err(|_| "the window closed before the screenshot".to_owned())?;
+    let image = image.map_err(|error| format!("cannot capture the window: {error}"))?;
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return Err(format!(
+            "cannot create the screenshot directory: {}",
+            error.kind()
+        ));
+    }
+    image
+        .save(path)
+        .map_err(|_| "cannot write the screenshot".to_owned())
+}
+
+/// Optional test-only outputs written after the simulated actions finish.
+struct WindowCapture {
+    screenshot: Option<PathBuf>,
+    state: Option<PathBuf>,
 }
 
 fn run_window(
@@ -210,6 +284,7 @@ fn run_window(
     focus: bool,
     exit_after: Option<Duration>,
     actions: Option<Vec<TestAction>>,
+    capture: WindowCapture,
     announce: bool,
 ) -> i32 {
     let exit_code = Rc::new(Cell::new(0));
@@ -236,6 +311,7 @@ fn run_window(
         let opened = cx.open_window(options, move |_window, cx| {
             cx.new(|_cx| ProductPage::new(palette, fonts, &catalogs))
         });
+        let WindowCapture { screenshot, state } = capture;
         cx.spawn(async move |cx| {
             let Ok(window) = opened.await else {
                 eprintln!("winds: cannot open the product window");
@@ -243,42 +319,70 @@ fn run_window(
                 cx.update(|app| app.quit());
                 return;
             };
-            let window: AnyWindowHandle = window.into();
             if announce {
                 eprintln!("{WINDOW_OPENED_MARKER}");
             }
-            if let Some(actions) = actions {
-                settle_frame(window, cx).await;
-                for action in &actions {
-                    if let TestAction::Wait { ms } = action {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(*ms))
-                            .await;
-                        continue;
-                    }
-                    match window.update(cx, |_, window, app| execute_action(window, app, action)) {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => {
-                            eprintln!("winds: {error}");
-                            failure_code.set(EXIT_INVALID);
-                            cx.update(|app| app.quit());
-                            return;
-                        }
-                        Err(_) => {
-                            failure_code.set(EXIT_INVALID);
-                            cx.update(|app| app.quit());
-                            return;
-                        }
-                    }
-                    settle_frame(window, cx).await;
+            if actions.is_none() && screenshot.is_none() && state.is_none() {
+                if let Some(delay) = exit_after {
+                    cx.background_executor().timer(delay).await;
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
                 }
-                let _ = window.update(cx, |_, window, _| window.remove_window());
                 return;
             }
-            if let Some(delay) = exit_after {
-                cx.background_executor().timer(delay).await;
-                let _ = window.update(cx, |_, window, _| window.remove_window());
+            let any_window: AnyWindowHandle = window.into();
+            settle_frame(any_window, cx).await;
+            for action in actions.iter().flatten() {
+                if let TestAction::Wait { ms } = action {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(*ms))
+                        .await;
+                    continue;
+                }
+                match any_window.update(cx, |_, window, app| execute_action(window, app, action)) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        eprintln!("winds: {error}");
+                        failure_code.set(EXIT_INVALID);
+                        cx.update(|app| app.quit());
+                        return;
+                    }
+                    Err(_) => {
+                        failure_code.set(EXIT_INVALID);
+                        cx.update(|app| app.quit());
+                        return;
+                    }
+                }
+                settle_frame(any_window, cx).await;
             }
+            if let Some(path) = screenshot.as_deref() {
+                settle_frame(any_window, cx).await;
+                if let Err(error) = capture_screenshot(any_window, cx, path) {
+                    eprintln!("winds: {error}");
+                    failure_code.set(EXIT_INVALID);
+                    cx.update(|app| app.quit());
+                    return;
+                }
+            }
+            if let Some(path) = state.as_deref() {
+                let snapshot = window.update(cx, |page, window, _| state::snapshot(window, page));
+                match snapshot {
+                    Ok(snapshot) => {
+                        if let Err(error) = write_snapshot(path, &snapshot) {
+                            eprintln!("winds: cannot write the state snapshot: {error}");
+                            failure_code.set(EXIT_INVALID);
+                            cx.update(|app| app.quit());
+                            return;
+                        }
+                    }
+                    Err(_) => {
+                        eprintln!("winds: the window closed before the state snapshot");
+                        failure_code.set(EXIT_INVALID);
+                        cx.update(|app| app.quit());
+                        return;
+                    }
+                }
+            }
+            let _ = any_window.update(cx, |_, window, _| window.remove_window());
         })
         .detach();
     });
@@ -306,7 +410,10 @@ async fn settle_frame(window: AnyWindowHandle, cx: &mut AsyncApp) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACTIVE_FLAG, EXIT_AFTER_FLAG, Instance, TEST_ACTIONS_FLAG, parse_product_args};
+    use super::{
+        ACTIVE_FLAG, EXIT_AFTER_FLAG, Instance, TEST_ACTIONS_FLAG, TEST_SCREENSHOT_FLAG,
+        TEST_STATE_FLAG, parse_product_args,
+    };
     use crate::platform::data::DataDirs;
     use crate::platform::windows::SingleInstanceLock;
     use std::path::PathBuf;
@@ -333,6 +440,23 @@ mod tests {
         let scripted = parse_product_args(&args(&[TEST_ACTIONS_FLAG, "actions.json"]), test_id)
             .expect("an isolated actions file is valid");
         assert_eq!(scripted.actions, Some(PathBuf::from("actions.json")));
+        assert_eq!(scripted.screenshot, None);
+        assert_eq!(scripted.state, None);
+
+        let captured = parse_product_args(
+            &args(&[
+                TEST_ACTIONS_FLAG,
+                "actions.json",
+                TEST_SCREENSHOT_FLAG,
+                "shot.png",
+                TEST_STATE_FLAG,
+                "state.json",
+            ]),
+            test_id,
+        )
+        .expect("screenshot and state flags are valid together");
+        assert_eq!(captured.screenshot, Some(PathBuf::from("shot.png")));
+        assert_eq!(captured.state, Some(PathBuf::from("state.json")));
     }
 
     #[test]
@@ -363,6 +487,19 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn rejects_screenshot_and_state_flags_outside_isolated_capture_modes() {
+        let test_id = Some("winds-test-a");
+        for flag in [TEST_SCREENSHOT_FLAG, TEST_STATE_FLAG] {
+            assert!(parse_product_args(&args(&[flag, "out"]), None).is_err());
+            assert!(parse_product_args(&args(&[flag]), test_id).is_err());
+            assert!(parse_product_args(&args(&[flag, "--probe-active"]), test_id).is_err());
+            assert!(
+                parse_product_args(&args(&[flag, "out", EXIT_AFTER_FLAG, "10"]), test_id).is_err()
+            );
+        }
     }
 
     #[cfg(windows)]

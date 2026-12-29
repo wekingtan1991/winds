@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Window probe: runs a JSON steps file against isolated instances of winds.
 // Steps file: { "version": 1, "steps": [ ... ] }; step types are
-// "frame-timing" and "product-window".
+// "frame-timing", "product-window" and "behavior".
 // A frame-timing step runs a `winds --perf-probe` build under a generated
 // `winds-test-<...>` identity: it shows its window without taking focus, writes
 // one trace per run and quits by itself. Step fields (defaults in parentheses):
@@ -20,16 +20,29 @@
 // identity directories (the driver still cleans up in `finally` for killed
 // runs). Fields: id ("product-window"), holdMs (2000), active (false),
 // outDir. It never takes part in the --criterion verdict.
+// A behavior step launches the real product host under one isolated identity,
+// feeds optional simulated input actions (--test-actions), captures only the
+// app window through render_to_image (--test-screenshot) and reads its state
+// snapshot (--test-state). It judges the window state subset in `expect`,
+// compares screenshots against a scale-tagged baseline (`baseline`; the
+// @<scale>x suffix comes from window.scaleFactor so each DPI level keeps its
+// own file) and, with runs > 1, requires every run to match the first one.
+// Fields: id ("behavior"), actions (none), expect (none), runs (1), baseline
+// (none), tolerance (0), maxDiffPixels (0), outDir. `--update-baseline`
+// records the first run's screenshot as the baseline file for its scale.
+// Exit codes: 0 PASS, 1 FAIL, 2 INCOMPLETE / MEASURE-FAIL, 3 usage or step error.
 //
 // Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]
-//        [--exe <path>] [--profile dev|quick|release] [--dry-run] [--json]
+//        [--exe <path>] [--profile dev|quick|release] [--update-baseline]
+//        [--dry-run] [--json]
 // Exit code: 0 PASS, 1 FAIL, 2 MEASURE-FAIL or INCOMPLETE, 3 usage or step error.
 import { randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CRITERIA, analyzeTrace, judgeRuns, parseTrace } from '../../scripts/lib/frame-timing.mjs';
+import { compareImages, decodePng, diffImage, encodePng } from '../../scripts/lib/pixel-compare.mjs';
 import { formatReportHeader, formatReportNotes, formatReportRow } from '../perf/frame-timing.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
@@ -44,14 +57,18 @@ const DEFAULTS = Object.freeze({
   calibrationMs: 2500, scenarioMs: 10000, width: 1200, height: 800,
 });
 const PRODUCT_DEFAULTS = Object.freeze({ id: 'product-window', holdMs: 2000 });
+const BEHAVIOR_DEFAULTS = Object.freeze({ id: 'behavior', runs: 1, tolerance: 0, maxDiffPixels: 0 });
 const ACTIVE_FLAG = '--probe-active';
+const TEST_ACTIONS_FLAG = '--test-actions';
+const TEST_SCREENSHOT_FLAG = '--test-screenshot';
+const TEST_STATE_FLAG = '--test-state';
 const WINDOW_OPENED = 'winds: product window opened';
 const ALREADY_RUNNING = 'winds: another instance is already running';
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
 const USAGE =
   'Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]\n' +
-  '       [--exe <path>] [--profile dev|quick|release] [--dry-run] [--json]\n' +
+  '       [--exe <path>] [--profile dev|quick|release] [--update-baseline] [--dry-run] [--json]\n' +
   `  --criterion  one of ${JUDGEMENT_CRITERIA.join(', ')}; required for an overall verdict;\n` +
   '               presentInterval is observation only and cannot be used as a criterion';
 
@@ -85,11 +102,12 @@ export function loadSteps(path) {
 
 export function normalizeStep(raw, index) {
   if (raw?.type === 'product-window') return normalizeProductStep(raw, index);
+  if (raw?.type === 'behavior') return normalizeBehaviorStep(raw, index);
   const where = `step ${index + 1}`;
   if (raw?.type !== 'frame-timing') {
     throw new Error(
       `${where}: unsupported step type ${JSON.stringify(raw?.type)}; ` +
-        'only "frame-timing" and "product-window" are implemented'
+        'only "frame-timing", "product-window" and "behavior" are implemented'
     );
   }
   const step = { type: 'frame-timing' };
@@ -130,11 +148,103 @@ function normalizeProductStep(raw, index) {
   return step;
 }
 
+function normalizeBehaviorStep(raw, index) {
+  const where = `step ${index + 1}`;
+  const step = { type: 'behavior' };
+  step.id = raw.id === undefined ? BEHAVIOR_DEFAULTS.id : raw.id;
+  if (typeof step.id !== 'string' || !ID_PATTERN.test(step.id)) {
+    throw new Error(`${where}: "id" must be lowercase letters, digits and dashes`);
+  }
+  if (raw.actions === undefined) {
+    step.actions = null;
+  } else if (!Array.isArray(raw.actions) || raw.actions.length === 0 || raw.actions.length > 1000) {
+    throw new Error(`${where}: "actions" must be an array of 1 to 1000 action objects`);
+  } else if (!raw.actions.every((action) => action && typeof action === 'object' && !Array.isArray(action))) {
+    throw new Error(`${where}: every entry of "actions" must be an action object`);
+  } else {
+    step.actions = raw.actions;
+  }
+  if (raw.expect === undefined) {
+    step.expect = null;
+  } else if (!raw.expect || typeof raw.expect !== 'object' || Array.isArray(raw.expect)) {
+    throw new Error(`${where}: "expect" must be an object`);
+  } else {
+    step.expect = raw.expect;
+  }
+  step.runs = raw.runs === undefined ? BEHAVIOR_DEFAULTS.runs : raw.runs;
+  if (!Number.isInteger(step.runs) || step.runs < 1 || step.runs > 10) {
+    throw new Error(`${where}: "runs" must be a whole number from 1 to 10`);
+  }
+  if (raw.baseline === undefined) {
+    step.baseline = null;
+  } else {
+    const text = requireText(raw.baseline, 'baseline', where);
+    if (!/\.png$/i.test(text)) throw new Error(`${where}: "baseline" must name a .png file`);
+    step.baseline = resolve(REPO_ROOT, text);
+  }
+  step.tolerance = raw.tolerance === undefined ? BEHAVIOR_DEFAULTS.tolerance : raw.tolerance;
+  if (!Number.isInteger(step.tolerance) || step.tolerance < 0 || step.tolerance > 255) {
+    throw new Error(`${where}: "tolerance" must be a whole number from 0 to 255`);
+  }
+  step.maxDiffPixels = raw.maxDiffPixels === undefined ? BEHAVIOR_DEFAULTS.maxDiffPixels : raw.maxDiffPixels;
+  if (!Number.isInteger(step.maxDiffPixels) || step.maxDiffPixels < 0) {
+    throw new Error(`${where}: "maxDiffPixels" must be a non-negative whole number`);
+  }
+  step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
+  return step;
+}
+
 /** Command-line arguments for one isolated product-window launch. */
 export function productArgs(step) {
   const args = ['--probe-exit-ms', String(step.holdMs)];
   if (step.active) args.push(ACTIVE_FLAG);
   return args;
+}
+
+/** Command-line arguments for one behavior run. */
+export function behaviorArgs(step, paths) {
+  const args = [];
+  if (step.actions) args.push(TEST_ACTIONS_FLAG, paths.actionsPath);
+  args.push(TEST_SCREENSHOT_FLAG, paths.screenshotPath, TEST_STATE_FLAG, paths.statePath);
+  return args;
+}
+
+/** Baseline path tagged with the window's scale factor, e.g. `name@1.25x.png`. */
+export function scaledBaselinePath(baseline, scaleFactor) {
+  const scale = Number(scaleFactor);
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error('the window scale factor must be a positive number');
+  const text = String(Number(scale.toFixed(4)));
+  const dir = dirname(baseline);
+  const name = basename(baseline);
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '.png';
+  return join(dir, `${stem}@${text}x${ext}`);
+}
+
+/**
+ * Lists mismatches between `actual` state and the expected subset: objects
+ * match by subset recursively, arrays and scalars must match exactly.
+ */
+export function expectMismatches(actual, expected, prefix = '') {
+  const path = prefix || 'state';
+  const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (!plain(expected)) {
+    return JSON.stringify(actual) === JSON.stringify(expected)
+      ? []
+      : [`${path}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`];
+  }
+  if (!plain(actual)) return [`${path}: expected an object, got ${JSON.stringify(actual)}`];
+  const mismatches = [];
+  for (const [key, wanted] of Object.entries(expected)) {
+    const child = prefix ? `${prefix}.${key}` : key;
+    if (!(key in actual)) {
+      mismatches.push(`${child}: missing`);
+      continue;
+    }
+    mismatches.push(...expectMismatches(actual[key], wanted, child));
+  }
+  return mismatches;
 }
 
 /** Command-line arguments for one isolated probe run. */
@@ -187,34 +297,7 @@ export function runFolder(step) {
 
 /** Runs one probe; kills it when it does not quit in time. */
 function runProbe(exe, args, testId, timelineMs, active) {
-  return new Promise((done) => {
-    let output = '';
-    let timedOut = false;
-    const child = spawn(exe, args, {
-      env: { ...process.env, WINDS_TEST_ID: testId },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      // CREATE_NO_WINDOW blocks focus activation on Windows, so an active
-      // probe must be spawned without windowsHide.
-      windowsHide: !active,
-    });
-    const collect = (chunk) => {
-      output = (output + chunk.toString('utf8')).slice(-2000);
-    };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill();
-    }, timelineMs + 15000);
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      done({ timedOut, error: error.message, output });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      done({ timedOut, code, output });
-    });
-  });
+  return launchProduct(exe, args, testId, active, timelineMs + 15000).exited;
 }
 
 /** Removes whatever an instance left under its own identity in both data roots. */
@@ -325,6 +408,173 @@ async function runProductStep(step, exe, stepsName) {
   }
 }
 
+/** Runs one behavior run: actions, window screenshot and state snapshot. */
+async function runBehaviorStep(step, exe, stepsName, updateBaseline) {
+  const outDir = runFolder(step);
+  mkdirSync(outDir, { recursive: true });
+  const testId = makeTestId(`${stepsName}-${step.id}`);
+  const actionsPath = join(outDir, 'actions.json');
+  if (step.actions) {
+    writeFileSync(actionsPath, `${JSON.stringify({ version: 1, actions: step.actions })}\n`);
+  }
+  const waitMs = (step.actions ?? []).reduce(
+    (total, action) => total + (action.action === 'wait' && Number.isFinite(action.ms) ? action.ms : 0),
+    0
+  );
+  const timeoutMs = 30000 + waitMs + (step.actions?.length ?? 0) * 100;
+  const runs = [];
+  let reference = null;
+  try {
+    for (let run = 1; run <= step.runs; run += 1) {
+      const label = `run${run}`;
+      const screenshotPath = join(outDir, `${label}.png`);
+      const statePath = join(outDir, `${label}.state.json`);
+      const diffPath = join(outDir, `${label}.diff.png`);
+      for (const stale of [screenshotPath, statePath, diffPath]) rmSync(stale, { force: true });
+      const checks = [];
+      const add = (name, status, detail) => checks.push({ label: name, status, detail });
+      const args = behaviorArgs(step, { actionsPath, screenshotPath, statePath });
+      const result = await launchProduct(exe, args, testId, false, timeoutMs).exited;
+      const processOk = !result.timedOut && !result.error && result.code === 0;
+      const processDetail = processOk
+        ? 'exit 0'
+        : result.error
+          ? result.error
+          : result.timedOut
+            ? 'timed out'
+            : `exit ${result.code}`;
+      add('process', processOk ? 'pass' : 'fail', processDetail);
+
+      let state = null;
+      if (existsSync(statePath)) {
+        try {
+          state = JSON.parse(readFileSync(statePath, 'utf8'));
+          add('state-file', 'pass', 'written');
+        } catch (error) {
+          add('state-file', 'fail', `invalid json: ${error.message}`);
+        }
+      } else {
+        add('state-file', 'incomplete', 'the instance wrote no state file: is it a build with the test-control hooks?');
+      }
+      if (state && step.expect) {
+        const mismatches = expectMismatches(state, step.expect);
+        add('expect', mismatches.length ? 'fail' : 'pass', mismatches.length ? mismatches.join('; ') : 'matched');
+      }
+
+      let image = null;
+      let shotBytes = null;
+      const scale = state?.window?.scaleFactor;
+      if (existsSync(screenshotPath)) {
+        try {
+          shotBytes = readFileSync(screenshotPath);
+          image = decodePng(shotBytes);
+          const scaleNote = typeof scale === 'number' ? ` @ ${scale}x` : '';
+          add('screenshot', 'pass', `${image.width}x${image.height}${scaleNote}`);
+        } catch (error) {
+          add('screenshot', 'fail', `unreadable PNG: ${error.message}`);
+        }
+      } else {
+        add('screenshot', 'incomplete', 'the instance wrote no screenshot: is it a build that can capture the window?');
+      }
+
+      if (step.baseline !== null) {
+        if (typeof scale !== 'number') {
+          add('baseline', 'incomplete', 'no window scale factor is available to pick a baseline');
+        } else if (image) {
+          const baselinePath = scaledBaselinePath(step.baseline, scale);
+          if (updateBaseline && run === 1) {
+            mkdirSync(dirname(baselinePath), { recursive: true });
+            writeFileSync(baselinePath, shotBytes);
+            add('baseline', 'pass', `baseline updated: ${relativeFor(baselinePath)}`);
+          } else if (!existsSync(baselinePath)) {
+            add('baseline', 'incomplete', `baseline is missing: ${relativeFor(baselinePath)}; record it with --update-baseline`);
+          } else {
+            try {
+              const baselineImage = decodePng(readFileSync(baselinePath));
+              const diff = compareImages(baselineImage, image, step);
+              if (diff.withinTolerance) {
+                add(
+                  'baseline',
+                  'pass',
+                  diff.diffPixels === 0
+                    ? `${diff.totalPixels} px match`
+                    : `${diff.diffPixels} of ${diff.totalPixels} px differ (limit ${step.maxDiffPixels})`
+                );
+              } else {
+                if (diff.sameSize) {
+                  const visual = diffImage(baselineImage, image, step.tolerance);
+                  if (visual) writeFileSync(diffPath, encodePng(visual));
+                }
+                add(
+                  'baseline',
+                  'fail',
+                  diff.sameSize
+                    ? `${diff.diffPixels} of ${diff.totalPixels} px differ (max channel delta ${diff.maxChannelDelta}, limit ${step.maxDiffPixels})`
+                    : `size differs: baseline ${diff.left.width}x${diff.left.height}, screenshot ${diff.right.width}x${diff.right.height}`
+                );
+              }
+            } catch (error) {
+              add('baseline', 'fail', `cannot compare baseline: ${error.message}`);
+            }
+          }
+        }
+      }
+
+      if (step.runs > 1 && image) {
+        if (!reference) {
+          reference = { label, image };
+          add('stability', 'pass', `reference is ${label}`);
+        } else {
+          const diff = compareImages(reference.image, image, step);
+          if (diff.withinTolerance) {
+            add(
+              'stability',
+              'pass',
+              diff.diffPixels === 0
+                ? `identical to ${reference.label}`
+                : `${diff.diffPixels} px differ from ${reference.label} (limit ${step.maxDiffPixels})`
+            );
+          } else {
+            add(
+              'stability',
+              'fail',
+              diff.sameSize
+                ? `${diff.diffPixels} px differ from ${reference.label} (max channel delta ${diff.maxChannelDelta})`
+                : `size differs from ${reference.label}: ${diff.left.width}x${diff.left.height} vs ${diff.right.width}x${diff.right.height}`
+            );
+          }
+        }
+      }
+
+      const record = {
+        label,
+        status: 'pass',
+        scaleFactor: typeof scale === 'number' ? scale : null,
+        checks,
+      };
+      const failed = checks.some((check) => check.status === 'fail');
+      const incomplete = checks.some((check) => check.status === 'incomplete');
+      record.status = failed ? 'fail' : incomplete ? 'incomplete' : 'pass';
+      if (!processOk && result.output) record.output = result.output.trim().split('\n').slice(-5).join('\n');
+      runs.push(record);
+    }
+    const failed = runs.flatMap((run) =>
+      run.checks.filter((check) => check.status === 'fail').map((check) => `${run.label} ${check.label}`)
+    );
+    const incomplete = runs.flatMap((run) =>
+      run.checks.filter((check) => check.status === 'incomplete').map((check) => `${run.label} ${check.label}`)
+    );
+    const overall = failed.length
+      ? { verdict: 'FAIL', reason: `failed: ${failed.join(', ')}` }
+      : incomplete.length
+        ? { verdict: 'INCOMPLETE', reason: `incomplete: ${incomplete.join(', ')}` }
+        : { verdict: 'PASS', reason: `${runs.length} run(s) passed ${runs[0].checks.length} checks each` };
+    return { outDir, testId, runs, overall };
+  } finally {
+    cleanIdentity(testId);
+  }
+}
+
 /** Turns a finished probe into a run record: a report, or why there is none. */
 function judgeRun(result, tracePath) {
   const tail = result.output.trim().split('\n').slice(-5).join('\n');
@@ -373,7 +623,10 @@ async function runStep(step, exe, stepsName) {
 // --- entry point -----------------------------------------------------------
 
 export function parseOptions(argv) {
-  const options = { stepsPath: null, criterion: null, exe: null, profile: 'dev', dryRun: false, json: false };
+  const options = {
+    stepsPath: null, criterion: null, exe: null, profile: 'dev',
+    updateBaseline: false, dryRun: false, json: false,
+  };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
@@ -384,6 +637,7 @@ export function parseOptions(argv) {
     else if (arg === '--criterion') options.criterion = value();
     else if (arg === '--exe') options.exe = value();
     else if (arg === '--profile') options.profile = value();
+    else if (arg === '--update-baseline') options.updateBaseline = true;
     else if (arg === '--dry-run') options.dryRun = true;
     else if (arg === '--json') options.json = true;
     else if (arg === '--help' || arg === '-h') options.help = true;
@@ -409,15 +663,21 @@ function printStep(summary, criterion) {
     if (run.report) {
       console.log(formatReportRow(run.report));
       for (const line of formatReportNotes(run.report)) console.log(line);
+    } else if (run.checks) {
+      for (const check of run.checks) {
+        console.log(`  ${run.label} ${check.label.padEnd(11)} ${check.status} - ${check.detail}`);
+      }
+      if (run.output) for (const line of run.output.split('\n')) console.log(`    ${line}`);
     } else {
       const code = run.exitCode === undefined ? '' : ` (exit ${run.exitCode})`;
       console.log(`${run.label.padEnd(14)} ${run.status}${code}${run.detail ? ` - ${run.detail}` : ''}`);
       if (run.output) for (const line of run.output.split('\n')) console.log(`    ${line}`);
     }
   }
+  const judged = summary.step.type === 'frame-timing';
   console.log(
     summary.overall
-      ? `overall${summary.step.type === 'product-window' ? '' : ` (${criterion})`}: ${summary.overall.verdict} - ${summary.overall.reason}`
+      ? `overall${judged ? ` (${criterion})` : ''}: ${summary.overall.verdict} - ${summary.overall.reason}`
       : `overall: pass --criterion to judge (one of ${JUDGEMENT_CRITERIA.join(', ')})`,
   );
 }
@@ -438,6 +698,15 @@ export async function main(argv) {
         );
         continue;
       }
+      if (step.type === 'behavior') {
+        const actions = step.actions ? `${step.actions.length} action(s)` : 'no actions';
+        const expect = step.expect ? 'state expect' : 'no state expect';
+        const baseline = step.baseline ? `baseline ${relativeFor(step.baseline)}` : 'no baseline';
+        console.log(
+          `behavior ${step.id}: ${step.runs} run(s), ${actions}, ${expect}, ${baseline}, -> ${relativeFor(runFolder(step))}`
+        );
+        continue;
+      }
       console.log(
         `${step.type} ${step.id}${step.active ? ' [active]' : ''}: ${step.runs} run(s), fixture ${step.fixture}, ` +
           `${step.warmupMs}+${step.calibrationMs}+${step.scenarioMs} ms, ${step.width}x${step.height}, -> ${relativeFor(runFolder(step))}`
@@ -452,6 +721,19 @@ export async function main(argv) {
     if (step.type === 'product-window') {
       const { outDir, testId, runs, overall } = await runProductStep(step, exe, name);
       const summary = { steps: name, step: { ...step, outDir: relativeFor(outDir) }, testId, runs, overall };
+      writeFileSync(join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
+      summaries.push(summary);
+      if (!options.json) printStep(summary, options.criterion);
+      continue;
+    }
+    if (step.type === 'behavior') {
+      const { outDir, testId, runs, overall } = await runBehaviorStep(step, exe, name, options.updateBaseline);
+      const recorded = {
+        ...step,
+        outDir: relativeFor(outDir),
+        baseline: step.baseline ? relativeFor(step.baseline) : null,
+      };
+      const summary = { steps: name, step: recorded, testId, runs, overall };
       writeFileSync(join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
       summaries.push(summary);
       if (!options.json) printStep(summary, options.criterion);

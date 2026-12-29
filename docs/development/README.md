@@ -46,7 +46,7 @@
 | `node tools/dev/clean-temp.ps1 [-DryRun]` | 清理 `.scratch/` 一次性产物，保留 README 与 `dev-hold` 暂停标记 |
 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Criterion frameWork` | 本地性能检查：夹具、构建与三次帧计时探针 |
 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1` | 生成 typical-500 夹具 |
-| `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` | 按步骤文件驱动隔离探针实例，当前支持 `frame-timing` 与 `product-window` 步骤 |
+| `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` | 按步骤文件驱动隔离探针实例，当前支持 `frame-timing`、`product-window` 与 `behavior` 步骤 |
 | `node tools/perf/frame-timing.mjs <trace.json…>` | 打印已有 trace 的各口径帧计时判定 |
 
 ## 按改动运行检查
@@ -133,7 +133,6 @@ node scripts/dev-hold.mjs off
 
 以下能力尚未实现，不要在文档或脚本中当作可用命令使用：
 
-- `tools/winds-probe/ui-smoke.mjs` 的截图、像素对照与功能场景步骤类型；当前支持 `frame-timing` 与 `product-window` 步骤。
 - 性能基线管理与 nightly 的 fps 门禁接入；本地可用 `tools/perf/perf-check.ps1` 执行帧计时检查。
 - `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
 - 真实文件管理界面（地址栏编辑、虚拟化列表与文件操作等）；GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针、产品窗口宿主与单窗格三区骨架已落地，其余界面随实现票完成。

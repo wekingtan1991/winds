@@ -1,10 +1,10 @@
 # 测试控制
 
-本页说明 Winds 测试控制与测试实例隔离的实现范围。当前实现覆盖产品窗口宿主与帧计时探针实例，包含隔离实例的标识目录清理与进程内模拟键鼠动作。
+本页说明 Winds 测试控制与测试实例隔离的实现范围。当前实现覆盖产品窗口宿主与帧计时探针实例，包含隔离实例的标识目录清理、进程内模拟键鼠动作、窗口截图与状态快照。
 
 ## 当前实现
 
-- 标识：`WINDS_TEST_ID` 取 `winds-test-<名称>`（小写字母、数字与连字符，最长 40 字符），不与真实实例共用单实例锁与设置；数据目录位于 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>`。隔离实例取得单实例锁后先清除同标识上次强杀残留的目录再重新创建，被拦截的二次启动不创建目录；正常退出（关闭最后一个窗口，或经 `--probe-exit-ms`、`--test-actions` 自动退出）时由应用本体整体删除这两个目录，直接带 `WINDS_TEST_ID` 启动、未经 `ui-smoke` 驱动的实例同样如此。
+- 标识：`WINDS_TEST_ID` 取 `winds-test-<名称>`（小写字母、数字与连字符，最长 40 字符），不与真实实例共用单实例锁与设置；数据目录位于 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>`。隔离实例取得单实例锁后先清除同标识上次强杀残留的目录再重新创建，被拦截的二次启动不创建目录；正常退出（关闭最后一个窗口，或经 `--probe-exit-ms`、`--test-actions`、`--test-screenshot`、`--test-state` 自动退出）时由应用本体整体删除这两个目录，直接带 `WINDS_TEST_ID` 启动、未经 `ui-smoke` 驱动的实例同样如此。
 - 产品窗口：普通启动打开并聚焦产品窗口，关闭最后一个窗口即退出；隔离实例默认隐藏启动、窗口 `focus:false` 不抢焦点，二次启动同标识实例被单实例锁拦截并直接退出，不同标识可并存。`--probe-active` 使隔离实例窗口成为活动窗口（`focus:true`），`--probe-exit-ms` 让隔离实例在窗口打开后按指定毫秒经关闭路径退出，均只用于隔离实例。
 - 输入控制：隔离产品实例可用 `--test-actions <文件>` 在窗口打开后顺序执行模拟动作，完成后经关闭路径正常退出；该参数要求 `WINDS_TEST_ID`，且不与 `--probe-exit-ms` 同时使用。动作文件格式为 `{ "version": 1, "actions": [ ... ] }`，每条动作带 `"action"` 字段：
   - `move`：`x`、`y`（窗口内逻辑像素坐标）。
@@ -15,12 +15,12 @@
   - `key`：`key` 为组合键字符串（如 `ctrl+a`、`enter`、`f2`）；`type`：`text` 为逐字符输入的文本。
   - `wait`：`ms` 为 1–60000 的等待毫秒数。
   动作通过窗口自身的输入管道在进程内派发，不移动系统指针、不调用系统级输入注入，也不激活窗口，因此不影响前台焦点窗口；动作之间留出一次渲染时间。文件非法或动作无效时实例在打开窗口前以退出码 2 结束，错误摘要不回显路径或文件内容。
+- 截图与状态：隔离产品实例可用 `--test-screenshot <PNG 文件>` 与 `--test-state <JSON 文件>`，两者均要求 `WINDS_TEST_ID`，不与 `--probe-exit-ms` 同时使用，可与 `--test-actions` 组合：先按顺序执行动作，再等待一次已呈现帧（刷新并等下一帧回调，上限 60 ms），随后截图并写状态，最后经关闭路径退出。截图通过 `Window::render_to_image`（`gpui-kit` 的 `test-support` 特性）把窗口自己的渲染目标回读为 RGBA PNG 并写盘，只含 Winds 自身窗口内容，不截屏、不含桌面；父目录不存在时自动创建，截图或状态写入失败以退出码 2 结束且摘要不回显路径。状态快照经临时文件改写保证原子落盘，格式为 `{ "version": 1, "window": { "scaleFactor", "active", "visible", "viewportWidth", "viewportHeight" }, "page": { "breadcrumbs", "columns", "status" } }`，其中视口为逻辑像素；`page` 是 `ProductPage` 当前显示的面包屑标签、列标题与状态栏文本。
 - 探针：`winds --perf-probe` 打开 1200×800 逻辑像素窗口，`focus:false` 且关闭非活动与省电帧节流；按预热、静止标定、场景三段采集 GPUI 帧事件，写 trace 后自动退出。探针同样使用隔离标识的数据目录与单实例锁。
-- 驱动：`tools/winds-probe/ui-smoke.mjs` 生成隔离标识、启动实例、回收 trace 或产品窗口结果；`product-window` 步骤在实例正常退出后核对应用本体已删除标识目录，并在 `finally` 中保留 `cleanIdentity` 兜底，覆盖实例超时被强杀的路径。探针实现在 `src-gpui/src/frontend/test_control/`，产品窗口宿主在 `src-gpui/src/host.rs`。
+- 驱动：`tools/winds-probe/ui-smoke.mjs` 生成隔离标识、启动实例、回收 trace 或产品窗口结果；`product-window` 步骤在实例正常退出后核对应用本体已删除标识目录，并在 `finally` 中保留 `cleanIdentity` 兜底，覆盖实例超时被强杀的路径。`behavior` 步骤组合 `--test-actions`（可选）、`--test-screenshot` 与 `--test-state`，把截图与状态写到同一输出目录并判定状态断言、像素基线（按缩放因子分档）与多次截图稳定性。探针实现在 `src-gpui/src/frontend/test_control/`（`input.rs`、`state.rs`、`trace.rs`），产品窗口宿主在 `src-gpui/src/host.rs`。
 
 ## 计划范围
 
-- 行为步骤：在 `ui-smoke.mjs` 步骤框架中接入输入动作、界面状态断言与截图对照，尚未实现。
 - 残留清理：驱动本身被强杀后留下的标识目录兜底清理入口尚未实现。
 
 ## 约束

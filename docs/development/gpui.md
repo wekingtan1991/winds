@@ -16,7 +16,7 @@
 | `src/frontend/tables/` | 已实现表格渲染与动画 | 文件列表（`uniform_list` + delegate） |
 | `src/frontend/pages/` | 已实现产品窗口根页面 `ProductPage` | 页面视图 |
 | `src/frontend/dialogs/`、`menus/` | 占位 | 对话框与菜单 |
-| `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化与隔离实例模拟输入动作 | 测试控制钩子 |
+| `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子 |
 | `src/platform/` | 已实现数据目录布局、隔离目录清理与 Windows 单实例锁 | 平台适配与系统集成 |
 
 ## 平台边界
@@ -34,6 +34,6 @@
 
 ## 测试与验证
 
-- 界面行为测试使用 gpui-kit 的 headless 测试（`#[gpui_kit::test]`，Windows 已实证可用），最小用例在 `src-gpui/src/frontend/tests.rs`；能力边界与限制见测试分层页的测试金字塔一节。离屏像素验证在 Windows 不可用，视觉回归走窗口探针。
+- 界面行为测试使用 gpui-kit 的 headless 测试（`#[gpui_kit::test]`，Windows 已实证可用），最小用例在 `src-gpui/src/frontend/tests.rs`；能力边界与限制见测试分层页的测试金字塔一节。headless 平台不读像素，视觉回归走窗口探针的 `behavior` 步骤（真实窗口截图回读、状态断言与像素对照）与[窗口探针](gpui/probe.md)。
 - 产品窗口宿主与单窗格三区骨架已接入，数据目录布局、隔离实例入口与帧计时探针步骤文件的说明见 `docs/development/gpui/`。
 - 分层与命令见[测试分层](testing.md)，按改动选择验证范围见根 `AGENTS.md`。

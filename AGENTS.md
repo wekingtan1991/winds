@@ -56,8 +56,8 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 ## 构建与界面核对
 
 - 开发构建用 `cargo build -p winds`；GPUI 接入与模块落地现状见 `docs/development/gpui.md`。release 构建与耗时说明待后续票补。
-- 界面改动须核对实际画面，不凭想象：用 `tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` 跑受影响步骤（当前支持 `frame-timing` 与 `product-window` 步骤，截图与像素对照待接入），并遵循 `tools/AGENTS.md`。
-- 不改变画面的改动可用改动前后截图对照（截图脚本待接入后写入 `tools/AGENTS.md`）。
+- 界面改动须核对实际画面，不凭想象：用 `tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` 跑受影响步骤（当前支持 `frame-timing`、`product-window` 与 `behavior` 步骤，见 `docs/development/gpui/probe.md`），并遵循 `tools/AGENTS.md`。
+- 不改变画面的改动可用改动前后截图对照：对受影响的 `behavior` 步骤用 `--update-baseline` 更新基线并核对 `runN.diff.png`（基线按窗口缩放档位分档，见 `tools/AGENTS.md`）。
 - 完整检查入口与各层命令见 `docs/development/testing.md`；本地验证按「验证范围与频率」执行，不每次全量。
 
 ## 验证范围与频率
