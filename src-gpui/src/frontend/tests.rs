@@ -12,6 +12,8 @@ use gpui_kit::{
 
 use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
 use crate::frontend::pages::ProductPage;
+use crate::frontend::test_control::execute_action;
+use crate::frontend::test_control::input::parse_actions;
 use crate::frontend::theme::{Fonts, load_palette};
 
 struct CommitField {
@@ -101,6 +103,54 @@ fn headless_click_input_and_element_id_assertions_work(cx: &mut TestAppContext) 
         let status = window.find("commit-status");
         assert!(status.visible());
         assert!(status.bounds().size.width > px(0.0));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn simulated_input_actions_drive_the_window_through_its_own_input_pipeline(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let mut content = None;
+    let build = |window: &mut Window, cx: &mut Context<Root>| {
+        let view = cx.new(|cx| CommitField::new(window, cx));
+        content = Some(view.clone());
+        Root::new(view, window, cx)
+    };
+    let window = cx.open_window(size(px(480.0), px(320.0)), build);
+    let view = content.expect("the window builder ran");
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let input = window.find("rename-input").bounds().center();
+        let button = window.find("commit").bounds().center();
+        let script = format!(
+            r#"{{
+                "version": 1,
+                "actions": [
+                    {{"action": "move", "x": 10, "y": 10}},
+                    {{"action": "drag", "from": [10, 10], "to": [40, 40], "steps": 3}},
+                    {{"action": "scroll", "x": 10, "y": 10, "dx": 0, "dy": -1, "unit": "line"}},
+                    {{"action": "click", "x": {}, "y": {}}},
+                    {{"action": "type", "text": "季度报表x"}},
+                    {{"action": "key", "key": "backspace"}},
+                    {{"action": "click", "x": {}, "y": {}}}
+                ]
+            }}"#,
+            f32::from(input.x),
+            f32::from(input.y),
+            f32::from(button.x),
+            f32::from(button.y)
+        );
+        let actions = parse_actions(&script).expect("the action script parses");
+        for action in &actions {
+            execute_action(window, cx, action).expect("the action dispatches");
+            window.render_frame(cx);
+        }
+
+        assert_eq!(view.read(cx).commits, 1);
+        assert_eq!(view.read(cx).committed.as_deref(), Some("季度报表"));
     })
     .unwrap();
 }

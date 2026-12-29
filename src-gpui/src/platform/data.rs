@@ -22,6 +22,7 @@ pub const FIXTURES_DIR: &str = "perf-fixtures";
 pub struct DataDirs {
     local: PathBuf,
     roaming: PathBuf,
+    isolated: bool,
 }
 
 impl DataDirs {
@@ -36,8 +37,13 @@ impl DataDirs {
             Some(id) => Self {
                 local: local.join(INSTANCES_DIR).join(id),
                 roaming: roaming.join(INSTANCES_DIR).join(id),
+                isolated: true,
             },
-            None => Self { local, roaming },
+            None => Self {
+                local,
+                roaming,
+                isolated: false,
+            },
         }
     }
 
@@ -86,6 +92,21 @@ impl DataDirs {
             .parent()
             .ok_or_else(|| io::Error::other("settings file has no parent directory"))?;
         fs::create_dir_all(roaming)
+    }
+
+    /// Whether these roots belong to an isolated test identity.
+    pub fn is_isolated(&self) -> bool {
+        self.isolated
+    }
+
+    /// Removes both roots of an isolated instance; a no-op for the real instance.
+    pub fn cleanup(&self) {
+        if !self.isolated {
+            return;
+        }
+        for root in [&self.local, &self.roaming] {
+            let _ = fs::remove_dir_all(root);
+        }
     }
 }
 
@@ -147,6 +168,37 @@ mod tests {
         assert!(dirs.staging_dir().is_dir());
         assert!(dirs.roaming().is_dir());
         assert!(dirs.local().starts_with(root.join("local")));
+        fs::remove_dir_all(&root).expect("temp root cleanup succeeds");
+    }
+
+    #[test]
+    fn cleanup_removes_only_isolated_roots_and_resets_stale_files() {
+        let root = temp_root("cleanup");
+        let real = DataDirs::for_instance(&root.join("local"), &root.join("roaming"), None);
+        let isolated = DataDirs::for_instance(
+            &root.join("local"),
+            &root.join("roaming"),
+            Some("winds-test-a"),
+        );
+        real.ensure().expect("real layout is creatable");
+        isolated.ensure().expect("isolated layout is creatable");
+        fs::write(isolated.settings_file(), "{\"stale\":true}").expect("stale settings write");
+        fs::write(real.settings_file(), "{\"keep\":true}").expect("real settings write");
+
+        // A killed run may leave settings behind; the next holder wipes them.
+        isolated.cleanup();
+        assert!(!isolated.local().exists());
+        assert!(!isolated.roaming().exists());
+        assert!(real.settings_file().exists());
+
+        isolated.ensure().expect("isolated layout is re-creatable");
+        assert!(!isolated.settings_file().exists());
+
+        // The real instance guard must never delete the shared data roots.
+        real.cleanup();
+        assert!(real.logs_dir().is_dir());
+        assert!(real.settings_file().exists());
+
         fs::remove_dir_all(&root).expect("temp root cleanup succeeds");
     }
 }

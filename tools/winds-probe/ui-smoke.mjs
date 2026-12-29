@@ -15,8 +15,10 @@
 // that session is a measurement failure, reserved for observation / retests.
 // A product-window step drives the real product host under one isolated
 // identity: the window opens and quits by itself, a second launch with the same
-// identity is stopped by the single-instance lock, and another identity opens
-// its own window. Fields: id ("product-window"), holdMs (2000), active (false),
+// identity is stopped by the single-instance lock, another identity opens
+// its own window, and normally exited instances have already removed their own
+// identity directories (the driver still cleans up in `finally` for killed
+// runs). Fields: id ("product-window"), holdMs (2000), active (false),
 // outDir. It never takes part in the --criterion verdict.
 //
 // Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]
@@ -222,6 +224,13 @@ function cleanIdentity(testId) {
   }
 }
 
+/** Whether either data root still holds the identity directory. */
+function identityDirsExist(testId) {
+  return [process.env.APPDATA, process.env.LOCALAPPDATA].some(
+    (root) => root && existsSync(join(root, 'Winds', 'instances', testId))
+  );
+}
+
 /** Launches one product-window instance under `testId` and tracks its output. */
 function launchProduct(exe, args, testId, active, timeoutMs) {
   const run = { output: '', timedOut: false, done: false };
@@ -294,6 +303,15 @@ async function runProductStep(step, exe, stepsName) {
     const firstDone = await first.exited;
     const firstOk = opened && !firstDone.timedOut && firstDone.code === 0;
     record('first', firstOk, 'window opened and quit normally', exitNote(firstDone));
+
+    // Normal exit is the app's own cleanup path: both directories must already be gone.
+    const cleanedOk = !identityDirsExist(testId) && !identityDirsExist(peerId);
+    record(
+      'exit-cleanup',
+      cleanedOk,
+      'exited instances removed their own identity directories',
+      'identity directories remained after normal exit'
+    );
 
     const failed = runs.filter((run) => run.status !== 'pass').map((run) => run.label);
     const overall = {
