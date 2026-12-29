@@ -2,4 +2,6 @@
 //! No GPUI dependency; ordinary `cargo test` runs without a window.
 
 pub mod keybinding;
+pub mod marquee;
+pub mod navigation;
 pub mod selection;

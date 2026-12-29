@@ -80,10 +80,30 @@ pub struct KeyChord {
     pub key: LogicalKey,
 }
 
+impl LogicalKey {
+    /// Normalize ASCII letter keys to uppercase so host chords match the table.
+    pub fn normalized(self) -> Self {
+        match self {
+            LogicalKey::Char(ch) if ch.is_ascii_lowercase() => {
+                LogicalKey::Char(ch.to_ascii_uppercase())
+            }
+            other => other,
+        }
+    }
+}
+
 impl KeyChord {
-    /// Build a chord from logical modifiers and a logical key.
-    pub const fn new(modifiers: Modifiers, key: LogicalKey) -> Self {
-        Self { modifiers, key }
+    /// Build a normalized chord from logical modifiers and a logical key.
+    pub fn new(modifiers: Modifiers, key: LogicalKey) -> Self {
+        Self {
+            modifiers,
+            key: key.normalized(),
+        }
+    }
+
+    /// Normalize a chord constructed directly from public fields.
+    pub fn normalized(self) -> Self {
+        Self::new(self.modifiers, self.key)
     }
 }
 
@@ -151,8 +171,12 @@ pub struct KeyTable {
 impl KeyTable {
     /// Validate and construct a key table from declared bindings.
     pub fn from_bindings(bindings: Vec<(KeyChord, CommandIntent)>) -> Result<Self, KeyTableError> {
-        for (index, &(chord, incoming)) in bindings.iter().enumerate() {
-            if let Some(&(_, existing)) = bindings[..index]
+        let normalized: Vec<_> = bindings
+            .into_iter()
+            .map(|(chord, intent)| (chord.normalized(), intent))
+            .collect();
+        for (index, &(chord, incoming)) in normalized.iter().enumerate() {
+            if let Some(&(_, existing)) = normalized[..index]
                 .iter()
                 .find(|&&(candidate, _)| candidate == chord)
             {
@@ -163,11 +187,14 @@ impl KeyTable {
                 });
             }
         }
-        Ok(Self { bindings })
+        Ok(Self {
+            bindings: normalized,
+        })
     }
 
     /// Look up the command intent bound to a normalized chord.
     pub fn resolve(&self, chord: KeyChord) -> Option<CommandIntent> {
+        let chord = chord.normalized();
         self.bindings
             .iter()
             .find(|&&(candidate, _)| candidate == chord)
@@ -359,6 +386,51 @@ mod tests {
         assert_eq!(
             table.resolve(chord(true, false, false, LogicalKey::Char('I'))),
             None
+        );
+    }
+
+    #[test]
+    fn lowercase_char_chords_normalize_to_uppercase() {
+        let lower = chord(true, false, false, LogicalKey::Char('a'));
+        let upper = chord(true, false, false, LogicalKey::Char('A'));
+        assert_eq!(lower, upper);
+        assert_eq!(
+            KeyChord::new(Modifiers::default(), LogicalKey::Char('1')),
+            KeyChord::new(Modifiers::default(), LogicalKey::Char('1'))
+        );
+    }
+
+    #[test]
+    fn key_table_resolves_lowercase_host_chords() {
+        let table = default_key_table();
+        assert_eq!(
+            table.resolve(chord(true, false, false, LogicalKey::Char('a'))),
+            Some(CommandIntent::SelectAll)
+        );
+        assert_eq!(
+            table.resolve(chord(true, false, false, LogicalKey::Char('l'))),
+            Some(CommandIntent::FocusAddressBar)
+        );
+        assert_eq!(
+            table.resolve(chord(true, false, false, LogicalKey::Char('f'))),
+            Some(CommandIntent::FocusSearch)
+        );
+    }
+
+    #[test]
+    fn from_bindings_rejects_case_variant_conflicts() {
+        let lower = chord(true, false, false, LogicalKey::Char('a'));
+        let upper = chord(true, false, false, LogicalKey::Char('A'));
+        assert_eq!(
+            KeyTable::from_bindings(vec![
+                (lower, CommandIntent::SelectAll),
+                (upper, CommandIntent::FocusSearch),
+            ]),
+            Err(KeyTableError::Conflict {
+                chord: upper,
+                existing: CommandIntent::SelectAll,
+                incoming: CommandIntent::FocusSearch,
+            })
         );
     }
 }

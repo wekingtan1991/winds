@@ -15,10 +15,13 @@
 
 ## 约束
 
-- 选区只保存逻辑标识，不保存路径字符串，见[编码规范](../coding-standards.md#架构红线)。
-- 选择状态与视图窗口的关系、跨刷新选择保持策略尚未拍板。
+- 选区只保存 `winds_core::contract::EntryId` 逻辑标识，不保存路径字符串，见[编码规范](../coding-standards.md#架构红线)。
+- Ctrl+A 采用「全选标记 + 排除集合」语义：全选时只记标记，翻页后用户取消选择的条目进排除集合，新条目自动选中，不收集全量 id，也不新增全量返回 API。
+- Shift 连选与框选以可见窗口内的锚点换算行区间；锚点不在当前可见窗口时退化为以目标条目为锚点单选。
+- 键盘导航只产出目标行与滚动跟随意图，不直接驱动滚动或界面状态。
+- 跨刷新选择保持依赖 `EntryId` 稳定性，与目录分页枚举票的「稳定优先 + 退化重签」口径一致；选区模型不另设重签策略。
 - 键盘与选择逻辑不得直接操作文件系统。
 
 ## 当前状态
 
-`winds-view-logic` 仅有可见窗口占位，没有选择模型实现。
+`crates/winds-view-logic/src/selection.rs` 已实现 `SelectionModel` 与逻辑标识契约测试，`crates/winds-view-logic/src/navigation.rs` 与 `crates/winds-view-logic/src/marquee.rs` 分别提供键盘导航换算与框选矩形行区间换算；键盘与框选场景测试名按[验证场景登记表](../development/performance/scenarios.md)落地。指针交互层与界面接入随对应票补齐。

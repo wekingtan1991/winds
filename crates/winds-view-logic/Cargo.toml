@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+winds-core = { path = "../winds-core" }
 
 [lints]
 workspace = true
