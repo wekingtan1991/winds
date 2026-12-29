@@ -4,7 +4,7 @@
 
 ## 当前结构
 
-`src-gpui` 的包名是 `winds`，入口为 `src/main.rs`。主题、表格动画、帧计时探针与产品窗口宿主底座已落地，三区布局与其余界面模块随实现票完成。
+`src-gpui` 的包名是 `winds`，入口为 `src/main.rs`。主题、表格动画、帧计时探针、产品窗口宿主底座与单窗格三区骨架已落地，其余界面模块随实现票完成。
 
 | 路径 | 当前状态 | 计划职责 |
 | --- | --- | --- |
@@ -12,9 +12,10 @@
 | `src/host.rs` | 已实现实例准备、产品窗口生命周期与单实例拦截 | 宿主编排与窗口生命周期 |
 | `src/frontend/theme.rs` | 读取 `resources/theme.json`，含调色板与字体解析及测试 | 主题加载与 Palette 缓存；唯一允许 `rgb(` 的文件 |
 | src/frontend/i18n.rs | 已实现文案装载、缺失键回退 zh-CN 与占位符格式化 | 多语言文案装载与格式化 |
-| `src/frontend/regions.rs` | 占位 | Region 缓存视图 |
+| `src/frontend/regions.rs` | 已实现单窗格三区区域渲染 | 区域视图与缓存 |
 | `src/frontend/tables/` | 已实现表格渲染与动画 | 文件列表（`uniform_list` + delegate） |
-| `src/frontend/pages/`、`dialogs/`、`menus/` | 占位 | 页面、对话框与菜单 |
+| `src/frontend/pages/` | 已实现产品窗口根页面 `ProductPage` | 页面视图 |
+| `src/frontend/dialogs/`、`menus/` | 占位 | 对话框与菜单 |
 | `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录与 trace 序列化 | 测试控制钩子 |
 | `src/platform/` | 已实现数据目录布局与 Windows 单实例锁 | 平台适配与系统集成 |
 
@@ -34,5 +35,5 @@
 ## 测试与验证
 
 - 界面行为测试使用 gpui-kit 的 headless 测试（`#[gpui_kit::test]`，Windows 已实证可用），最小用例在 `src-gpui/src/frontend/tests.rs`；能力边界与限制见测试分层页的测试金字塔一节。离屏像素验证在 Windows 不可用，视觉回归走窗口探针。
-- 产品窗口宿主已接入，数据目录布局与隔离实例入口见 `docs/development/gpui/`；三区布局尚未接入，帧计时探针与步骤文件的说明见 `docs/development/gpui/`。
+- 产品窗口宿主与单窗格三区骨架已接入，数据目录布局、隔离实例入口与帧计时探针步骤文件的说明见 `docs/development/gpui/`。
 - 分层与命令见[测试分层](testing.md)，按改动选择验证范围见根 `AGENTS.md`。

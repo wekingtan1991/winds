@@ -7,7 +7,7 @@
 | 层 | 选型 | 当前状态 |
 | --- | --- | --- |
 | 核心与视图逻辑 | Rust，edition 与最低版本见 `Cargo.toml`，MSVC 工具链 | 骨架已建 |
-| 原生宿主与界面 | GPUI Kit（crates.io 快照版） | 已按 ADR-0001 接入；三区布局随实现票完成 |
+| 原生宿主与界面 | GPUI Kit（crates.io 快照版） | 已按 ADR-0001 接入；单窗格三区骨架已落地 |
 | 工程胶水 | Node.js 零依赖 `.mjs`，版本见 `.node-version` | 已用于 `scripts/` 与 `tools/` |
 | Windows 专属脚本 | 系统自带的 Windows PowerShell | 已用于占位工具脚本 |
 | 版本与发布构建 | Cargo workspace | 骨架已建，发布链尚未实现 |

@@ -1,5 +1,6 @@
 {
   "window.title": "Winds",
+  "breadcrumb.separator": "›",
   "nav.home": "主页",
   "nav.quick_access": "快速访问",
   "nav.this_pc": "此电脑",

@@ -4,16 +4,21 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::{
-    App, AppContext, Bounds, Context, IntoElement, Render, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, size,
-};
+use gpui_kit::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
+use crate::frontend::pages::ProductPage;
 use crate::frontend::test_control::{EXIT_INVALID, TEST_ID_ENV, validate_test_id};
-use crate::frontend::theme::{Palette, load_palette};
+use crate::frontend::theme::{Fonts, Palette, load_palette};
 use crate::platform::data::DataDirs;
 use crate::platform::windows::{LockError, SingleInstanceLock, instance_lock_name};
+
+/// Default product window size in logical pixels (design baseline 1440×900).
+const DEFAULT_WINDOW_WIDTH: f32 = 1440.0;
+const DEFAULT_WINDOW_HEIGHT: f32 = 900.0;
+/// Minimum product window size in logical pixels (design baseline 860×560).
+const MIN_WINDOW_WIDTH: f32 = 860.0;
+const MIN_WINDOW_HEIGHT: f32 = 560.0;
 
 /// Flag shared with the test-control probe that opens the window as active.
 pub const ACTIVE_FLAG: &str = "--probe-active";
@@ -133,27 +138,16 @@ pub fn run_product(args: &[String]) -> i32 {
     let focus = parsed.active || test_id.is_none();
     run_window(
         palette,
-        catalogs.resolve("window.title", &[]),
+        catalogs,
         focus,
         parsed.exit_after,
         test_id.is_some(),
     )
 }
 
-/// Root view of the product window; placeholder canvas until the layout lands.
-struct ProductWindow {
-    palette: Palette,
-}
-
-impl Render for ProductWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(self.palette.canvas)
-    }
-}
-
 fn run_window(
     palette: Palette,
-    title: String,
+    catalogs: Catalogs,
     focus: bool,
     exit_after: Option<Duration>,
     announce: bool,
@@ -162,8 +156,13 @@ fn run_window(
     let failure_code = Rc::clone(&exit_code);
     gpui_kit::application().run(move |cx: &mut App| {
         gpui_kit::init(cx);
-        // Placeholder bounds until the window layout ticket fixes the constraints.
-        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+        let fonts = Fonts::resolve(&cx.text_system().all_font_names(), &palette);
+        let title = catalogs.resolve("window.title", &[]);
+        let bounds = Bounds::centered(
+            None,
+            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+            cx,
+        );
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
@@ -171,10 +170,11 @@ fn run_window(
                 ..TitlebarOptions::default()
             }),
             focus,
+            window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
             ..WindowOptions::default()
         };
         let opened = cx.open_window(options, move |_window, cx| {
-            cx.new(|_cx| ProductWindow { palette })
+            cx.new(|_cx| ProductPage::new(palette, fonts, &catalogs))
         });
         cx.spawn(async move |cx| {
             let Ok(window) = opened.await else {

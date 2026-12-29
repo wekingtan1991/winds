@@ -1,5 +1,6 @@
 {
   "window.title": "Winds",
+  "breadcrumb.separator": "›",
   "nav.home": "Home",
   "nav.quick_access": "Quick access",
   "nav.this_pc": "This PC",

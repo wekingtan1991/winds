@@ -7,8 +7,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::test::{TestSupportExt, TestWindowExt};
 use gpui_kit::{
-    AppContext, Context, Entity, Render, TestAppContext, Window, div, prelude::*, px, size,
+    AppContext, Context, Entity, Pixels, Render, TestAppContext, Window, div, prelude::*, px, size,
 };
+
+use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
+use crate::frontend::pages::ProductPage;
+use crate::frontend::theme::{Fonts, load_palette};
 
 struct CommitField {
     draft: Entity<InputState>,
@@ -97,6 +101,88 @@ fn headless_click_input_and_element_id_assertions_work(cx: &mut TestAppContext) 
         let status = window.find("commit-status");
         assert!(status.visible());
         assert!(status.bounds().size.width > px(0.0));
+    })
+    .unwrap();
+}
+
+fn assert_close(actual: Pixels, expected: f32) {
+    let value = f32::from(actual);
+    assert!(
+        (value - expected).abs() <= 1.0,
+        "expected {expected}px (+/-1), got {value}px"
+    );
+}
+
+#[gpui_kit::test]
+fn product_page_renders_the_three_region_skeleton(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let palette = load_palette().expect("theme.json should be readable from the repo");
+    let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
+    let fonts = Fonts::resolve(&[], &palette);
+    let mut page = None;
+    let build = |window: &mut Window, cx: &mut Context<Root>| {
+        let view = cx.new(|_| ProductPage::new(palette.clone(), fonts.clone(), &catalogs));
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    };
+    let window = cx.open_window(size(px(1440.0), px(900.0)), build);
+    assert!(page.is_some(), "the window builder ran");
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+
+        let address = window.find("address-region");
+        assert!(address.visible());
+        assert_close(address.bounds().origin.y, 0.0);
+        assert_close(address.bounds().size.width, 1440.0);
+        assert_close(address.bounds().size.height, 48.0);
+
+        let breadcrumb = window.find("breadcrumb");
+        assert!(breadcrumb.visible());
+        let bar = window.find("address-bar");
+        assert!(bar.visible());
+        assert_close(bar.bounds().origin.y, 8.0);
+        assert_close(bar.bounds().size.width, 1416.0);
+        assert_close(bar.bounds().size.height, 32.0);
+
+        let list = window.find("list-region");
+        assert!(list.visible());
+        assert_close(list.bounds().origin.y, 48.0);
+        assert_close(list.bounds().size.height, 824.0);
+
+        let header = window.find("list-header");
+        assert!(header.visible());
+        assert_close(header.bounds().origin.y, 48.0);
+        assert_close(header.bounds().size.height, 36.0);
+
+        let columns: Vec<_> = (0..4usize)
+            .map(|index| window.find(("list-column", index)))
+            .collect();
+        for column in &columns {
+            assert!(column.visible());
+        }
+        assert_close(columns[1].bounds().size.width, 150.0);
+        assert_close(columns[2].bounds().size.width, 120.0);
+        assert_close(columns[3].bounds().size.width, 96.0);
+        let header_right =
+            f32::from(header.bounds().origin.x) + f32::from(header.bounds().size.width);
+        let last = columns[3].bounds();
+        let last_right = f32::from(last.origin.x) + f32::from(last.size.width);
+        assert!(
+            last_right <= header_right + 1.0,
+            "last column right {last_right}px must fit header right {header_right}px"
+        );
+
+        let body = window.find("list-body");
+        assert!(body.visible());
+        assert_close(body.bounds().origin.y, 84.0);
+        assert_close(body.bounds().size.height, 788.0);
+
+        let status = window.find("status-bar");
+        assert!(status.visible());
+        assert_close(status.bounds().origin.y, 872.0);
+        assert_close(status.bounds().size.width, 1440.0);
+        assert_close(status.bounds().size.height, 28.0);
     })
     .unwrap();
 }
