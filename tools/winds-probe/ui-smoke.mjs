@@ -297,34 +297,7 @@ export function runFolder(step) {
 
 /** Runs one probe; kills it when it does not quit in time. */
 function runProbe(exe, args, testId, timelineMs, active) {
-  return new Promise((done) => {
-    let output = '';
-    let timedOut = false;
-    const child = spawn(exe, args, {
-      env: { ...process.env, WINDS_TEST_ID: testId },
-      stdio: ['ignore', 'pipe', 'pipe'],
-      // CREATE_NO_WINDOW blocks focus activation on Windows, so an active
-      // probe must be spawned without windowsHide.
-      windowsHide: !active,
-    });
-    const collect = (chunk) => {
-      output = (output + chunk.toString('utf8')).slice(-2000);
-    };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill();
-    }, timelineMs + 15000);
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      done({ timedOut, error: error.message, output });
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      done({ timedOut, code, output });
-    });
-  });
+  return launchProduct(exe, args, testId, active, timelineMs + 15000).exited;
 }
 
 /** Removes whatever an instance left under its own identity in both data roots. */
