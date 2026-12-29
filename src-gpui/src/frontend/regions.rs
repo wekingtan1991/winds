@@ -1,1 +1,278 @@
-//! Region cache placeholder. Row virtualization lands in the skeleton/usable phase.
+//! Region views for the product window's single-pane skeleton: the
+//! address/breadcrumb region, the list region and the status bar.
+
+use gpui_kit::{AnyElement, Div, FontWeight, IntoElement, TestSupportExt, div, prelude::*, px};
+
+use super::theme::{Fonts, Palette};
+
+/// Height of the address/breadcrumb region in logical pixels (prototype toolbar row).
+const ADDRESS_REGION_H: f32 = 48.0;
+/// Horizontal padding of the full-width bars in logical pixels.
+const BAR_PAD_X: f32 = 12.0;
+/// Height of one breadcrumb item in logical pixels.
+const CRUMB_H: f32 = 26.0;
+/// Horizontal padding of one breadcrumb item in logical pixels.
+const CRUMB_PAD_X: f32 = 8.0;
+/// Horizontal padding inside the address bar in logical pixels.
+const ADDRESS_BAR_PAD_R: f32 = 6.0;
+/// Fixed width of the date-modified column in logical pixels.
+const MODIFIED_COL_W: f32 = 150.0;
+/// Fixed width of the type column in logical pixels.
+const TYPE_COL_W: f32 = 120.0;
+/// Fixed width of the size column in logical pixels.
+const SIZE_COL_W: f32 = 96.0;
+/// Weight of emphasized labels such as the current crumb and column titles.
+const LABEL_WEIGHT: FontWeight = FontWeight(550.0);
+
+/// Element id of the address/breadcrumb region.
+pub const ADDRESS_REGION_ID: &str = "address-region";
+/// Element id of the inset address bar.
+pub const ADDRESS_BAR_ID: &str = "address-bar";
+/// Element id of the breadcrumb trail.
+pub const BREADCRUMB_ID: &str = "breadcrumb";
+/// Element id of the list region.
+pub const LIST_REGION_ID: &str = "list-region";
+/// Element id of the list column header strip.
+pub const LIST_HEADER_ID: &str = "list-header";
+/// Element id of the list body.
+pub const LIST_BODY_ID: &str = "list-body";
+/// Element id of the status bar.
+pub const STATUS_BAR_ID: &str = "status-bar";
+
+/// One display segment of the breadcrumb trail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BreadcrumbSegment {
+    /// Text shown for this segment, resolved from the locale catalogs.
+    pub label: String,
+}
+
+/// Horizontal sizing of a list column header.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ColumnWidth {
+    /// Takes the remaining row width.
+    Flex,
+    /// Fixed width in logical pixels.
+    Fixed(f32),
+}
+
+/// One column title in the list header.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColumnHeader {
+    /// Column title resolved from the locale catalogs.
+    pub label: String,
+    /// Horizontal sizing of the column.
+    pub width: ColumnWidth,
+}
+
+/// The columns the skeleton list header shows: name, modification date, type and size.
+pub fn default_columns(catalogs: &super::i18n::Catalogs) -> Vec<ColumnHeader> {
+    vec![
+        ColumnHeader {
+            label: catalogs.resolve("list.column.name", &[]),
+            width: ColumnWidth::Flex,
+        },
+        ColumnHeader {
+            label: catalogs.resolve("list.column.modified", &[]),
+            width: ColumnWidth::Fixed(MODIFIED_COL_W),
+        },
+        ColumnHeader {
+            label: catalogs.resolve("list.column.type", &[]),
+            width: ColumnWidth::Fixed(TYPE_COL_W),
+        },
+        ColumnHeader {
+            label: catalogs.resolve("list.column.size", &[]),
+            width: ColumnWidth::Fixed(SIZE_COL_W),
+        },
+    ]
+}
+
+fn with_ui_font(mut element: Div, fonts: &Fonts) -> Div {
+    if let Some(ui) = fonts.ui.clone() {
+        element = element.font_family(ui);
+    }
+    element
+}
+
+/// Renders the address/breadcrumb region: a surface-1 row holding an inset
+/// surface-2 address bar with the breadcrumb trail.
+pub fn render_address_region(
+    palette: &Palette,
+    fonts: &Fonts,
+    segments: &[BreadcrumbSegment],
+    separator: &str,
+) -> AnyElement {
+    let mut crumbs = div()
+        .id(BREADCRUMB_ID)
+        .test_support()
+        .flex()
+        .items_center()
+        .flex_1()
+        .min_w(px(0.0))
+        .overflow_hidden();
+    for (index, segment) in segments.iter().enumerate() {
+        if index > 0 {
+            crumbs = crumbs.child(
+                div()
+                    .flex_none()
+                    .text_color(palette.fg_faint)
+                    .child(separator.to_owned()),
+            );
+        }
+        let is_current = index + 1 == segments.len();
+        let mut item = div()
+            .h(px(CRUMB_H))
+            .px(px(CRUMB_PAD_X))
+            .flex()
+            .items_center()
+            .flex_none()
+            .whitespace_nowrap()
+            .text_color(if is_current {
+                palette.fg
+            } else {
+                palette.fg_muted
+            })
+            .child(segment.label.clone());
+        if is_current {
+            item = item.font_weight(LABEL_WEIGHT);
+        }
+        crumbs = crumbs.child(item);
+    }
+
+    let address_bar = div()
+        .id(ADDRESS_BAR_ID)
+        .test_support()
+        .h(px(palette.ctl_h))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .pl(px(10.0))
+        .pr(px(ADDRESS_BAR_PAD_R))
+        .bg(palette.surface_2)
+        .border_1()
+        .border_color(palette.line)
+        .rounded(px(palette.radius_ctl))
+        .text_size(px(palette.fs_sm))
+        .line_height(px(palette.lh_sm))
+        .child(crumbs);
+
+    let region = with_ui_font(
+        div()
+            .h(px(ADDRESS_REGION_H))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .px(px(BAR_PAD_X))
+            .bg(palette.surface_1)
+            .border_b_1()
+            .border_color(palette.line),
+        fonts,
+    )
+    .id(ADDRESS_REGION_ID)
+    .test_support()
+    .child(address_bar);
+    region.into_any_element()
+}
+
+/// Renders the list region: a column header strip over a flexible list body.
+pub fn render_list_region(
+    palette: &Palette,
+    fonts: &Fonts,
+    columns: &[ColumnHeader],
+) -> AnyElement {
+    let mut header = with_ui_font(
+        div()
+            .h(px(palette.row_h))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .px(px(4.0))
+            .bg(palette.canvas)
+            .border_b_1()
+            .border_color(palette.line)
+            .text_size(px(palette.fs_sm))
+            .line_height(px(palette.lh_sm))
+            .text_color(palette.fg_muted),
+        fonts,
+    )
+    .id(LIST_HEADER_ID)
+    .test_support();
+    for (index, column) in columns.iter().enumerate() {
+        let mut cell = div()
+            .id(("list-column", index))
+            .test_support()
+            .h_full()
+            .flex()
+            .items_center()
+            .px(px(BAR_PAD_X))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .font_weight(LABEL_WEIGHT)
+            .child(column.label.clone());
+        cell = match column.width {
+            ColumnWidth::Flex => cell.flex_1().min_w(px(0.0)),
+            ColumnWidth::Fixed(width) => cell.flex_none().w(px(width)),
+        };
+        if index + 1 < columns.len() {
+            cell = cell.border_r_1().border_color(palette.line);
+        }
+        header = header.child(cell);
+    }
+
+    let region = with_ui_font(
+        div()
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(palette.canvas),
+        fonts,
+    )
+    .id(LIST_REGION_ID)
+    .test_support()
+    .child(header)
+    .child(
+        div()
+            .id(LIST_BODY_ID)
+            .test_support()
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .bg(palette.canvas),
+    );
+    region.into_any_element()
+}
+
+/// Renders the status bar: a surface-1 strip with the localized item count.
+pub fn render_status_bar(palette: &Palette, fonts: &Fonts, text: &str) -> AnyElement {
+    let region = with_ui_font(
+        div()
+            .h(px(palette.status_h))
+            .w_full()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(16.0))
+            .px(px(BAR_PAD_X))
+            .bg(palette.surface_1)
+            .border_t_1()
+            .border_color(palette.line)
+            .text_size(px(palette.fs_xs))
+            .line_height(px(palette.lh_xs))
+            .text_color(palette.fg_faint),
+        fonts,
+    )
+    .id(STATUS_BAR_ID)
+    .test_support()
+    .child(
+        div()
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .child(text.to_owned()),
+    );
+    region.into_any_element()
+}

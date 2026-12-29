@@ -47,6 +47,8 @@ pub struct Palette {
     pub canvas: Hsla,
     /// First surface level, used by bars and panels.
     pub surface_1: Hsla,
+    /// Second surface level, used by inset controls such as the address bar.
+    pub surface_2: Hsla,
     /// Primary foreground text.
     pub fg: Hsla,
     /// Secondary foreground text.
@@ -63,10 +65,16 @@ pub struct Palette {
     pub ui_fonts: Vec<String>,
     /// Monospace font family preference list, most preferred first.
     pub mono_fonts: Vec<String>,
+    /// Small text size in logical pixels.
+    pub fs_xs: f32,
+    /// Small line height in logical pixels.
+    pub lh_xs: f32,
     /// Body text size in logical pixels.
     pub fs_sm: f32,
     /// Body line height in logical pixels.
     pub lh_sm: f32,
+    /// Control height in logical pixels.
+    pub ctl_h: f32,
     /// List row height in logical pixels.
     pub row_h: f32,
     /// Status bar height in logical pixels.
@@ -136,6 +144,7 @@ pub fn parse_palette(text: &str) -> Result<Palette, String> {
     Ok(Palette {
         canvas: color("canvas")?,
         surface_1: color("surface-1")?,
+        surface_2: color("surface-2")?,
         fg: color("fg")?,
         fg_muted: color("fg-muted")?,
         fg_faint: color("fg-faint")?,
@@ -144,8 +153,11 @@ pub fn parse_palette(text: &str) -> Result<Palette, String> {
         selection_tint: number("tint", "selection")? / 100.0,
         ui_fonts: fonts("ui")?,
         mono_fonts: fonts("mono")?,
+        fs_xs: number("type", "fs-xs")?,
+        lh_xs: number("type", "lh-xs")?,
         fs_sm: number("type", "fs-sm")?,
         lh_sm: number("type", "lh-sm")?,
+        ctl_h: number("size", "ctl-h")?,
         row_h: number("size", "row-h")?,
         status_h: number("size", "status-h")?,
         ctl_px: number("size", "ctl-px")?,
@@ -248,6 +260,7 @@ mod tests {
         let palette = load_palette().expect("theme.json should be readable from the repo");
         assert_rgb(palette.canvas, 0x01, 0x01, 0x02);
         assert_rgb(palette.surface_1, 0x0f, 0x10, 0x11);
+        assert_rgb(palette.surface_2, 0x14, 0x15, 0x16);
         assert_rgb(palette.fg, 0xec, 0xe8, 0xe2);
         assert_rgb(palette.fg_muted, 0xb5, 0xaf, 0xa6);
         assert_rgb(palette.fg_faint, 0x8b, 0x86, 0x7d);
@@ -267,8 +280,11 @@ mod tests {
                 "Microsoft YaHei UI"
             ]
         );
+        assert_eq!(palette.fs_xs, 12.0);
+        assert_eq!(palette.lh_xs, 18.0);
         assert_eq!(palette.fs_sm, 14.0);
         assert_eq!(palette.lh_sm, 22.0);
+        assert_eq!(palette.ctl_h, 32.0);
         assert_eq!(palette.row_h, 36.0);
         assert_eq!(palette.status_h, 28.0);
         assert_eq!(palette.ctl_px, 14.0);

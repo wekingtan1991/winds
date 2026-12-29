@@ -18,7 +18,7 @@
 | `crates/winds-core` | `winds-core` | 文件操作、分页、过滤排序、路径与撤销 |
 | `crates/winds-view-logic` | `winds-view-logic` | 不依赖 GPUI 的纯视图逻辑 |
 | `crates/winds-app` | `winds-app` | 用例编排与端口 trait |
-| `src-gpui` | `winds` | 原生宿主与界面，产品窗口宿主已落地，三区布局为占位 |
+| `src-gpui` | `winds` | 原生宿主与界面，产品窗口宿主与单窗格三区骨架已落地 |
 
 ## Profile
 

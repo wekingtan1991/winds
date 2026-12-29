@@ -136,6 +136,6 @@ node scripts/dev-hold.mjs off
 - `tools/winds-probe/ui-smoke.mjs` 的截图、像素对照与功能场景步骤类型；当前支持 `frame-timing` 与 `product-window` 步骤。
 - 性能基线管理与 nightly 的 fps 门禁接入；本地可用 `tools/perf/perf-check.ps1` 执行帧计时检查。
 - `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
-- 三区布局与真实文件管理界面；GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针与产品窗口宿主底座已落地，三区布局待后续票。
+- 真实文件管理界面（地址栏编辑、虚拟化列表与文件操作等）；GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针、产品窗口宿主与单窗格三区骨架已落地，其余界面随实现票完成。
 
 新增工具或命令时，同步更新本页、`package.json` 的脚本入口（如需要）与 `verify.mjs` 的映射。
