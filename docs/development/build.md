@@ -44,10 +44,10 @@ Profile 配置以 `Cargo.toml` 为准，文档不重复具体数值：
 当前没有 `scripts/build.mjs`、打包脚本或安装包生成逻辑；`start.bat` 只调用开发监视循环，不承担发布构建。已定的发布计划如下（细节见[测试分层](testing.md)与[发布](release.md)）：
 
 - L2 PR CI 的检查内容以[测试分层](testing.md)为准（fmt、clippy、nextest 与 commit-lint）；release 构建不在 PR 执行。
-- L3 nightly 计划运行完整 release 构建、探针与性能门禁、`cargo audit`。
+- L3 nightly 运行 release 构建与 fps 采数观测（不判红）；探针全套与 `cargo audit` 待接入。
 - L4 release 计划做干净的双架构构建、NSIS 安装包校验与静默安装、卸载、升级冒烟。
 
-以上在对应工具与工作流接入前均为计划，不作为当前可用命令。
+以上未接入部分在对应工具与工作流接入前均为计划，不作为当前可用命令。
 
 ## 资源与图标
 
