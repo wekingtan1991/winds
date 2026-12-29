@@ -17,6 +17,7 @@ impl MessageKey {
         Self::LISTING_ENUMERATION_FAILED,
         Self::LISTING_PAGE_OUT_OF_RANGE,
         Self::LISTING_PAGE_TOO_LARGE,
+        Self::LISTING_CANCELLED,
         Self::OPERATIONS_CREATE_FAILED,
         Self::OPERATIONS_RENAME_FAILED,
         Self::OPERATIONS_COPY_FAILED,
@@ -51,6 +52,8 @@ impl MessageKey {
     pub const LISTING_PAGE_OUT_OF_RANGE: Self = Self("error.listing.page_out_of_range");
     /// Locale key for a page larger than the single-page limit.
     pub const LISTING_PAGE_TOO_LARGE: Self = Self("error.listing.page_too_large");
+    /// Locale key for a directory enumeration cancelled by navigation.
+    pub const LISTING_CANCELLED: Self = Self("error.listing.cancelled");
 
     /// Locale key for a failed entry creation.
     pub const OPERATIONS_CREATE_FAILED: Self = Self("error.operations.create_failed");

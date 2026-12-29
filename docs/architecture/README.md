@@ -8,7 +8,7 @@
 | --- | --- |
 | `crates/winds-core` | 文件操作、分页枚举、过滤与排序、路径拼装、撤销语义 |
 | `crates/winds-view-logic` | 选区、键盘、列定义、布局数学等纯逻辑，不依赖 GPUI |
-| `crates/winds-app` | 用例编排与端口 trait（ShellPort、DialogPort、UpdatePort、SettingsStore） |
+| `crates/winds-app` | 用例编排与端口 trait（DirectoryPort、ShellPort、DialogPort、UpdatePort、SettingsStore） |
 | `src-gpui` | 原生宿主、窗口、主题与界面，包名 `winds` |
 | `resources` | 设计 tokens（`theme.json`）与资源 |
 | `tools` | 窗口探针、性能夹具与开发工具；探针与 `perf-check.ps1` 占位，夹具生成器与 `dev/` 工具可用 |

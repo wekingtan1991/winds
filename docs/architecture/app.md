@@ -4,14 +4,17 @@
 
 ## 当前端口
 
-`crates/winds-app/src/ports/` 现有四个占位端口 trait，各自携带独立错误枚举：
+`crates/winds-app/src/ports/` 提供下列端口 trait，各自携带独立错误枚举：
 
 | 端口 | 用途 | 专属错误枚举 |
 | --- | --- | --- |
+| `DirectoryPort` | 目录分页枚举 | `DirectoryError` |
 | `ShellPort` | 外壳交互 | `ShellError` |
 | `DialogPort` | 原生对话框 | `DialogError` |
 | `UpdatePort` | 应用更新 | `UpdateError` |
 | `SettingsStore` | 设置持久化 | `SettingsError` |
+
+`DirectoryPort` 已提供异步方法签名；其余四个端口仍是空 trait 占位，方法签名随对应用例票补齐。新增端口属于架构变化，需要同步核对[编码规范](../coding-standards.md)的“架构红线”与对应 ADR。
 
 ## 边界
 
@@ -20,6 +23,24 @@
 - 每个端口自带错误枚举（`thiserror`），不跨端口复用，变体随对应用例票补齐；端口错误不携带路径，`UserFacingError` 只输出 `locales/` 键对应的脱敏摘要（脱敏红线见[编码规范](../coding-standards.md)）。
 - 各 crate 顶层模块之间不新增依赖环，由 `node scripts/module-cycles.mjs` 检查。
 
-## 当前实现
+## 导航与枚举用例
 
-端口目前是空 trait 占位，四个端口的独立错误枚举与脱敏摘要映射已定义；异步模型已拍板（[ADR-0007](../adr/0007-async-port-model.md)）：方法签名一律 async（AFIT）、用例泛型注入、执行器归宿主、`winds-core` 保持同步实现。方法的具体签名与错误变体随对应用例票确定；新增端口属于架构变化，需要同步核对[编码规范](../coding-standards.md)的“架构红线”与对应 ADR。
+`usecases::directory_navigation::DirectoryNavigation` 编排目录导航与分页枚举。用例以泛型参数接受 `DirectoryPort` 实现，由宿主注入具体类型。`DirectoryPort::list_page` 使用原生 AFIT 异步签名，接收 `PageRequest` 与 `CancelToken`，返回 `PageResponse` 或 `DirectoryError`。
+
+导航切换与取消语义：
+
+- 调用 `navigate` 切换到新目录时，旧导航的 `CancelToken` 立即取消，新导航获得独立令牌。
+- 请求目标不是当前导航目录时，`load_page` 直接返回 `PageLoad::Cancelled`，不调用端口。
+- 已取消导航的在途请求返回后，结果按 `PageLoad::Cancelled` 丢弃，不产出页面，也不上报旧导航的错误。
+- 端口实现须在产出页面前检查 `CancelToken`；令牌已取消时返回 `DirectoryError::Cancelled`，不产出页面。用例层同时丢弃迟到页面。
+
+## 异步模型与执行器边界
+
+异步端口模型见 [ADR-0007](../adr/0007-async-port-model.md)：端口方法使用原生 async fn in trait（AFIT），用例泛型注入，`winds-app` 与 `winds-core` 不依赖异步运行时，`winds-core` 公开 API 保持同步。`winds-app` 的用例测试使用 `futures-lite::block_on` 驱动端口调用，测试替身与用例测试同文件定义。
+
+宿主执行器与 Send 边界已按 GPUI 0.3.0 源码签名与 rustc 1.100.1 编译检查核实：
+
+- `BackgroundExecutor::spawn` 要求 Future 与输出满足 `Send + 'static`；`App::spawn` 与 `ForegroundExecutor::spawn` 只要求 `'static`，不要求 `Send`。
+- 原生 AFIT 无法在 trait 层声明返回的 Future 满足 `Send`，泛型用例 Future 不能依赖 `Send` 约束（rustc 编译检查报 E0277）。
+- 用例 Future 在宿主主线程 executor 上驱动。`DirectoryPort` 的宿主实现在方法内部把同步的 `winds-core` 枚举调度到 `BackgroundExecutor::spawn`，跨后台边界只传递满足 `Send + 'static` 的 `PageRequest`、`PageResponse` 与 `CancelToken`。
+- 当前宿主边界下端口 trait 不添加 `Send` 约束；若未来必须由后台 executor 驱动用例 Future，需要修订 ADR-0007。
