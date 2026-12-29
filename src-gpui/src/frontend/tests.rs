@@ -1,5 +1,9 @@
 //! Headless interaction test proving the gpui-kit test harness on Windows.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
 use gpui_kit::base::Root;
 use gpui_kit::component::{
     button::Button,
@@ -9,12 +13,78 @@ use gpui_kit::test::{TestSupportExt, TestWindowExt};
 use gpui_kit::{
     AppContext, Context, Entity, Pixels, Render, TestAppContext, Window, div, prelude::*, px, size,
 };
+use winds_app::cancellation::CancelToken;
+use winds_app::ports::directory::{DirectoryError, DirectoryPort};
+use winds_app::usecases::directory_navigation::DirectoryNavigation;
+use winds_core::contract::{
+    DirTarget, EntryAttributes, EntryIdIssuer, EntryIdStability, EntryKind, EntryName, EntryRow,
+    FileEntry, PageCursor, PageRequest, PageResponse, PlaceholderState, RootId, SnapshotId,
+};
+use winds_core::listing::ListingEngine;
 
-use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
-use crate::frontend::pages::ProductPage;
-use crate::frontend::test_control::execute_action;
-use crate::frontend::test_control::input::parse_actions;
-use crate::frontend::theme::{Fonts, load_palette};
+use crate::directory_port::EngineDirectoryPort;
+
+use super::i18n::{Catalogs, SOURCE_LOCALE};
+use super::pages::ProductPage;
+use super::test_control::execute_action;
+use super::test_control::input::parse_actions;
+use super::theme::{Fonts, load_palette};
+
+struct FakeDirectoryPort {
+    total: usize,
+    requests: Rc<RefCell<Vec<PageRequest>>>,
+}
+
+fn fake_row(index: usize) -> EntryRow {
+    let id = EntryIdIssuer::new().issue_degraded(&RootId("fake".to_owned()), 0, index as u64);
+    EntryRow::Data(FileEntry {
+        id,
+        name: EntryName::new(format!("file-{index:04}.txt")).expect("valid fake name"),
+        kind: EntryKind::File,
+        size: Some(index as u64),
+        modified: None,
+        attributes: EntryAttributes::default(),
+        placeholder: PlaceholderState::Local,
+    })
+}
+
+fn fake_target() -> DirTarget {
+    let id = EntryIdIssuer::new().issue_degraded(&RootId("fake".to_owned()), 0, 0);
+    DirTarget::new(id)
+}
+
+impl DirectoryPort for FakeDirectoryPort {
+    async fn list_page(
+        &self,
+        request: PageRequest,
+        _cancel: CancelToken,
+    ) -> Result<PageResponse, DirectoryError> {
+        self.requests.borrow_mut().push(request.clone());
+        let snapshot = request.snapshot.unwrap_or(SnapshotId(7));
+        let start = usize::try_from(request.start).unwrap_or(usize::MAX);
+        let end = start.saturating_add(request.page_size).min(self.total);
+        let rows = (start..end).map(fake_row).collect();
+        PageResponse::new(
+            rows,
+            PageCursor::new(snapshot, start as u64, end as u64, self.total as u64, true),
+            EntryIdStability::Stable,
+        )
+        .map_err(DirectoryError::Listing)
+    }
+}
+
+fn fake_navigation(
+    total: usize,
+    requests: Rc<RefCell<Vec<PageRequest>>>,
+) -> (Rc<DirectoryNavigation<FakeDirectoryPort>>, DirTarget) {
+    let target = fake_target();
+    let navigation = Rc::new(DirectoryNavigation::new(FakeDirectoryPort {
+        total,
+        requests,
+    }));
+    navigation.navigate(target.clone());
+    (navigation, target)
+}
 
 struct CommitField {
     draft: Entity<InputState>,
@@ -170,8 +240,18 @@ fn product_page_renders_the_three_region_skeleton(cx: &mut TestAppContext) {
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);
     let mut page = None;
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let (navigation, target) = fake_navigation(0, Rc::clone(&requests));
     let build = |window: &mut Window, cx: &mut Context<Root>| {
-        let view = cx.new(|_| ProductPage::new(palette.clone(), fonts.clone(), &catalogs));
+        let view = cx.new(|_| {
+            ProductPage::new(
+                palette.clone(),
+                fonts.clone(),
+                &catalogs,
+                Rc::clone(&navigation),
+                target.clone(),
+            )
+        });
         page = Some(view.clone());
         Root::new(view, window, cx)
     };
@@ -235,4 +315,144 @@ fn product_page_renders_the_three_region_skeleton(cx: &mut TestAppContext) {
         assert_close(status.bounds().size.height, 28.0);
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn product_page_loads_pages_through_the_navigation_use_case(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let palette = load_palette().expect("theme.json should be readable from the repo");
+    let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
+    let fonts = Fonts::resolve(&[], &palette);
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let (navigation, target) = fake_navigation(450, Rc::clone(&requests));
+    let mut page = None;
+    let build = |window: &mut Window, cx: &mut Context<Root>| {
+        let view = cx.new(|_| {
+            ProductPage::new(
+                palette.clone(),
+                fonts.clone(),
+                &catalogs,
+                Rc::clone(&navigation),
+                target.clone(),
+            )
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    };
+    let window = cx.open_window(size(px(1440.0), px(900.0)), build);
+    let view = page.expect("the window builder ran");
+
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(requests.borrow().len(), 1);
+        let first = &requests.borrow()[0];
+        assert_eq!(
+            (first.start, first.page_size, first.snapshot),
+            (0, 200, None)
+        );
+        assert_eq!(view.read(cx).probe_state()["status"], "项目总数：450");
+        assert_eq!(view.read(cx).loaded_window_for_test(), (Some(7), 0, 200));
+    })
+    .unwrap();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        view.read(cx).scroll_to_for_test(200.0 * 36.0 + 18.0);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(requests.borrow().len(), 2);
+        let second = &requests.borrow()[1];
+        assert_eq!(second.start, 200);
+        assert_eq!(second.page_size, 200);
+        assert_eq!(second.snapshot, Some(SnapshotId(7)));
+        assert_eq!(view.read(cx).loaded_window_for_test(), (Some(7), 200, 400));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn product_page_loads_a_real_directory_in_bounded_pages(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let root = std::env::temp_dir().join(format!("winds-wnd43-pages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("create temp directory");
+    for index in 0..205 {
+        std::fs::write(root.join(format!("file-{index:04}.txt")), b"").expect("write temp file");
+    }
+    let mut engine = ListingEngine::new();
+    let root_id = engine
+        .register_root(&root)
+        .expect("register the temp directory");
+    let target = engine
+        .directory_target(&root_id, "")
+        .expect("target the temp directory root");
+    let port = EngineDirectoryPort::new(Arc::new(engine), cx.background_executor.clone());
+    let navigation = Rc::new(DirectoryNavigation::new(port));
+    navigation.navigate(target.clone());
+
+    let palette = load_palette().expect("theme.json should be readable from the repo");
+    let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
+    let fonts = Fonts::resolve(&[], &palette);
+    let mut page = None;
+    let build = |window: &mut Window, cx: &mut Context<Root>| {
+        let view = cx.new(|_| {
+            ProductPage::new(
+                palette.clone(),
+                fonts.clone(),
+                &catalogs,
+                Rc::clone(&navigation),
+                target.clone(),
+            )
+        });
+        page = Some(view.clone());
+        Root::new(view, window, cx)
+    };
+    let window = cx.open_window(size(px(1440.0), px(900.0)), build);
+    let view = page.expect("the window builder ran");
+
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).probe_state()["status"], "项目总数：205");
+        assert_eq!(view.read(cx).loaded_window_for_test().1, 0);
+        assert_eq!(view.read(cx).loaded_window_for_test().2, 200);
+    })
+    .unwrap();
+
+    const TOTAL_ROWS: f32 = 205.0;
+    const ROW_HEIGHT: f32 = 36.0;
+    const LIST_HEIGHT: f32 = 900.0 - 112.0;
+    let max_scroll = TOTAL_ROWS * ROW_HEIGHT - LIST_HEIGHT;
+    cx.update_window(window.into(), |_, window, cx| {
+        view.read(cx).scroll_to_for_test(max_scroll);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let (_, start, end) = view.read(cx).loaded_window_for_test();
+        assert!(
+            start < 205 && end == 205,
+            "scrolling to the end loads the tail page, got {start}..{end}"
+        );
+        assert_eq!(view.read(cx).probe_state()["status"], "项目总数：205");
+    })
+    .unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
 }

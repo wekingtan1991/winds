@@ -5,11 +5,12 @@ use std::path::Path;
 
 use gpui_kit::Window;
 use serde_json::{Value, json};
+use winds_app::ports::directory::DirectoryPort;
 
 use super::super::pages::ProductPage;
 
 /// Captures the current window metrics and page texts as a JSON snapshot.
-pub fn snapshot(window: &Window, page: &ProductPage) -> Value {
+pub fn snapshot<P: DirectoryPort + 'static>(window: &Window, page: &ProductPage<P>) -> Value {
     json!({
         "version": 1,
         "window": {

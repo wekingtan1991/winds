@@ -122,6 +122,16 @@ pub fn parse_palette(text: &str) -> Result<Palette, String> {
             .map(|value| value as f32)
             .ok_or_else(|| format!("theme `{name}` is missing a number `{group}.{key}`"))
     };
+    let positive = |group: &str, key: &str| -> Result<f32, String> {
+        let value = number(group, key)?;
+        if value.is_finite() && value > 0.0 {
+            Ok(value)
+        } else {
+            Err(format!(
+                "theme `{name}` token `{group}.{key}` must be a positive number"
+            ))
+        }
+    };
     let milliseconds = |key: &str| -> Result<Duration, String> {
         number("motion", key).map(|value| Duration::from_millis(value as u64))
     };
@@ -150,18 +160,26 @@ pub fn parse_palette(text: &str) -> Result<Palette, String> {
         fg_faint: color("fg-faint")?,
         line: color("line")?,
         accent: color("accent")?,
-        selection_tint: number("tint", "selection")? / 100.0,
+        selection_tint: {
+            let value = number("tint", "selection")?;
+            if !(0.0..=100.0).contains(&value) {
+                return Err(format!(
+                    "theme `{name}` token `tint.selection` must be within 0..=100"
+                ));
+            }
+            value / 100.0
+        },
         ui_fonts: fonts("ui")?,
         mono_fonts: fonts("mono")?,
-        fs_xs: number("type", "fs-xs")?,
-        lh_xs: number("type", "lh-xs")?,
-        fs_sm: number("type", "fs-sm")?,
-        lh_sm: number("type", "lh-sm")?,
-        ctl_h: number("size", "ctl-h")?,
-        row_h: number("size", "row-h")?,
-        status_h: number("size", "status-h")?,
-        ctl_px: number("size", "ctl-px")?,
-        icon: number("size", "icon")?,
+        fs_xs: positive("type", "fs-xs")?,
+        lh_xs: positive("type", "lh-xs")?,
+        fs_sm: positive("type", "fs-sm")?,
+        lh_sm: positive("type", "lh-sm")?,
+        ctl_h: positive("size", "ctl-h")?,
+        row_h: positive("size", "row-h")?,
+        status_h: positive("size", "status-h")?,
+        ctl_px: positive("size", "ctl-px")?,
+        icon: positive("size", "icon")?,
         radius_ctl: number("radius", "ctl")?,
         motion_fast: milliseconds("fast")?,
         motion_base: milliseconds("base")?,
@@ -303,6 +321,34 @@ mod tests {
         let error =
             parse_palette(r#"{"default": "t", "themes": {"t": {"color": {}}}}"#).unwrap_err();
         assert!(error.contains("missing a string `color.canvas`"));
+    }
+
+    #[test]
+    fn parse_palette_rejects_non_positive_sizes_and_out_of_range_tint() {
+        let text = include_str!("../../../resources/theme.json");
+        let mut root: serde_json::Value = serde_json::from_str(text).expect("theme json");
+        let name = root["default"].as_str().expect("default theme").to_owned();
+        for (group, key) in [("size", "row-h"), ("type", "fs-sm")] {
+            let mut broken = root.clone();
+            broken["themes"][&name][group][key] = serde_json::json!(0.0);
+            let error = parse_palette(&broken.to_string()).unwrap_err();
+            assert!(
+                error.contains(&format!("`{group}.{key}` must be a positive number")),
+                "unexpected error: {error}"
+            );
+        }
+        let mut broken = root.clone();
+        broken["themes"][&name]["size"]["row-h"] = serde_json::json!(-36.0);
+        assert!(parse_palette(&broken.to_string()).is_err());
+        broken = root.clone();
+        broken["themes"][&name]["tint"]["selection"] = serde_json::json!(120.0);
+        assert!(
+            parse_palette(&broken.to_string())
+                .unwrap_err()
+                .contains("`tint.selection` must be within 0..=100")
+        );
+        root["themes"][&name]["tint"]["selection"] = serde_json::json!(15);
+        assert!(parse_palette(&root.to_string()).is_ok());
     }
 
     #[test]

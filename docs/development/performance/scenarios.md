@@ -22,7 +22,7 @@
 | createFolder | `scenario_case_create_folder_registers_undo_transaction` | 无 | `WND-57` | 未实现 |
 | contextMenu | `scenario_case_context_menu_navigates_by_keyboard` | 无 | `WND-44` | 未实现 |
 | filter | `scenario_case_filter_uses_snapshot_before_pagination` | 无 | `WND-66` | 未实现 |
-| scroll | `scenario_case_scroll_requests_next_page_on_unloaded_range` | 无 | `WND-43` | 未实现 |
+| scroll | `scenario_case_scroll_requests_next_page_on_unloaded_range` | 无 | `WND-43` | 已实现 |
 | quickLook | `scenario_case_quick_look_previews_text_and_markdown` | 无 | `WND-67` | 未实现 |
 | properties→openEntry | `scenario_case_properties_open_entry_resolves_alt_enter` | 无 | `WND-71` | 未实现 |
 | settings | `scenario_case_settings_change_persists_and_applies` | 无 | `WND-72` | 未实现 |
@@ -56,4 +56,4 @@
 
 ## 当前状态
 
-22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee` 与 `refresh` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；当前探针支持 `frame-timing`、`product-window` 与 `behavior` 步骤，各场景的探针步骤文件随对应界面落地后登记。
+22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee`、`refresh` 与 `scroll` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；当前探针支持 `frame-timing`、`product-window` 与 `behavior` 步骤，各场景的探针步骤文件随对应界面落地后登记。

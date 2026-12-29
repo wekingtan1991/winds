@@ -1,19 +1,47 @@
-//! File list table over fixture entries, styled only with theme tokens.
+//! File list tables over `winds-core` entry rows, styled only with theme tokens.
 
-use std::time::{Duration, Instant};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
     AnyElement, Div, Hsla, UniformListScrollHandle, div, point, prelude::*, px, uniform_list,
 };
+use winds_core::contract::{EntryKind, EntryRow, FileEntry};
+use winds_view_logic::window::PageWindow;
 
+use super::i18n::Catalogs;
+use super::regions::{MODIFIED_COL_W, SIZE_COL_W, TYPE_COL_W};
 use super::theme::{Fonts, Palette, with_alpha_factor};
 
-/// Re-exported so the list API carries the manifest entry type it renders.
-pub use super::test_control::FixtureEntry;
+/// Localized labels for the type column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListTypeLabels {
+    /// Type text for directories.
+    pub directory: String,
+    /// Type text for regular files.
+    pub file: String,
+    /// Type text for links and reparse points.
+    pub link: String,
+}
 
-/// Width of the size and modification-time columns in logical pixels.
-const SIZE_COL_W: f32 = 120.0;
-const MTIME_COL_W: f32 = 150.0;
+impl ListTypeLabels {
+    /// Resolves the type column labels from the locale catalogs.
+    pub fn from_catalogs(catalogs: &Catalogs) -> Self {
+        Self {
+            directory: catalogs.resolve("file.type.directory", &[]),
+            file: catalogs.resolve("file.type.file", &[]),
+            link: catalogs.resolve("file.type.link", &[]),
+        }
+    }
+
+    fn of(&self, kind: EntryKind) -> &str {
+        match kind {
+            EntryKind::Directory => &self.directory,
+            EntryKind::File => &self.file,
+            EntryKind::Link => &self.link,
+        }
+    }
+}
 
 /// Formats a byte count the way a file manager column shows it.
 pub fn format_size(size: u64) -> String {
@@ -31,13 +59,105 @@ pub fn format_size(size: u64) -> String {
     }
 }
 
-/// Turns the manifest's ISO 8601 time into `YYYY-MM-DD HH:MM`.
-pub fn format_mtime(mtime_utc: &str) -> String {
-    let bytes = mtime_utc.as_bytes();
-    match (bytes.len() >= 16, bytes.get(10)) {
-        (true, Some(b'T')) => format!("{} {}", &mtime_utc[..10], &mtime_utc[11..16]),
-        _ => mtime_utc.to_owned(),
+/// Parses an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into `SystemTime`.
+///
+/// Rejects non-ASCII text before slicing, so multi-byte input cannot split a
+/// character boundary, and validates every field range.
+pub fn parse_iso_utc(text: &str) -> Option<SystemTime> {
+    if !text.is_ascii() || text.len() < 20 {
+        return None;
     }
+    let bytes = text.as_bytes();
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    if bytes[19] == b'.' {
+        let suffix = &text[19..];
+        if !suffix.ends_with('Z') {
+            return None;
+        }
+    } else if bytes[19] != b'Z' || text.len() != 20 {
+        return None;
+    }
+    let year: i64 = text[0..4].parse().ok()?;
+    let month: u32 = text[5..7].parse().ok()?;
+    let day: u32 = text[8..10].parse().ok()?;
+    let hour: u32 = text[11..13].parse().ok()?;
+    let minute: u32 = text[14..16].parse().ok()?;
+    let second: u32 = text[17..19].parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour >= 24
+        || minute >= 60
+        || second >= 60
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second))?;
+    if secs >= 0 {
+        Some(UNIX_EPOCH + Duration::from_secs(secs as u64))
+    } else {
+        Some(UNIX_EPOCH - Duration::from_secs(secs.unsigned_abs()))
+    }
+}
+
+/// Formats a modification time as `YYYY-MM-DD HH:MM` in UTC.
+pub fn format_timestamp(time: Option<SystemTime>) -> String {
+    let Some(time) = time else {
+        return String::new();
+    };
+    let Ok(since_epoch) = time.duration_since(UNIX_EPOCH) else {
+        return String::new();
+    };
+    let secs = since_epoch.as_secs();
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    if !(1..=9999).contains(&year) {
+        return String::new();
+    }
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
+}
+
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let month = i64::from(month);
+    let day = i64::from(day);
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = if adjusted_year >= 0 {
+        adjusted_year
+    } else {
+        adjusted_year - 399
+    } / 400;
+    let year_of_era = adjusted_year - era * 400;
+    let month_prime = month + if month > 2 { -3 } else { 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
+    let year = year + i64::from(month <= 2);
+    (year, month as u32, day as u32)
 }
 
 /// Frame-by-frame animation state the probe drives. Animations are state
@@ -96,7 +216,7 @@ impl ListAnimations {
 
     /// Opacity of row `index` during its `enter` fade.
     pub fn enter_alpha(&self, index: usize, now: Instant, enter: Duration) -> f32 {
-        match self.row_entered_at[index] {
+        match self.row_entered_at.get(index).copied().flatten() {
             Some(entered_at) => progress(now.saturating_duration_since(entered_at), enter),
             None => 1.0,
         }
@@ -135,30 +255,6 @@ pub fn ease_in_out(delta: f32) -> f32 {
     }
 }
 
-/// The range of rows a viewport shows: `[first, last)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VisibleRows {
-    /// First visible row index.
-    pub first: usize,
-    /// Row index one past the last visible row.
-    pub last: usize,
-}
-
-/// Computes the `[first, last)` rows a viewport of `list_height` pixels shows.
-pub fn visible_rows(
-    scroll_y: f32,
-    list_height: f32,
-    row_height: f32,
-    row_count: usize,
-) -> VisibleRows {
-    let first = (scroll_y.max(0.0) / row_height).floor() as usize;
-    let shown = (list_height.max(0.0) / row_height).ceil() as usize + 1;
-    VisibleRows {
-        first,
-        last: (first + shown).min(row_count),
-    }
-}
-
 /// Scrolls the list so that `scroll_y` pixels sit above the viewport.
 pub fn apply_scroll(scroll: &UniformListScrollHandle, scroll_y: f32) {
     let handle = &scroll.0.borrow().base_handle;
@@ -167,13 +263,14 @@ pub fn apply_scroll(scroll: &UniformListScrollHandle, scroll_y: f32) {
     handle.set_offset(point(px(0.0), px(-clamped)));
 }
 
-/// Renders the list: column strip, virtualized rows and status bar.
+/// Renders the probe list: column strip, virtualized fixture rows and status bar.
 pub fn render_list(
-    entries: &[FixtureEntry],
+    entries: &[EntryRow],
     animations: &ListAnimations,
     scroll: &UniformListScrollHandle,
     palette: &Palette,
     fonts: &Fonts,
+    labels: &ListTypeLabels,
     now: Instant,
 ) -> AnyElement {
     let canvas = palette.canvas;
@@ -204,13 +301,18 @@ pub fn render_list(
                 .bg(with_alpha_factor(palette.accent, 0.35 + 0.65 * pulse)),
         );
 
-    let entries = std::rc::Rc::new(entries.to_vec());
-    let palette = std::rc::Rc::new(palette.clone());
-    let fonts = std::rc::Rc::new(fonts.clone());
-    let animations = std::rc::Rc::new(animations.clone());
+    let entries = Rc::new(entries.to_vec());
+    let palette = Rc::new(palette.clone());
+    let fonts = Rc::new(fonts.clone());
+    let labels = Rc::new(labels.clone());
+    let animations = Rc::new(animations.clone());
     let rows = uniform_list("fixture-list", entries.len(), move |range, _, _| {
         range
-            .map(|index| render_row(index, &entries, &animations, &palette, &fonts, now))
+            .map(|index| {
+                let enter = animations.enter_alpha(index, now, palette.motion_enter);
+                let selection = animations.selection_alpha(index, now, palette.motion_base);
+                render_entry_row(&entries[index], enter, selection, &palette, &fonts, &labels)
+            })
             .collect::<Vec<AnyElement>>()
     })
     .track_scroll(scroll)
@@ -229,37 +331,97 @@ pub fn render_list(
         .into_any_element()
 }
 
-/// Renders one row. Only the visible range reaches this function.
-fn render_row(
-    index: usize,
-    entries: &[FixtureEntry],
-    animations: &ListAnimations,
+/// Renders the product's virtualized list over the bounded page window.
+///
+/// Only the visible range reaches the row closure; rows outside the loaded
+/// page render as fixed-height placeholders until scrolling requests their page.
+pub fn render_virtual_list(
+    window: Rc<PageWindow>,
+    scroll: &UniformListScrollHandle,
     palette: &Palette,
     fonts: &Fonts,
-    now: Instant,
+    labels: &ListTypeLabels,
 ) -> AnyElement {
-    let entry = &entries[index];
-    let enter = animations.enter_alpha(index, now, palette.motion_enter);
-    let selection = animations.selection_alpha(index, now, palette.motion_base);
-    let glyph_color = if entry.is_dir {
+    let palette = Rc::new(palette.clone());
+    let fonts = Rc::new(fonts.clone());
+    let labels = Rc::new(labels.clone());
+    let row_height = palette.row_h;
+    uniform_list("file-list", window.total(), move |range, _, _| {
+        range
+            .map(|index| match window.row(index) {
+                Some(row) => render_entry_row(row, 1.0, 0.0, &palette, &fonts, &labels),
+                None => placeholder_row(row_height),
+            })
+            .collect::<Vec<AnyElement>>()
+    })
+    .track_scroll(scroll)
+    .size_full()
+    .into_any_element()
+}
+
+fn placeholder_row(row_height: f32) -> AnyElement {
+    div()
+        .h(px(row_height))
+        .w_full()
+        .flex_shrink_0()
+        .into_any_element()
+}
+
+/// Renders one row. Only the visible range reaches this function.
+fn render_entry_row(
+    row: &EntryRow,
+    enter: f32,
+    selection: f32,
+    palette: &Palette,
+    fonts: &Fonts,
+    labels: &ListTypeLabels,
+) -> AnyElement {
+    match row {
+        EntryRow::GroupHeader(header) => div()
+            .h(px(palette.row_h))
+            .w_full()
+            .flex()
+            .items_center()
+            .px(px(palette.ctl_px))
+            .border_b_1()
+            .border_color(palette.line)
+            .text_size(px(palette.fs_sm))
+            .line_height(px(palette.lh_sm))
+            .text_color(palette.fg_muted)
+            .child(header.label.clone())
+            .into_any_element(),
+        EntryRow::Data(entry) => render_file_row(entry, enter, selection, palette, fonts, labels),
+    }
+}
+
+fn render_file_row(
+    entry: &FileEntry,
+    enter: f32,
+    selection: f32,
+    palette: &Palette,
+    fonts: &Fonts,
+    labels: &ListTypeLabels,
+) -> AnyElement {
+    let is_dir = entry.kind == EntryKind::Directory;
+    let glyph_color = if is_dir {
         with_alpha_factor(palette.accent, 0.8 * enter)
     } else {
         with_alpha_factor(palette.fg_faint, enter)
     };
     let muted_color = with_alpha_factor(palette.fg_muted, enter);
-    let size = if entry.is_dir {
+    let size = if is_dir {
         String::new()
     } else {
-        format_size(entry.size)
+        entry.size.map(format_size).unwrap_or_default()
     };
-    let mtime = format_mtime(&entry.mtime_utc);
+    let modified = format_timestamp(entry.modified);
 
     let mut row = div()
         .h(px(palette.row_h))
         .w_full()
         .flex()
         .items_center()
-        .px(px(palette.ctl_px))
+        .px(px(4.0))
         .border_b_1()
         .border_color(palette.line)
         .bg(with_alpha_factor(
@@ -275,36 +437,68 @@ fn render_row(
 
     row.child(
         div()
-            .size(px(palette.icon))
-            .flex_shrink_0()
-            .mr(px(10.0))
-            .rounded(px(palette.radius_ctl / 3.0))
-            .border_1()
-            .border_color(glyph_color),
-    )
-    .child(
-        div()
             .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .flex()
+            .items_center()
+            .px(px(12.0))
             .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child(entry.name.clone()),
+            .child(
+                div()
+                    .size(px(palette.icon))
+                    .flex_shrink_0()
+                    .mr(px(10.0))
+                    .rounded(px(palette.radius_ctl / 3.0))
+                    .border_1()
+                    .border_color(glyph_color),
+            )
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(entry.name.as_str().to_owned()),
+            ),
     )
-    .child(mono_column(SIZE_COL_W, muted_color, fonts, size))
-    .child(mono_column(MTIME_COL_W, muted_color, fonts, mtime))
+    .child(fixed_column(
+        MODIFIED_COL_W,
+        muted_color,
+        fonts,
+        modified,
+        true,
+    ))
+    .child(fixed_column(
+        TYPE_COL_W,
+        muted_color,
+        fonts,
+        labels.of(entry.kind).to_owned(),
+        false,
+    ))
+    .child(fixed_column(SIZE_COL_W, muted_color, fonts, size, true))
     .into_any_element()
 }
 
-/// A right-aligned column in the monospace family.
-fn mono_column(width: f32, color: Hsla, fonts: &Fonts, text: String) -> Div {
+fn fixed_column(width: f32, color: Hsla, fonts: &Fonts, text: String, right_aligned: bool) -> Div {
     let mut column = div()
         .w(px(width))
-        .flex_shrink_0()
+        .h_full()
+        .flex_none()
         .flex()
-        .justify_end()
-        .text_color(color);
-    if let Some(mono) = &fonts.mono {
-        column = column.font_family(mono.clone());
+        .items_center()
+        .px(px(12.0))
+        .overflow_hidden()
+        .whitespace_nowrap();
+    if right_aligned {
+        column = column.justify_end();
+    } else if let Some(ui) = &fonts.ui {
+        column = column.font_family(ui.clone());
+    }
+    let mut text = div().text_color(color).child(text);
+    if right_aligned && let Some(mono) = &fonts.mono {
+        text = text.font_family(mono.clone());
     }
     column.child(text)
 }
@@ -324,10 +518,16 @@ mod tests {
     }
 
     #[test]
-    fn formats_mtime_to_minute_precision() {
-        assert_eq!(format_mtime("2026-03-20T02:18:00Z"), "2026-03-20 02:18");
-        assert_eq!(format_mtime("2026-03-20"), "2026-03-20");
-        assert_eq!(format_mtime(""), "");
+    fn parses_and_formats_timestamps_without_slicing_multibyte_text() {
+        let parsed = parse_iso_utc("2026-03-20T02:18:00Z").expect("valid ISO UTC");
+        assert_eq!(format_timestamp(Some(parsed)), "2026-03-20 02:18");
+        assert_eq!(format_timestamp(None), "");
+        assert!(parse_iso_utc("").is_none());
+        assert!(parse_iso_utc("2026-03-20").is_none());
+        assert!(parse_iso_utc("二〇二六-03-20T02:18:00Z").is_none());
+        assert!(parse_iso_utc("2026-13-20T02:18:00Z").is_none());
+        assert!(parse_iso_utc("2026-03-20T25:18:00Z").is_none());
+        assert!(parse_iso_utc("2026-03-20T02:18:00+08:00").is_none());
     }
 
     #[test]
@@ -353,18 +553,10 @@ mod tests {
         assert_eq!(animations.enter_alpha(3, now, enter), 0.0);
         assert_eq!(animations.enter_alpha(3, now + enter, enter), 1.0);
         assert_eq!(animations.enter_alpha(5, now, enter), 1.0);
+        assert_eq!(animations.enter_alpha(99, now, enter), 1.0);
         animations.track_visible_rows(3, 6, now + enter);
         assert_eq!(animations.enter_alpha(2, now + enter, enter), 1.0);
         assert_eq!(animations.enter_alpha(5, now + enter, enter), 0.0);
-    }
-
-    #[test]
-    fn computes_the_visible_row_range() {
-        let rows = visible_rows(720.0, 360.0, 36.0, 500);
-        assert_eq!((rows.first, rows.last), (20, 31));
-        assert_eq!(visible_rows(100_000.0, 360.0, 36.0, 500).last, 500);
-        let empty = visible_rows(0.0, 0.0, 36.0, 0);
-        assert_eq!((empty.first, empty.last), (0, 0));
     }
 
     #[test]
