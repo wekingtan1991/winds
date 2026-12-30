@@ -33,6 +33,7 @@ export function plan(files) {
   const workflowFiles = [];
   const hostFiles = [];
   const crateFiles = new Map();
+  const moduleCycleFiles = [];
   let workspaceCheck = false;
   const notes = new Map();
 
@@ -79,10 +80,17 @@ export function plan(files) {
       const list = crateFiles.get(crate) ?? [];
       list.push(file);
       crateFiles.set(crate, list);
+      moduleCycleFiles.push(file);
       continue;
     }
     if (p.startsWith('src-gpui/')) {
       hostFiles.push(file);
+      moduleCycleFiles.push(file);
+      continue;
+    }
+    if (p === 'scripts/module-cycles.mjs') {
+      nodeCheckFiles.push(p);
+      moduleCycleFiles.push(p);
       continue;
     }
     if ((p.startsWith('scripts/') || p.startsWith('tools/')) && p.endsWith('.mjs')) {
@@ -123,6 +131,9 @@ export function plan(files) {
   }
   if (workflowFiles.length) {
     commands.push({ type: 'command', cmd: 'node', args: ['scripts/workflow-lint.mjs', ...workflowFiles], files: [...workflowFiles] });
+  }
+  if (moduleCycleFiles.length) {
+    commands.push({ type: 'command', cmd: 'node', args: ['scripts/module-cycles.mjs'], files: [...moduleCycleFiles] });
   }
   for (const [crate, list] of crateFiles) {
     commands.push({ type: 'command', cmd: 'cargo', args: ['test', '-p', crate], files: list });

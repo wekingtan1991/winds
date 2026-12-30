@@ -33,6 +33,7 @@ use self::trace::{
 use super::i18n::{Catalogs, SOURCE_LOCALE};
 use super::tables::{ListAnimations, ListTypeLabels, apply_scroll, parse_iso_utc, render_list};
 use super::theme::{Fonts, Palette, load_palette};
+use crate::platform::instance::{EnterInstance, enter_instance};
 use winds_view_logic::window::visible_rows;
 
 use super::tables::FixtureRow;
@@ -462,9 +463,9 @@ pub fn run_probe(args: &ProbeArgs) -> i32 {
         eprintln!("winds perf probe: {error}");
         EXIT_INVALID
     };
-    let _instance = match crate::host::enter_instance(Some(&args.test_id)) {
-        Ok(crate::host::EnterInstance::Ready(instance)) => instance,
-        Ok(crate::host::EnterInstance::AlreadyRunning) => {
+    let _instance = match enter_instance(Some(&args.test_id)) {
+        Ok(EnterInstance::Ready(instance)) => instance,
+        Ok(EnterInstance::AlreadyRunning) => {
             return fail("another instance with this test identity is already running".to_owned());
         }
         Err(error) => return fail(error),

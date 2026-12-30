@@ -7,7 +7,7 @@
 | 模块 | 当前状态 | 计划职责 |
 | --- | --- | --- |
 | `src/main.rs` | 产品窗口默认入口，并提供 `--perf-probe` 探针入口 | 宿主启动入口 |
-| `src/host.rs` | 已实现实例准备、产品窗口生命周期、单实例拦截与启动目录解析 | 宿主编排与窗口生命周期 |
+| `src/host.rs` | 已实现产品窗口生命周期、启动参数解析与单实例拦截退出 | 宿主编排与窗口生命周期 |
 | `src/directory_port.rs` | 已实现 `DirectoryPort` 到 `winds-core` 分页枚举引擎与地址解析的适配 | 宿主侧目录枚举端口实现 |
 | `src/frontend/theme.rs` | 读取 `theme.json`，含调色板与字体解析、数值范围校验及测试 | 主题加载与 Palette 缓存，唯一允许 `rgb(` 的文件 |
 | `src/frontend/i18n.rs` | 读取 `locales/<locale>/ui.json`，含缺失键回退、占位符解析及测试 | 界面文案装载与格式化 |
@@ -18,13 +18,14 @@
 | `src/frontend/dialogs/` | 占位 | 对话框 |
 | `src/frontend/menus/` | 占位 | 右键菜单与菜单 |
 | `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子与隔离实例 |
-| `src/platform/` | 已实现数据目录布局与 Windows 单实例锁 | 平台适配 |
+| `src/platform/` | 已实现数据目录布局、Windows 单实例锁与实例准备（`instance.rs`） | 平台适配（叶子模块，不依赖 `frontend` 或 `host`） |
 
 ## 边界
 
 - 视图层只持可见窗口，不持有全量条目，不做过滤、排序、分页或路径拼接。
 - 新纯逻辑放在 `winds-view-logic` 或 `winds-core`，不要堆在前端。
 - 界面文案只从 `locales/` 读取，不硬编码在界面代码中。
+- 顶层模块依赖保持单向：`host` 可依赖 `frontend` 与 `platform`，`frontend` 不反向依赖 `host`，`platform` 不依赖 `frontend` 或 `host`；模块内部引用用 `self::` / `super::` 相对路径，避免文本扫描形成自环。
 
 ## 当前实现
 

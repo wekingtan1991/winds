@@ -57,13 +57,14 @@
 | 改动文件 | 运行的检查 |
 | --- | --- |
 | 任意文件，每次调用的第一步 | `node scripts/secret-scan.mjs`，无参数时扫描全部已跟踪文件 |
-| `crates/` 下的 Rust 文件 | `cargo test -p <crate>`，仅识别 `winds-core`、`winds-view-logic`、`winds-app` |
-| `src-gpui/` 下的文件 | `cargo check -p winds` |
+| `crates/` 下的 Rust 文件 | `node scripts/module-cycles.mjs` 与 `cargo test -p <crate>`，仅识别 `winds-core`、`winds-view-logic`、`winds-app` |
+| `src-gpui/` 下的文件 | `node scripts/module-cycles.mjs` 与 `cargo check -p winds` |
 | `docs/` 下的 `.md` 与根 `README.md` | `node scripts/docs-lint.mjs`，并提示手工核对项 |
 | `locales/` 下的 `.json` 文件 | `node scripts/locale-check.mjs <文件…>`，并检查对端语言同名文件 |
 | 各级 `AGENTS.md`、`GLOSSARY.md`、`locales/` 下的 `.md` 与未被映射的路径 | 无自动检查；输出对应的核对提示 |
 | `.githooks/` 下的钩子垫片 | 无自动检查；输出核对提示，逻辑在 `scripts/git-hooks.mjs` |
-| `scripts/` 或 `tools/` 下的 `.mjs` 文件 | `node --check <文件>`，并运行 `node scripts/selftest.mjs` |
+| `scripts/module-cycles.mjs` | `node --check`、`node scripts/selftest.mjs` 与 `node scripts/module-cycles.mjs` |
+| `scripts/` 或 `tools/` 下的其余 `.mjs` 文件 | `node --check <文件>`，并运行 `node scripts/selftest.mjs` |
 | `scripts/` 或 `tools/` 下的 `.ps1` 文件 | `node scripts/ps1-ascii.mjs` |
 | `.github/workflows/` 下的 `.yml` 文件 | `node scripts/workflow-lint.mjs` |
 | `Cargo.toml`、`resources/` 下的文件 | `cargo check --workspace` |
@@ -101,7 +102,7 @@ git config core.hooksPath .githooks
 - 递归读取模块文件（含子目录）中的 `crate::<模块名>` 引用，建立顶层模块之间的有向图。
 - 从各模块做深度优先遍历，发现环时输出 `cycle in <crate>: A -> B -> A` 并以退出码 1 结束。
 
-每个 crate 正常时输出 `ok (N top-level modules)`。脚本基于文本匹配，不做完整语法与错误分析，结果作为依赖结构的下限；要新增跨模块依赖时先跑此脚本。存在环时把共用类型移到更低层模块或反向依赖一个方向，不把环写进基线。
+每个 crate 正常时输出 `ok (N top-level modules)`。注意脚本按文本匹配 `crate::<模块名>`：在 `frontend` 内部写 `crate::frontend::…` 也会构成自环 `frontend -> frontend`，模块内引用请用 `self::` 或 `super::` 相对路径。脚本基于文本匹配，不做完整语法与错误分析，结果作为依赖结构的下限；要新增跨模块依赖时先跑此脚本。存在环时把共用类型移到更低层模块或反向依赖一个方向，不把环写进基线。`crates/` 与 `src-gpui/` 下文件以及 `scripts/module-cycles.mjs` 的改动已由 `verify.mjs` 自动映射到该检查。
 
 ## 开发版与自动重建
 

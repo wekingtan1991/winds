@@ -9,7 +9,7 @@
 | 路径 | 当前状态 | 计划职责 |
 | --- | --- | --- |
 | `src/main.rs` | 产品窗口默认入口，并提供 `--perf-probe` 探针入口 | 宿主启动入口 |
-| `src/host.rs` | 已实现实例准备、隔离目录清理、启动目录解析、产品窗口生命周期与单实例拦截 | 宿主编排与窗口生命周期 |
+| `src/host.rs` | 已实现产品窗口生命周期、参数解析与单实例拦截退出 | 宿主编排与窗口生命周期 |
 | `src/directory_port.rs` | 已实现基于 `winds-core` 分页枚举引擎与地址解析的后台目录端口 | 宿主侧目录枚举端口实现 |
 | `src/frontend/theme.rs` | 读取 `resources/theme.json`，含调色板与字体解析、数值范围校验及测试 | 主题加载与 Palette 缓存；唯一允许 `rgb(` 的文件 |
 | src/frontend/i18n.rs | 已实现文案装载、缺失键回退 zh-CN 与占位符格式化 | 多语言文案装载与格式化 |
@@ -19,7 +19,7 @@
 | `src/frontend/pages/` | 已实现产品窗口根页面 `ProductPage`（经 `winds-app` 用例分页加载、地址栏解析与导航历史） | 页面视图 |
 | `src/frontend/dialogs/`、`menus/` | 占位 | 对话框与菜单 |
 | `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子 |
-| `src/platform/` | 已实现数据目录布局、隔离目录清理与 Windows 单实例锁 | 平台适配与系统集成 |
+| `src/platform/` | 已实现数据目录布局、隔离目录清理、实例准备（`instance.rs`）与 Windows 单实例锁 | 平台适配与系统集成（叶子模块，不依赖 `frontend` 或 `host`） |
 
 ## 平台边界
 

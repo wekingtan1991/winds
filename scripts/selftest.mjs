@@ -279,15 +279,46 @@ check(
     JSON.stringify([SECRET, 'node scripts/workflow-lint.mjs .github/workflows/ci.yml']),
   JSON.stringify(stepSummary(['.github/workflows/ci.yml']))
 );
+const MODULE_CYCLES = 'node scripts/module-cycles.mjs';
 check(
-  'plan: rust crate maps to cargo test',
-  JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs'])) === JSON.stringify([SECRET, 'cargo test -p winds-core']),
+  'plan: rust crate maps to module-cycles + cargo test',
+  JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs'])) ===
+    JSON.stringify([SECRET, MODULE_CYCLES, 'cargo test -p winds-core']),
   JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs']))
 );
 check(
-  'plan: src-gpui maps to cargo check -p winds',
-  JSON.stringify(stepSummary(['src-gpui/main.rs'])) === JSON.stringify([SECRET, 'cargo check -p winds']),
+  'plan: src-gpui maps to module-cycles + cargo check -p winds',
+  JSON.stringify(stepSummary(['src-gpui/main.rs'])) ===
+    JSON.stringify([SECRET, MODULE_CYCLES, 'cargo check -p winds']),
   JSON.stringify(stepSummary(['src-gpui/main.rs']))
+);
+check(
+  'plan: mixed crate and src-gpui files run module-cycles once',
+  JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs', 'src-gpui/src/host.rs', 'src-gpui/src/platform/instance.rs'])) ===
+    JSON.stringify([
+      SECRET,
+      MODULE_CYCLES,
+      'cargo test -p winds-core',
+      'cargo check -p winds',
+    ]),
+  JSON.stringify(stepSummary(['crates/winds-core/src/lib.rs', 'src-gpui/src/host.rs', 'src-gpui/src/platform/instance.rs']))
+);
+check(
+  'plan: module-cycles script maps to syntax check, selftest and module-cycles',
+  JSON.stringify(stepSummary(['scripts/module-cycles.mjs'])) ===
+    JSON.stringify([
+      SECRET,
+      'node --check scripts/module-cycles.mjs',
+      'node scripts/selftest.mjs',
+      MODULE_CYCLES,
+    ]),
+  JSON.stringify(stepSummary(['scripts/module-cycles.mjs']))
+);
+check(
+  'plan: docs and locale files do not trigger module-cycles',
+  [stepSummary(['docs/a.md']), stepSummary(['locales/zh-CN/ui.json'])].every(
+    (steps) => !steps.includes(MODULE_CYCLES)
+  )
 );
 check(
   'plan: Cargo.toml maps to workspace check',
