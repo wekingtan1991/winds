@@ -21,8 +21,8 @@
 - `Transaction`（`undo/transaction.rs`）：记录操作类别 `UndoOperation`（删除、移动、重命名、新建文件夹）、完成度 `TransactionCompletion`（完整、部分完成）与成功条目的 `UndoStep`。部分完成的事务只收录成功条目，回滚时与完整事务一样整体撤销这些条目。
 - `UndoScope`（`undo/scope.rs`）：每窗口一个实例的会话内栈，容量固定为 `UNDO_SCOPE_DEPTH`（20 步），超出丢弃最旧一步；不持久化，窗口关闭即丢弃。`undo` 弹出栈顶并回滚，不提供 redo，被撤销的一步不会重新进栈。
 - 回滚按条目逆序执行。重命名与移动把条目移回原路径；新建文件夹仅在其仍为空目录时删除，非空或被其他条目替换时跳过并保留；删除条目经 `UndoContext` 注入的 `RecycleBin` 能力从回收站还原。
-- 目标位置已被占用时不覆盖占用者，改为在同一目录下使用冲突恢复名，格式来自 `locales/` 的 `undo.conflict_recovery_name` 键（`{stem}` 与 `{ext}` 占位符，经 `ConflictNameTemplate` 注入），改名清单由 `UndoOutcome::conflict_renames` 回传。冲突恢复名也被占用时按条目跳过。
-- 回滚失败按条目跳过并汇总在 `UndoOutcome` 中：只携带 `EntryId`、`EntryName` 与 `MessageKey`，不携带路径。
+- 目标位置已被占用时不覆盖占用者，改为在同一目录下使用冲突恢复名，格式来自 `locales/` 的 `undo.conflict_recovery_name` 键（`{stem}` 与 `{ext}` 占位符，花括号转义遵循 `docs/development/i18n.md`，经 `ConflictNameTemplate` 注入），改名清单由 `UndoOutcome::conflict_renames` 回传。冲突恢复名也被占用时按条目跳过。
+- 回滚失败按条目跳过并汇总在 `UndoOutcome` 中：`UndoSkipped` 保留领域错误（操作名、路径与错误源）供本地诊断，`reason` 只给出 `MessageKey`，结果不向视图回传路径。
 - 覆盖暂存区与单步上限降级只留接口位：`OverwriteStaging` 在步骤被挤出栈或撤销时收到释放通知；`UndoStepBudget` 在事务入栈前做预算判定，拒绝时不进栈也不挤出已有步骤。容量、超期淘汰与 4 MiB / 20000 条目估算随后续票实现。
 
 回收站能力的 Windows 实现由宿主注入，归属边界见 [ADR-0009](../../adr/0009-windows-fs-capability-ownership.md)。

@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::contract::{EntryId, EntryName};
-use crate::diagnostics::MessageKey;
+use crate::diagnostics::{DiagnosticContext, MessageKey, UserFacingError};
 
 use super::UndoError;
 use super::naming::ConflictNameTemplate;
@@ -89,16 +89,30 @@ pub struct ConflictRename {
 }
 
 /// An entry that could not be rolled back and was skipped.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// The domain error keeps the operation, path, and source for local diagnosis;
+/// only [`reason`](Self::reason) is safe to show to users.
+#[derive(Debug)]
 pub struct UndoSkipped {
     /// Logical identifier of the skipped entry.
     pub entry_id: EntryId,
-    /// Redacted reason for the skip, mapped to a locale key.
-    pub reason: MessageKey,
+    error: UndoError,
+}
+
+impl UndoSkipped {
+    /// Returns the redacted reason for the skip, mapped to a locale key.
+    pub fn reason(&self) -> MessageKey {
+        self.error.message_key()
+    }
+
+    /// Returns the retained domain error for local diagnosis.
+    pub fn error(&self) -> &UndoError {
+        &self.error
+    }
 }
 
 /// Path-free result of rolling back the newest transaction in a scope.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct UndoOutcome {
     operation: UndoOperation,
     source_completion: TransactionCompletion,
@@ -183,10 +197,12 @@ impl UndoScope {
         if transaction.is_empty() {
             return RecordOutcome::Empty;
         }
-        if let Some(budget) = &self.step_budget
-            && !budget.admits(&transaction)
-        {
-            return RecordOutcome::Degraded;
+        let admitted = self
+            .step_budget
+            .as_ref()
+            .is_none_or(|budget| budget.admits(&transaction));
+        if !admitted {
+            return self.reject_transaction(transaction);
         }
         self.transactions.push_back(transaction);
         if self.transactions.len() > UNDO_SCOPE_DEPTH {
@@ -214,6 +230,13 @@ impl UndoScope {
         }
         Some(outcome)
     }
+
+    fn reject_transaction(&mut self, transaction: Transaction) -> RecordOutcome {
+        if let Some(staging) = &mut self.staging {
+            staging.release(&transaction);
+        }
+        RecordOutcome::Degraded
+    }
 }
 
 impl Default for UndoScope {
@@ -225,117 +248,110 @@ impl Default for UndoScope {
 fn roll_back(transaction: &Transaction, context: &UndoContext<'_>) -> UndoOutcome {
     let mut builder = OutcomeBuilder::new(transaction.operation(), transaction.completion());
     for step in transaction.steps().iter().rev() {
-        match step {
-            UndoStep::CreatedFolder { entry_id, path } => {
-                remove_created_folder(entry_id, path, &mut builder);
-            }
-            UndoStep::Renamed { entry_id, from, to } | UndoStep::Moved { entry_id, from, to } => {
-                move_back(entry_id, from, to, context, &mut builder);
-            }
+        let result = match step {
+            UndoStep::CreatedFolder { path, .. } => remove_created_folder(path),
+            UndoStep::Renamed { from, to, .. } => move_back("undo_rename", from, to, context),
+            UndoStep::Moved { from, to, .. } => move_back("undo_move", from, to, context),
             UndoStep::Deleted {
-                entry_id,
-                original,
-                recycle,
-            } => {
-                restore_deleted(entry_id, original, recycle, context, &mut builder);
-            }
+                original, recycle, ..
+            } => restore_deleted("undo_delete", original, recycle, context),
+        };
+        match result {
+            Ok(conflict_name) => builder.restored(step.entry_id(), conflict_name),
+            Err(error) => builder.skipped(step.entry_id(), error),
         }
     }
     builder.finish()
-}
-
-/// Where a restored entry may land; an occupied desired path falls back to the
-/// conflict-recovery name in the same parent directory.
-enum RestoreTarget {
-    Place(PathBuf),
-    Conflict { path: PathBuf, name: EntryName },
-}
-
-fn choose_target(desired: &Path, template: &ConflictNameTemplate) -> Option<RestoreTarget> {
-    if !path_exists(desired) {
-        return Some(RestoreTarget::Place(desired.to_path_buf()));
-    }
-    let parent = desired.parent()?;
-    let original_name = EntryName::new(desired.file_name()?.to_string_lossy())?;
-    let recovered = template.recover_name(&original_name)?;
-    let conflict_path = parent.join(recovered.as_str());
-    if path_exists(&conflict_path) {
-        return None;
-    }
-    Some(RestoreTarget::Conflict {
-        path: conflict_path,
-        name: recovered,
-    })
 }
 
 fn path_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+fn conflict_error(operation: &'static str, path: &Path) -> UndoError {
+    UndoError::Conflict {
+        context: DiagnosticContext::with_path(operation, path),
+    }
+}
+
+/// Resolves where a restored entry lands: the desired path when it is free,
+/// otherwise the conflict-recovery name in the same parent directory.
+fn resolve_target(
+    desired: &Path,
+    template: &ConflictNameTemplate,
+    operation: &'static str,
+) -> Result<(PathBuf, Option<EntryName>), UndoError> {
+    if !path_exists(desired) {
+        return Ok((desired.to_path_buf(), None));
+    }
+    let parent = desired
+        .parent()
+        .ok_or_else(|| conflict_error(operation, desired))?;
+    let file_name = desired
+        .file_name()
+        .ok_or_else(|| conflict_error(operation, desired))?;
+    let original_name = EntryName::new(file_name.to_string_lossy())
+        .ok_or_else(|| conflict_error(operation, desired))?;
+    let recovered = template
+        .recover_name(&original_name)
+        .ok_or_else(|| conflict_error(operation, desired))?;
+    let conflict_path = parent.join(recovered.as_str());
+    if path_exists(&conflict_path) {
+        return Err(conflict_error(operation, &conflict_path));
+    }
+    Ok((conflict_path, Some(recovered)))
+}
+
 fn move_back(
-    entry_id: &EntryId,
+    operation: &'static str,
     from: &Path,
     to: &Path,
     context: &UndoContext<'_>,
-    builder: &mut OutcomeBuilder,
-) {
+) -> Result<Option<EntryName>, UndoError> {
     if !path_exists(to) {
-        builder.skipped(entry_id, MessageKey::UNDO_ENTRY_UNAVAILABLE);
-        return;
+        return Err(UndoError::EntryUnavailable {
+            context: DiagnosticContext::with_path(operation, to),
+        });
     }
-    let (target_path, conflict_name) = match choose_target(from, context.conflict_names) {
-        Some(RestoreTarget::Place(path)) => (path, None),
-        Some(RestoreTarget::Conflict { path, name }) => (path, Some(name)),
-        None => {
-            builder.skipped(entry_id, MessageKey::UNDO_FAILED);
-            return;
-        }
-    };
-    match fs::rename(to, &target_path) {
-        Ok(()) => builder.restored(entry_id, conflict_name),
-        Err(_) => builder.skipped(entry_id, MessageKey::UNDO_FAILED),
-    }
+    let (target_path, conflict_name) = resolve_target(from, context.conflict_names, operation)?;
+    fs::rename(to, &target_path).map_err(|source| UndoError::RollbackFailed {
+        context: DiagnosticContext::with_path(operation, &target_path),
+        source,
+    })?;
+    Ok(conflict_name)
 }
 
 fn restore_deleted(
-    entry_id: &EntryId,
+    operation: &'static str,
     original: &Path,
     recycle: &RecycleEntry,
     context: &UndoContext<'_>,
-    builder: &mut OutcomeBuilder,
-) {
-    let (target_path, conflict_name) = match choose_target(original, context.conflict_names) {
-        Some(RestoreTarget::Place(path)) => (path, None),
-        Some(RestoreTarget::Conflict { path, name }) => (path, Some(name)),
-        None => {
-            builder.skipped(entry_id, MessageKey::UNDO_FAILED);
-            return;
-        }
-    };
-    match context.recycle_bin.restore(recycle, &target_path) {
-        Ok(()) => builder.restored(entry_id, conflict_name),
-        Err(UndoError::EntryUnavailable { .. }) => {
-            builder.skipped(entry_id, MessageKey::UNDO_ENTRY_UNAVAILABLE);
-        }
-        Err(_) => builder.skipped(entry_id, MessageKey::UNDO_FAILED),
-    }
+) -> Result<Option<EntryName>, UndoError> {
+    let (target_path, conflict_name) = resolve_target(original, context.conflict_names, operation)?;
+    context.recycle_bin.restore(recycle, &target_path)?;
+    Ok(conflict_name)
 }
 
-fn remove_created_folder(entry_id: &EntryId, path: &Path, builder: &mut OutcomeBuilder) {
+fn remove_created_folder(path: &Path) -> Result<Option<EntryName>, UndoError> {
+    let context = || DiagnosticContext::with_path("undo_create_folder", path);
     match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            builder.skipped(entry_id, MessageKey::UNDO_ENTRY_UNAVAILABLE);
+        Ok(metadata) if metadata.is_dir() => {
+            // A non-empty folder fails here and is kept: rollback removes only empty folders.
+            fs::remove_dir(path).map_err(|source| UndoError::RollbackFailed {
+                context: context(),
+                source,
+            })?;
+            Ok(None)
         }
-        Err(_) => builder.skipped(entry_id, MessageKey::UNDO_FAILED),
         // The path now holds something the user placed there; never delete it.
-        Ok(metadata) if !metadata.is_dir() => {
-            builder.skipped(entry_id, MessageKey::UNDO_FAILED);
+        Ok(_) => Err(UndoError::Conflict { context: context() }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(UndoError::EntryUnavailable { context: context() })
         }
-        // A non-empty folder is kept as well: rollback removes only empty folders.
-        Ok(_) => match fs::remove_dir(path) {
-            Ok(()) => builder.restored(entry_id, None),
-            Err(_) => builder.skipped(entry_id, MessageKey::UNDO_FAILED),
-        },
+        Err(source) => Err(UndoError::RollbackFailed {
+            context: context(),
+            source,
+        }),
     }
 }
 
@@ -368,10 +384,10 @@ impl OutcomeBuilder {
         }
     }
 
-    fn skipped(&mut self, entry_id: &EntryId, reason: MessageKey) {
+    fn skipped(&mut self, entry_id: &EntryId, error: UndoError) {
         self.skipped.push(UndoSkipped {
             entry_id: entry_id.clone(),
-            reason,
+            error,
         });
     }
 

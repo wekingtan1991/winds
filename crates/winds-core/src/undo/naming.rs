@@ -38,25 +38,43 @@ impl ConflictNameTemplate {
     }
 
     fn substitute(&self, stem: &str, extension: &str) -> String {
+        let template: Vec<char> = self.template.chars().collect();
         let mut out = String::with_capacity(self.template.len() + stem.len() + extension.len());
-        let mut rest = self.template.as_str();
-        while let Some(open) = rest.find('{') {
-            out.push_str(&rest[..open]);
-            let tail = &rest[open..];
-            if let Some(after) = tail.strip_prefix("{stem}") {
-                out.push_str(stem);
-                rest = after;
-            } else if let Some(after) = tail.strip_prefix("{ext}") {
-                out.push_str(extension);
-                rest = after;
-            } else {
-                out.push('{');
-                rest = &tail[1..];
+        let mut index = 0;
+        while index < template.len() {
+            match template[index] {
+                // Escaped braces follow the locale placeholder syntax.
+                '{' if matches!(template.get(index + 1), Some('{')) => {
+                    out.push('{');
+                    index += 2;
+                }
+                '}' if matches!(template.get(index + 1), Some('}')) => {
+                    out.push('}');
+                    index += 2;
+                }
+                '{' if starts_with(&template[index..], "{stem}") => {
+                    out.push_str(stem);
+                    index += "{stem}".len();
+                }
+                '{' if starts_with(&template[index..], "{ext}") => {
+                    out.push_str(extension);
+                    index += "{ext}".len();
+                }
+                other => {
+                    out.push(other);
+                    index += 1;
+                }
             }
         }
-        out.push_str(rest);
         out
     }
+}
+
+fn starts_with(chars: &[char], prefix: &str) -> bool {
+    let mut cursor = chars.iter();
+    prefix
+        .chars()
+        .all(|expected| cursor.next() == Some(&expected))
 }
 
 #[cfg(test)]
@@ -96,5 +114,13 @@ mod tests {
         let original = EntryName::new("a.md").expect("valid name");
         let name = template.recover_name(&original).expect("valid result");
         assert_eq!(name.as_str(), "a {other}.md");
+    }
+
+    #[test]
+    fn doubled_braces_are_literal_braces() {
+        let template = ConflictNameTemplate::new("{{{stem}}}{ext}");
+        let original = EntryName::new("a.txt").expect("valid name");
+        let name = template.recover_name(&original).expect("valid result");
+        assert_eq!(name.as_str(), "{a}.txt");
     }
 }

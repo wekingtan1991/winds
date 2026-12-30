@@ -5,13 +5,14 @@
 //! restore path performs real moves instead of synthetic assertions.
 
 use std::cell::RefCell;
+use std::error::Error as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use tempfile::tempdir;
 use winds_core::contract::{EntryId, EntryIdIssuer, EntryName, RootId};
-use winds_core::diagnostics::{DiagnosticContext, MessageKey};
+use winds_core::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey};
 use winds_core::undo::{
     ConflictNameTemplate, OverwriteStaging, RecordOutcome, RecycleBin, RecycleEntry, Transaction,
     TransactionCompletion, UNDO_SCOPE_DEPTH, UndoContext, UndoError, UndoOperation, UndoScope,
@@ -423,8 +424,15 @@ fn undoing_a_created_folder_skips_when_it_now_contains_new_entries() {
 
     assert!(outcome.rolled_back().is_empty());
     assert_eq!(outcome.skipped().len(), 1);
-    assert_eq!(outcome.skipped()[0].entry_id, id);
-    assert_eq!(outcome.skipped()[0].reason, MessageKey::UNDO_FAILED);
+    let skipped = &outcome.skipped()[0];
+    assert_eq!(skipped.entry_id, id);
+    assert_eq!(skipped.reason(), MessageKey::UNDO_FAILED);
+    assert_eq!(
+        skipped.error().diagnostic_context().path.as_deref(),
+        Some(folder.as_path())
+    );
+    assert!(skipped.error().source().is_some());
+    assert!(!format!("{}", skipped.error()).contains("新建文件夹"));
     assert!(folder.is_dir());
     assert_eq!(
         fs::read_to_string(folder.join("user-file.txt")).expect("user file kept"),
@@ -451,10 +459,12 @@ fn undoing_a_created_folder_that_is_gone_is_skipped_as_unavailable() {
 
     assert!(outcome.rolled_back().is_empty());
     assert_eq!(outcome.skipped().len(), 1);
-    assert_eq!(outcome.skipped()[0].entry_id, id);
+    let skipped = &outcome.skipped()[0];
+    assert_eq!(skipped.entry_id, id);
+    assert_eq!(skipped.reason(), MessageKey::UNDO_ENTRY_UNAVAILABLE);
     assert_eq!(
-        outcome.skipped()[0].reason,
-        MessageKey::UNDO_ENTRY_UNAVAILABLE
+        skipped.error().diagnostic_context().path.as_deref(),
+        Some(folder.as_path())
     );
 }
 
@@ -483,8 +493,13 @@ fn undo_skips_a_restore_when_both_the_original_and_recovery_names_are_occupied()
     assert!(outcome.rolled_back().is_empty());
     assert!(outcome.conflict_renames().is_empty());
     assert_eq!(outcome.skipped().len(), 1);
-    assert_eq!(outcome.skipped()[0].entry_id, id);
-    assert_eq!(outcome.skipped()[0].reason, MessageKey::UNDO_FAILED);
+    let skipped = &outcome.skipped()[0];
+    assert_eq!(skipped.entry_id, id);
+    assert_eq!(skipped.reason(), MessageKey::UNDO_FAILED);
+    assert_eq!(
+        skipped.error().diagnostic_context().path.as_deref(),
+        Some(recovery.as_path())
+    );
     assert_eq!(
         fs::read_to_string(&original).expect("original kept"),
         "占位一"
@@ -519,10 +534,12 @@ fn undoing_a_move_skips_when_the_moved_entry_is_no_longer_at_the_destination() {
 
     assert!(outcome.rolled_back().is_empty());
     assert_eq!(outcome.skipped().len(), 1);
-    assert_eq!(outcome.skipped()[0].entry_id, id);
+    let skipped = &outcome.skipped()[0];
+    assert_eq!(skipped.entry_id, id);
+    assert_eq!(skipped.reason(), MessageKey::UNDO_ENTRY_UNAVAILABLE);
     assert_eq!(
-        outcome.skipped()[0].reason,
-        MessageKey::UNDO_ENTRY_UNAVAILABLE
+        skipped.error().diagnostic_context().path.as_deref(),
+        Some(to.as_path())
     );
     assert!(!from.exists());
 }
@@ -565,11 +582,14 @@ fn undo_summarizes_entries_missing_from_the_recycle_bin_and_restores_the_rest() 
 
     assert_eq!(outcome.rolled_back(), &[first_id]);
     assert_eq!(outcome.skipped().len(), 1);
-    assert_eq!(outcome.skipped()[0].entry_id, second_id);
+    let skipped = &outcome.skipped()[0];
+    assert_eq!(skipped.entry_id, second_id);
+    assert_eq!(skipped.reason(), MessageKey::UNDO_ENTRY_UNAVAILABLE);
     assert_eq!(
-        outcome.skipped()[0].reason,
-        MessageKey::UNDO_ENTRY_UNAVAILABLE
+        skipped.error().diagnostic_context().path.as_deref(),
+        Some(second.as_path())
     );
+    assert!(!format!("{}", skipped.error()).contains("second.txt"));
     assert_eq!(fs::read_to_string(&first).expect("first restored"), "first");
     assert!(!second.exists());
 }
@@ -792,14 +812,19 @@ fn step_budget_slot_can_reject_a_transaction_without_touching_the_stack() {
     fs::write(&from, "data").expect("create file");
     fs::rename(&from, &to).expect("rename file");
 
+    let released = Rc::new(RefCell::new(Vec::new()));
     let mut scope = UndoScope::new();
     scope.set_step_budget(Box::new(RejectingBudget));
+    scope.set_overwrite_staging(Box::new(RecordingStaging {
+        released: Rc::clone(&released),
+    }));
     let transaction = Transaction::complete(
         UndoOperation::Rename,
         vec![UndoStep::renamed(test_id(40), &from, &to)],
     );
     assert_eq!(scope.push(transaction), RecordOutcome::Degraded);
     assert_eq!(scope.depth(), 0);
+    assert_eq!(*released.borrow(), vec![UndoOperation::Rename]);
     assert!(!from.exists());
     assert!(to.exists());
 }

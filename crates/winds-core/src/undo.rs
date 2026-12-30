@@ -47,12 +47,19 @@ pub enum UndoError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
+    /// The restore target or its conflict-recovery name cannot be used.
+    #[error("undo rollback target conflicts with an existing entry")]
+    Conflict {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
 }
 
 impl UserFacingError for UndoError {
     fn message_key(&self) -> MessageKey {
         match self {
-            Self::RollbackFailed { .. } | Self::EntryUnavailable { .. } => MessageKey::UNDO_FAILED,
+            Self::RollbackFailed { .. } | Self::Conflict { .. } => MessageKey::UNDO_FAILED,
+            Self::EntryUnavailable { .. } => MessageKey::UNDO_ENTRY_UNAVAILABLE,
             Self::OverBudget { .. } => MessageKey::UNDO_DEGRADED,
         }
     }
@@ -63,7 +70,8 @@ impl DiagnosedError for UndoError {
         match self {
             Self::RollbackFailed { context, .. }
             | Self::OverBudget { context }
-            | Self::EntryUnavailable { context } => context,
+            | Self::EntryUnavailable { context }
+            | Self::Conflict { context } => context,
         }
     }
 }
