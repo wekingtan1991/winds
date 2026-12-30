@@ -18,6 +18,10 @@ pub enum UndoOperation {
     CreateFolder,
     /// Creating empty files.
     CreateFile,
+    /// Copying entries. Undo of copy products is deferred (ADR-0004): the
+    /// engine records an empty transaction as a tag only, never pushed onto
+    /// an undo scope.
+    Copy,
 }
 
 /// Whether every item of the operation completed when the transaction was recorded.

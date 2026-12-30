@@ -33,6 +33,7 @@
 - [winds-core](core.md)：核心层职责与五个主题分页
 - [界面逻辑](view-logic.md)：纯逻辑层的职责边界
 - [用例与端口](app.md)：用例编排与端口 trait
+- [剪贴板格式](clipboard.md)：剪贴板载荷与归属边界
 - [前端与界面](frontend.md)：GPUI 界面层模块划分
 - [宿主](host.md)：窗口、平台适配与生命周期
 - [平台边界](platform.md)：普通权限、平台调用与安全边界

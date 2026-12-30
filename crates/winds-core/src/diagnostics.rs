@@ -28,6 +28,8 @@ impl MessageKey {
         Self::OPERATIONS_INVALID_TARGET,
         Self::OPERATIONS_IRREVERSIBLE,
         Self::OPERATIONS_CAPABILITY_UNAVAILABLE,
+        Self::OPERATIONS_FOLDER_COPY_UNSUPPORTED,
+        Self::OPERATIONS_FOLDER_CROSS_VOLUME,
         Self::UNDO_FAILED,
         Self::UNDO_DEGRADED,
         Self::UNDO_ENTRY_UNAVAILABLE,
@@ -81,6 +83,12 @@ impl MessageKey {
     /// Locale key for a platform capability the host has not injected.
     pub const OPERATIONS_CAPABILITY_UNAVAILABLE: Self =
         Self("error.operations.capability_unavailable");
+    /// Locale key for a folder copy refused until progress support lands.
+    pub const OPERATIONS_FOLDER_COPY_UNSUPPORTED: Self =
+        Self("error.operations.folder_copy_unsupported");
+    /// Locale key for a cross-volume folder move refused until progress
+    /// support lands.
+    pub const OPERATIONS_FOLDER_CROSS_VOLUME: Self = Self("error.operations.folder_cross_volume");
 
     /// Locale key for a failed undo rollback.
     pub const UNDO_FAILED: Self = Self("error.undo.failed");

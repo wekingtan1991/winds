@@ -11,7 +11,7 @@ use tempfile::tempdir;
 use winds_core::contract::{DirTarget, RootId};
 use winds_core::diagnostics::{DiagnosticContext, MessageKey, UserFacingError};
 use winds_core::operations::{
-    FileOperationsEngine, MediaKind, MediaProbe, OperationsError, RecycleBinSink,
+    FileOperationsEngine, MediaKind, MediaProbe, OperationsError, PasteIntent, RecycleBinSink,
 };
 use winds_core::paths::{PathEngine, PathsError, RootKind};
 use winds_core::undo::{
@@ -681,4 +681,268 @@ fn deleting_the_registered_root_is_rejected() {
         .expect_err("the registered root is not deletable");
     assert!(matches!(error, OperationsError::Conflict { .. }));
     assert!(dir.path().join("根内.txt").is_file());
+}
+
+/// Builds a root with a `资料.txt` file and an `归档` subfolder.
+fn transfer_fixture(dir: &Path) -> (PathEngine, RootId) {
+    fs::write(dir.join("资料.txt"), "正文内容").expect("file is written");
+    fs::create_dir(dir.join("归档")).expect("folder is created");
+    engine_with_root(dir)
+}
+
+#[test]
+fn copy_keeps_the_source_and_registers_no_undo_transaction() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &root, "资料.txt");
+    let dest = entry_target(&paths, &root, "归档");
+
+    let copied = engine
+        .transfer(&source, &dest, PasteIntent::Copy)
+        .expect("copy commits");
+    let copied_path = dir.path().join("归档").join("资料.txt");
+    assert!(
+        dir.path().join("资料.txt").is_file(),
+        "the source stays in place",
+    );
+    assert_eq!(
+        fs::read_to_string(&copied_path).expect("the copy is readable"),
+        "正文内容",
+    );
+    assert_eq!(copied.name().as_str(), "资料.txt");
+    let transaction = copied.into_transaction();
+    assert_eq!(transaction.operation(), UndoOperation::Copy);
+    assert!(transaction.is_empty(), "copy products are not undoable");
+}
+
+#[test]
+fn copy_onto_an_occupied_destination_conflicts() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    fs::write(dir.path().join("归档").join("资料.txt"), "占位").expect("occupant written");
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &root, "资料.txt");
+    let dest = entry_target(&paths, &root, "归档");
+
+    let error = engine
+        .transfer(&source, &dest, PasteIntent::Copy)
+        .expect_err("occupied destinations conflict");
+    assert!(matches!(error, OperationsError::Conflict { .. }));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("归档").join("资料.txt"))
+            .expect("the occupant is intact"),
+        "占位",
+        "the occupant is never replaced",
+    );
+
+    // Copying an entry onto its own path is a collision, not a no-op.
+    let same = entry_target(&paths, &root, "");
+    let error = engine
+        .transfer(&source, &same, PasteIntent::Copy)
+        .expect_err("copying onto itself collides");
+    assert!(matches!(error, OperationsError::Conflict { .. }));
+}
+
+#[test]
+fn move_within_volume_renames_and_undo_restores() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &root, "资料.txt");
+    let dest = entry_target(&paths, &root, "归档");
+
+    let moved = engine
+        .transfer(&source, &dest, PasteIntent::Move)
+        .expect("move commits");
+    let moved_path = dir.path().join("归档").join("资料.txt");
+    assert!(
+        !dir.path().join("资料.txt").exists(),
+        "the source moved away"
+    );
+    assert!(moved_path.is_file());
+    assert_eq!(moved.name().as_str(), "资料.txt");
+
+    let transaction = moved.into_transaction();
+    assert_eq!(transaction.operation(), UndoOperation::Move);
+    let mut scope = UndoScope::new();
+    assert_eq!(scope.push(transaction), RecordOutcome::Recorded);
+    let bin = NoBin;
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template);
+    let outcome = scope.undo(&context).expect("undo runs");
+    assert_eq!(outcome.operation(), UndoOperation::Move);
+    assert!(outcome.skipped().is_empty());
+    assert!(dir.path().join("资料.txt").is_file(), "the move rolls back");
+    assert!(!moved_path.exists());
+}
+
+#[test]
+fn move_onto_its_own_path_is_a_noop_and_occupied_targets_conflict() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &root, "资料.txt");
+    let root_dir = entry_target(&paths, &root, "");
+
+    let moved = engine
+        .transfer(&source, &root_dir, PasteIntent::Move)
+        .expect("moving onto its own path is a no-op");
+    assert!(moved.into_transaction().is_empty());
+    assert!(dir.path().join("资料.txt").is_file());
+
+    // An occupant in the destination folder is never replaced.
+    fs::write(dir.path().join("归档").join("资料.txt"), "占位").expect("occupant written");
+    let dest = entry_target(&paths, &root, "归档");
+    let error = engine
+        .transfer(&source, &dest, PasteIntent::Move)
+        .expect_err("occupied destinations conflict");
+    assert!(matches!(error, OperationsError::Conflict { .. }));
+    assert!(dir.path().join("资料.txt").is_file(), "the source is kept");
+}
+
+#[test]
+fn moving_a_folder_within_one_volume_renames() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    fs::write(dir.path().join("归档").join("内文.txt"), "内文").expect("inner file written");
+    fs::create_dir(dir.path().join("备份")).expect("destination folder is created");
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &root, "归档");
+    let dest = entry_target(&paths, &root, "备份");
+
+    let moved = engine
+        .transfer(&source, &dest, PasteIntent::Move)
+        .expect("folder move commits");
+    let moved_inner = dir.path().join("备份").join("归档").join("内文.txt");
+    assert!(moved_inner.is_file(), "the folder moved with contents");
+    assert!(!dir.path().join("归档").exists());
+    assert_eq!(moved.name().as_str(), "归档");
+
+    let mut scope = UndoScope::new();
+    scope.push(moved.into_transaction());
+    let bin = NoBin;
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template);
+    scope.undo(&context).expect("undo runs");
+    assert!(
+        dir.path().join("归档").join("内文.txt").is_file(),
+        "the folder rolls back",
+    );
+    assert!(!moved_inner.exists());
+}
+
+#[test]
+fn copying_a_folder_is_refused_until_progress_support() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &root, "归档");
+    let dest_parent = entry_target(&paths, &root, "");
+
+    let error = engine
+        .transfer(&source, &dest_parent, PasteIntent::Copy)
+        .expect_err("folder copies need progress support");
+    assert!(matches!(
+        error,
+        OperationsError::FolderCopyUnsupported { .. }
+    ));
+    assert_eq!(
+        error.message_key(),
+        MessageKey::OPERATIONS_FOLDER_COPY_UNSUPPORTED,
+    );
+    let visible = error.to_string();
+    assert!(
+        !visible.contains(dir.path().to_string_lossy().as_ref()),
+        "display output must not contain the path: {visible}",
+    );
+    assert!(dir.path().join("归档").is_dir(), "refusal keeps the folder");
+}
+
+#[cfg(windows)]
+#[test]
+fn cross_volume_move_degrades_to_copy_and_delete_and_undo_restores() {
+    let source_dir = tempdir().expect("temporary directory");
+    let dest_dir = tempdir().expect("temporary directory");
+    let Some(unc_dest) = unc_alias(dest_dir.path()) else {
+        return;
+    };
+    if fs::read_dir(&unc_dest).is_err() {
+        eprintln!("administrative drive share unavailable; skipping the cross-volume move");
+        return;
+    }
+
+    let mut paths = PathEngine::new();
+    let source_root = paths
+        .register_root(source_dir.path())
+        .expect("source root registers");
+    let dest_root = paths.register_root(&unc_dest).expect("dest root registers");
+    assert!(matches!(paths.roots()[1].1.kind(), RootKind::Unc { .. }));
+    fs::write(source_dir.path().join("资料.txt"), "正文内容").expect("file is written");
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &source_root, "资料.txt");
+    let dest = entry_target(&paths, &dest_root, "");
+
+    let moved = engine
+        .transfer(&source, &dest, PasteIntent::Move)
+        .expect("the cross-volume move degrades instead of failing");
+    let moved_path = unc_dest.join("资料.txt");
+    assert!(
+        !source_dir.path().join("资料.txt").exists(),
+        "the source is deleted after the degraded move",
+    );
+    assert_eq!(
+        fs::read_to_string(&moved_path).expect("the copy is readable"),
+        "正文内容",
+    );
+
+    let mut scope = UndoScope::new();
+    scope.push(moved.into_transaction());
+    let bin = NoBin;
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template);
+    let outcome = scope.undo(&context).expect("undo runs");
+    assert!(outcome.skipped().is_empty());
+    assert!(
+        source_dir.path().join("资料.txt").is_file(),
+        "the cross-volume rollback degrades the same way",
+    );
+    assert!(!moved_path.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn moving_a_folder_across_volumes_is_refused() {
+    let source_dir = tempdir().expect("temporary directory");
+    let dest_dir = tempdir().expect("temporary directory");
+    let Some(unc_dest) = unc_alias(dest_dir.path()) else {
+        return;
+    };
+    if fs::read_dir(&unc_dest).is_err() {
+        eprintln!("administrative drive share unavailable; skipping the cross-volume move");
+        return;
+    }
+
+    let mut paths = PathEngine::new();
+    let source_root = paths
+        .register_root(source_dir.path())
+        .expect("source root registers");
+    let dest_root = paths.register_root(&unc_dest).expect("dest root registers");
+    fs::create_dir(source_dir.path().join("归档")).expect("folder is created");
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &source_root, "归档");
+    let dest = entry_target(&paths, &dest_root, "");
+
+    let error = engine
+        .transfer(&source, &dest, PasteIntent::Move)
+        .expect_err("cross-volume folder moves are refused");
+    assert!(matches!(error, OperationsError::FolderCrossVolume { .. }));
+    assert_eq!(
+        error.message_key(),
+        MessageKey::OPERATIONS_FOLDER_CROSS_VOLUME,
+    );
+    assert!(
+        source_dir.path().join("归档").is_dir(),
+        "refusal keeps the folder"
+    );
 }
