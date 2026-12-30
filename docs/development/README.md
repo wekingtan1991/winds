@@ -44,9 +44,9 @@
 | `node scripts/worktree.mjs add <票号> <短名>`、`remove <票号>` | 独立工作树助手：在主仓库兄弟目录建工作树与分支，打印该工作树用的 `CARGO_TARGET_DIR` 与 `WINDS_TEST_ID`；仅主工作树被占用或多窗口手动并行时使用，用完后移除 |
 | `node scripts/pr-merge-gate.mjs <check\|authorize\|review\|merge> …` | 自动合并守门入口：`check <PR号>` 查闸门、`authorize <票号>` 写本地单票授权、`review` 发绑定 head 的评审标记、`merge <PR号>` 验授权与全局锁后执行 squash |
 | `node tools/dev/clean-temp.ps1 [-DryRun]` | 清理 `.scratch/` 一次性产物，保留 README 与 `dev-hold` 暂停标记 |
-| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Layer experience -Criterion frameWork` | 本地性能检查：`-Layer experience\|regression\|arch` 选层；experience 与 regression 层须带 `-Criterion`，regression 层对照本地滚动基线判三态，arch 层临时生成超规模夹具测两档增量并自动清理 |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Layer experience -Criterion frameWork` | 本地性能检查：`-Layer experience\|regression\|arch` 选层；experience 层跑真实列表探针且另接受 `-Criterion pageFill`，regression 层对照本地滚动基线判三态，arch 层临时生成超规模夹具测两档增量并自动清理 |
 | `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/new-fixture.ps1` | 生成 typical-500 夹具；`-Profile arch` 生成临时超规模基准夹具，`-Remove` 清理 |
-| `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` | 按步骤文件驱动隔离探针实例，当前支持 `frame-timing`、`product-window`、`behavior` 与 `arch-scale` 步骤 |
+| `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` | 按步骤文件驱动隔离探针实例，当前支持 `frame-timing`、`experience`、`product-window`、`behavior` 与 `arch-scale` 步骤 |
 | `node tools/perf/frame-timing.mjs <trace.json…>` | 打印已有 trace 的各口径帧计时判定 |
 | `node tools/perf/regression.mjs <generate\|check\|reset\|judge> --criterion frameWork` | 回归层滚动基线：录制、判定（未回退自动滚动）、留痕重设与重判既有 trace |
 

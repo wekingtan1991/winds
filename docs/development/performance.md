@@ -5,7 +5,9 @@
 ## 判据
 
 - 性能按场景与 p95 判定，不用全局均值；连续 3 次达标才算通过。
-- 默认测试夹具为 500 项、动画全开；帧计时判据取帧工作耗时（`frameWork`）p95 ≤ 本机标定刷新周期 + 1 ms，须连续 3 次达标（见 [ADR-0001](../adr/0001-tech-stack.md) 的 spike 验收与 [ADR-0006](../adr/0006-performance-methodology.md) 的测量方法）。
+- 默认测试夹具为 500 项、动画全开；帧计时判据取帧工作耗时（`frameWork`）p95 ≤ 本机标定刷新周期 + 1 ms，须连续 3 次达标（见 [ADR-0001](../adr/0001-tech-stack.md) 的 spike 验收与 [ADR-0006](../adr/0006-performance-methodology.md) 的测量方法）。体验层判据在真实列表探针上采集，合成列表探针保留给回归层基线与 nightly 采数。
+- 补页尾判据（`pageFill`）取分页请求发出到补页行渲染帧提交的墙钟 p95 ≤ 200 ms，连续 3 场达标；口径与取值记录见[帧跟踪](performance/frame-trace.md)与 ADR-0006。
+- 冷启动与热切换分别记录 p95 与样本数；预算尚未拍板，先记录数字。
 - 呈现间隔只作观测，不作判据。
 - 回归层按滚动基线判定：同机同夹具同口径的会话（至少 5 次取中位，极差超噪声带补采）与本地基线中位比较，给出回退 / 未回退 / 基线失效三态结论；未回退的会话自动把基线滚动到当前会话，基线失效须重设并留痕，重设期间不判绿也不判红。
 - 架构层按两档规模增量判定：同一产品会话先后打开小档与大档目录，两档内存增量之差超出记录的警戒值即规模无关性被破坏（架构红）。大档夹具临时生成、用完清理；探针不持有全量条目，只持紧凑元数据并为可见窗口构造行数据。
@@ -36,7 +38,7 @@
 | --- | --- | --- |
 | 架构红 | 规模无关性被破坏（全量返回、全量进视图层等） | 视为阻塞问题，定位并修复；禁止调预算凑绿 |
 | 回归红 | 同机同夹具相对基线回退 | 排除基线失效后定位、修复并开票；不靠重跑冲绿 |
-| 体验红 | 帧率、启动或切换等体验指标超线 | 必须修复；阻塞发版 |
+| 体验红 | 帧率、补页尾、启动或切换等体验指标超线 | 必须修复；阻塞发版 |
 | `MEASURE-FAIL` | 测量本身无效（环境、锁屏、基线不可比等） | 允许重测；排除环境后重跑，持续失败先修测量工具 |
 
 - 红必开票：架构红与回归红每次触发都开跟踪票并确定优先级，走“发现→建票→独立会话修→关票”闭环，不就地放宽。
@@ -47,8 +49,8 @@
 帧计时探针与两层判定由以下脚本组成：
 
 - `tools/perf/new-fixture.ps1`：确定性生成 typical-500 稀疏文件夹具到 `%LOCALAPPDATA%\Winds\perf-fixtures\typical-500`，只写元数据并校验磁盘占用未增加；`-Profile arch` 生成临时超规模基准夹具（豁免规模上限，测完用 `-Remove` 清理）。
-- `tools/perf/perf-check.ps1`：串起夹具、构建与探针运行；`-Layer experience|regression|arch` 选层。experience 与 regression 层 `-Criterion` 必选，取 `frameWork`、`drawDuration`、`dirtyToPresent` 之一，`presentInterval` 仅作观测且会被拒绝（退出码 2）；regression 层至少跑 5 次并给出三态回归结论，arch 层不接受 `-Criterion`，自动生成与清理临时大档夹具。
-- `tools/winds-probe/ui-smoke.mjs`：按步骤文件驱动隔离测试实例；当前支持 `frame-timing`、`product-window`、`behavior` 与 `arch-scale` 步骤，结束时清理该测试标识在 `%APPDATA%\Winds\instances\` 与 `%LOCALAPPDATA%\Winds\instances\` 下的目录。
+- `tools/perf/perf-check.ps1`：串起夹具、构建与探针运行；`-Layer experience|regression|arch` 选层。experience 层跑真实列表探针，`-Criterion` 取 `frameWork`、`drawDuration`、`dirtyToPresent`、`pageFill` 之一；regression 层跑合成探针并至少 5 次，`-Criterion` 只取前三个判据，给出三态回归结论；`presentInterval` 仅作观测且会被拒绝（退出码 2）；arch 层不接受 `-Criterion`，自动生成与清理临时大档夹具。
+- `tools/winds-probe/ui-smoke.mjs`：按步骤文件驱动隔离测试实例；当前支持 `frame-timing`、`experience`、`product-window`、`behavior` 与 `arch-scale` 步骤，结束时清理该测试标识在 `%APPDATA%\Winds\instances\` 与 `%LOCALAPPDATA%\Winds\instances\` 下的目录。
 - `tools/perf/frame-timing.mjs`：对已有 trace 打印四种口径的 p95 与判定结果；总判定需要 `--criterion`。
 - `tools/perf/regression.mjs`：回归层滚动基线的 generate / check / reset / judge 子命令；check 对未回退会话自动滚动基线，reset 在留痕后重设。
 
@@ -56,7 +58,7 @@
 
 ## 参考页面
 
-- [帧跟踪](performance/frame-trace.md)：探针步骤、trace 字段与帧计时口径
+- [帧跟踪](performance/frame-trace.md)：探针步骤、trace 字段与帧计时、墙钟口径
 - [验证场景](performance/scenarios.md)：功能基线中的 22 个场景
 - [规模与压力](performance/stress.md)：夹具规模与结构断言豁免
 - [测量环境与对照](performance/vm.md)：环境失效与跨环境比较规则

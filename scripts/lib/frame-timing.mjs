@@ -6,9 +6,15 @@
 // different definition can be evaluated later from the same trace. Nothing in
 // here knows about windows or paths: callers pass parsed traces and label runs.
 //
+// The experience probe's trace (`winds-experience-timing`) is judged by the
+// same engine: identical calibration, scenario metrics and validity checks,
+// plus wall-clock summaries and the page-fill tail criterion.
+//
 // Covered by scripts/selftest.mjs.
 
 export const TRACE_KIND = 'winds-frame-timing';
+/** Trace kind of the experience probe, judged beside the synthetic one. */
+export const EXPERIENCE_TRACE_KIND = 'winds-experience-timing';
 export const TRACE_FORMAT = 1;
 /** How far a metric may exceed the calibrated refresh period (ADR-0006). */
 export const TOLERANCE_NS = 1_000_000;
@@ -44,13 +50,45 @@ export const CRITERIA = Object.freeze(['frameWork', 'drawDuration', 'dirtyToPres
 
 /** Throws unless `criterion` names one of `CRITERIA`. */
 export function assertCriterion(criterion) {
-  if (!CRITERIA.includes(criterion)) {
-    throw new Error(`unknown criterion ${JSON.stringify(criterion)}; expected one of ${CRITERIA.join(', ')}`);
+  if (!ALL_CRITERIA.includes(criterion)) {
+    throw new Error(`unknown criterion ${JSON.stringify(criterion)}; expected one of ${ALL_CRITERIA.join(', ')}`);
   }
   return criterion;
 }
 
-/** Parses trace text and checks it is a frame-timing trace this engine knows. */
+/**
+ * Wall-clock kinds the experience probe stamps on the product code path
+ * (`experience.rs`): the first window from process entry, a folder switch
+ * from the navigation, a page fill from the page request — each until the
+ * frame that shows the result is submitted.
+ */
+export const WALL_KINDS = Object.freeze(['firstWindow', 'switch', 'pageFill']);
+
+/**
+ * The wall-clock criteria a verdict can be reached on. Only the page-fill
+ * tail has a budget; `firstWindow` and `switch` are report-only until a
+ * budget is decided with real numbers, and are still recorded on every run.
+ */
+export const WALL_CRITERIA = Object.freeze(['pageFill']);
+
+/** Every criterion `assertCriterion` and `judgeRuns` accept. */
+export const ALL_CRITERIA = Object.freeze([...CRITERIA, ...WALL_CRITERIA]);
+
+/**
+ * Page-fill tail budget, from the page request to the frame that shows the
+ * tail rows (2026-12-29 decision, recorded in ADR-0006). The same discipline
+ * as every threshold here: changing it is a recorded decision, not a tweak.
+ */
+export const PAGE_FILL_TAIL_NS = 200_000_000;
+
+/**
+ * Page fills a session must show before its p95 means anything. Fills are
+ * event-driven, not per-frame: a scrolling session yields hundreds, but a
+ * fixture whose directory fits one page yields none and cannot judge.
+ */
+export const MIN_PAGE_FILL_SAMPLES = 1;
+
+/** Parses trace text and checks it is a probe trace this engine knows. */
 export function parseTrace(text) {
   let trace;
   try {
@@ -58,8 +96,11 @@ export function parseTrace(text) {
   } catch (error) {
     throw new Error(`trace is not valid json: ${error.message}`);
   }
-  if (trace?.kind !== TRACE_KIND || trace?.format !== TRACE_FORMAT) {
-    throw new Error(`not a ${TRACE_KIND} trace of format ${TRACE_FORMAT}`);
+  if (
+    (trace?.kind !== TRACE_KIND && trace?.kind !== EXPERIENCE_TRACE_KIND) ||
+    trace?.format !== TRACE_FORMAT
+  ) {
+    throw new Error(`not a ${TRACE_KIND} or ${EXPERIENCE_TRACE_KIND} trace of format ${TRACE_FORMAT}`);
   }
   for (const key of ['draws', 'presents', 'samples']) {
     if (!Array.isArray(trace[key])) throw new Error(`trace has no \`${key}\` array`);
@@ -92,6 +133,16 @@ export function summarize(values) {
     p99Ns: percentile(values, 0.99),
     maxNs: percentile(values, 1),
   };
+}
+
+/** Per-kind count, mean and percentiles of a trace's wall-clock samples. */
+export function wallClockSummary(trace) {
+  const samples = Array.isArray(trace.wallClock) ? trace.wallClock : [];
+  const kinds = {};
+  for (const kind of WALL_KINDS) {
+    kinds[kind] = summarize(samples.filter((sample) => sample?.kind === kind).map((sample) => sample.ns));
+  }
+  return kinds;
 }
 
 /**
@@ -288,6 +339,12 @@ export function analyzeTrace(trace, label = 'run') {
     if (!validity.ok || metric.samples < MIN_METRIC_SAMPLES) verdicts[criterion] = 'MEASURE-FAIL';
     else verdicts[criterion] = metric.p95Ns <= limitNs ? 'PASS' : 'FAIL';
   }
+  // Every run reports a page-fill verdict: a synthetic frame-timing trace
+  // carries no wall clock, so it measured no fills and cannot judge.
+  const wallClock = wallClockSummary(trace);
+  const pageFill = wallClock.pageFill;
+  if (!validity.ok || pageFill.samples < MIN_PAGE_FILL_SAMPLES) verdicts.pageFill = 'MEASURE-FAIL';
+  else verdicts.pageFill = pageFill.p95Ns <= PAGE_FILL_TAIL_NS ? 'PASS' : 'FAIL';
   return {
     label,
     trace: {
@@ -304,6 +361,8 @@ export function analyzeTrace(trace, label = 'run') {
     scenario,
     validity,
     verdicts,
+    // Only an experience trace carries wall-clock samples worth reporting.
+    ...(trace.kind === EXPERIENCE_TRACE_KIND ? { wallClock } : {}),
   };
 }
 
@@ -318,6 +377,9 @@ export function judgeRuns(reports, criterion, required = 3) {
     return { verdict: 'INCOMPLETE', reason: `need ${required} runs, got ${reports.length}` };
   }
   const last = reports.slice(-required).map((report) => report.verdicts[criterion]);
+  if (last.some((verdict) => verdict === undefined)) {
+    throw new Error(`a run has no ${criterion} verdict; judge reports from analyzeTrace`);
+  }
   if (last.every((verdict) => verdict === 'PASS')) {
     return { verdict: 'PASS', reason: `the last ${required} runs passed under ${criterion}` };
   }

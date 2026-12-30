@@ -230,30 +230,14 @@ pub fn run_product(args: &[String]) -> i32 {
             return EXIT_INVALID;
         }
     };
-    let mut engine = ListingEngine::new();
-    let root = match engine.register_root(&start_dir) {
-        Ok(root) => root,
-        Err(_) => {
-            eprintln!("winds: cannot register the start directory");
-            return EXIT_INVALID;
-        }
-    };
-    let target = match engine.directory_target(&root, "") {
-        Ok(target) => target,
-        Err(_) => {
-            eprintln!("winds: cannot create the start directory target");
-            return EXIT_INVALID;
-        }
-    };
-    let location = match engine.describe_location(&target) {
-        Ok(location) => location,
-        Err(_) => {
-            eprintln!("winds: cannot describe the start directory");
+    let ProductStart { engine, location } = match product_start(&start_dir) {
+        Ok(start) => start,
+        Err(error) => {
+            eprintln!("winds: {error}");
             return EXIT_INVALID;
         }
     };
     let home = home_directory();
-    let engine = Arc::new(engine);
     let palette = match load_palette() {
         Ok(palette) => palette,
         Err(error) => {
@@ -299,8 +283,34 @@ fn product_start_directory(dirs: &DataDirs) -> Result<PathBuf, String> {
     Ok(directory)
 }
 
+/// A listing engine with `start_dir` registered as its root, together with
+/// the location the product page opens there.
+pub struct ProductStart {
+    pub engine: Arc<ListingEngine>,
+    pub location: AddressLocation,
+}
+
+/// Registers `start_dir` with a fresh engine and describes it as the start
+/// location. Errors carry a summary only.
+pub fn product_start(start_dir: &std::path::Path) -> Result<ProductStart, String> {
+    let mut engine = ListingEngine::new();
+    let root = engine
+        .register_root(start_dir)
+        .map_err(|_| "cannot register the start directory".to_owned())?;
+    let target = engine
+        .directory_target(&root, "")
+        .map_err(|_| "cannot create the start directory target".to_owned())?;
+    let location = engine
+        .describe_location(&target)
+        .map_err(|_| "cannot describe the start directory".to_owned())?;
+    Ok(ProductStart {
+        engine: Arc::new(engine),
+        location,
+    })
+}
+
 /// User home directory used as the start directory and for `~` expansion.
-fn home_directory() -> PathBuf {
+pub fn home_directory() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)

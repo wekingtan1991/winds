@@ -17,10 +17,13 @@ use gpui_kit::{
 };
 use serde_json::Value;
 
+pub mod experience;
+pub mod experience_probe;
 pub mod input;
 pub mod state;
 pub mod trace;
 
+pub use self::experience_probe::{EXPERIENCE_FLAG, parse_experience_args, run_experience_probe};
 pub use self::input::{TestAction, execute_action, load_actions};
 
 use self::trace::{
@@ -438,7 +441,7 @@ impl Render for ProbeView {
 
 /// Writes the trace through a staging file so a partial write never looks
 /// like a finished run.
-fn write_trace(path: &Path, trace: &Value) -> Result<(), String> {
+pub(crate) fn write_trace(path: &Path, trace: &Value) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

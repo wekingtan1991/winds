@@ -14,9 +14,12 @@
 import { readFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CRITERIA, analyzeTrace, assertCriterion, judgeRuns, parseTrace } from '../../scripts/lib/frame-timing.mjs';
+import { CRITERIA, WALL_CRITERIA, analyzeTrace, assertCriterion, judgeRuns, parseTrace } from '../../scripts/lib/frame-timing.mjs';
 
-const JUDGEMENT_CRITERIA = CRITERIA.filter((criterion) => criterion !== 'presentInterval');
+// The criteria an overall verdict may use; presentInterval is observation
+// only. pageFill judges experience traces: a synthetic trace measured no page
+// fills, so its page-fill verdict is a measurement failure.
+const JUDGEMENT_CRITERIA = [...CRITERIA.filter((criterion) => criterion !== 'presentInterval'), ...WALL_CRITERIA];
 
 const USAGE =
   'Usage: node tools/perf/frame-timing.mjs <trace.json> [...] [--criterion <name>] [--runs N] [--json]\n' +
