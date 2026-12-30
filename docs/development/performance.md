@@ -54,6 +54,14 @@
 - `tools/perf/frame-timing.mjs`：对已有 trace 打印四种口径的 p95 与判定结果；总判定需要 `--criterion`。
 - `tools/perf/regression.mjs`：回归层滚动基线的 generate / check / reset / judge 子命令；check 对未回退会话自动滚动基线，reset 在留痕后重设。
 
+## 问题上报
+
+性能问题按测量证据上报，不凭体感描述：
+
+- 报告附 `perf-check.ps1` 与探针产出的 trace 与 summary 文件（`.scratch/perf-runs/`），并写明所用夹具档位与 `-Criterion` 判据口径；trace 字段只含帧计时与场景标识，不含用户路径，可直接外带。
+- 涉及运行行为的报告附 `%LOCALAPPDATA%\Winds\logs\` 对应日期的 `winds.log.*` 日志，路径脱敏由日志格式化层统一处理（见[安全](security.md)的「日志与隐私」）。
+- 判红结论按「判定与红绿」一节处置，不在报告里重跑冲绿。
+
 步骤文件格式、trace 字段与命令选项见[帧跟踪](performance/frame-trace.md)；行为步骤、窗口截图与像素对照见[窗口探针](gpui/probe.md)。
 
 ## 参考页面
