@@ -16,11 +16,11 @@
 
 ## 当前实现
 
-`crates/winds-core/src/undo.rs` 与 `undo/` 子模块实现撤销事务引擎；新建、重命名与回收站删除操作已把事务写入窗口撤销栈，其余文件操作（移动、复制）随对应操作票接入。
+`crates/winds-core/src/undo.rs` 与 `undo/` 子模块实现撤销事务引擎；新建、重命名、回收站删除与移动操作已把事务写入窗口撤销栈，复制产物暂不可撤销（ADR-0004），后续文件操作随对应票接入。
 
-- `Transaction`（`undo/transaction.rs`）：记录操作类别 `UndoOperation`（删除、移动、重命名、新建文件夹、新建文件）、完成度 `TransactionCompletion`（完整、部分完成）与成功条目的 `UndoStep`。部分完成的事务只收录成功条目，回滚时与完整事务一样整体撤销这些条目。
+- `Transaction`（`undo/transaction.rs`）：记录操作类别 `UndoOperation`（删除、移动、重命名、新建文件夹、新建文件；复制仅作不可撤销事务的类别标记，不进撤销栈）、完成度 `TransactionCompletion`（完整、部分完成）与成功条目的 `UndoStep`。部分完成的事务只收录成功条目，回滚时与完整事务一样整体撤销这些条目。
 - `UndoScope`（`undo/scope.rs`）：每窗口一个实例的会话内栈，容量固定为 `UNDO_SCOPE_DEPTH`（20 步），超出丢弃最旧一步；不持久化，窗口关闭即丢弃。`undo` 弹出栈顶并回滚，不提供 redo，被撤销的一步不会重新进栈。
-- 回滚按条目逆序执行。重命名与移动把条目移回原路径；新建文件夹仅在其仍为空目录时删除，非空或被其他条目替换时跳过并保留；新建文件仅在其仍为空文件时删除，出现内容后跳过并保留；删除条目经 `UndoContext` 注入的 `RecycleBin` 能力从回收站还原。
+- 回滚按条目逆序执行。重命名与移动把条目移回原路径，跨卷移动的回滚与正向一样降级为复制加删除、不假装原子；新建文件夹仅在其仍为空目录时删除，非空或被其他条目替换时跳过并保留；新建文件仅在其仍为空文件时删除，出现内容后跳过并保留；删除条目经 `UndoContext` 注入的 `RecycleBin` 能力从回收站还原。
 - 仅大小写不同的改名按同一条目处理：正向改名放行占用预检，撤销时直接改回原路径，不触发冲突恢复名。
 - 目标位置已被占用时不覆盖占用者，改为在同一目录下使用冲突恢复名，格式来自 `locales/` 的 `undo.conflict_recovery_name` 键（`{stem}` 与 `{ext}` 占位符，花括号转义遵循 `docs/development/i18n.md`，经 `ConflictNameTemplate` 注入），改名清单由 `UndoOutcome::conflict_renames` 回传。冲突恢复名也被占用时按条目跳过。
 - 回滚失败按条目跳过并汇总在 `UndoOutcome` 中：视图层只消费 `EntryId`、冲突改名显示名与 `UndoSkipped::reason` 给出的 `MessageKey`；`UndoSkipped::error` 保留领域错误（操作名、路径与错误源）仅供本地诊断，不进入界面或日志。

@@ -337,7 +337,10 @@ fn move_back(
         return Ok(None);
     }
     let (target_path, conflict_name) = resolve_target(from, context.conflict_names, operation)?;
-    fs::rename(extended_io_path(to), extended_io_path(&target_path)).map_err(|source| {
+    // A cross-volume move rolled back degrades to copy plus delete the same
+    // way the forward move did (ADR-0004); files only, since forward folder
+    // moves across volumes are refused.
+    crate::operations::rename_or_transfer(to, &target_path).map_err(|source| {
         UndoError::RollbackFailed {
             context: DiagnosticContext::with_path(operation, &target_path),
             source,

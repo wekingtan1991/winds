@@ -8,8 +8,10 @@
 //! ADR-0004 and ADR-0009: fixed-medium entries move to the injected
 //! recycle-bin capability and stay undoable, while removable, network, and
 //! unknown media take the irreversible permanent-delete path behind an
-//! explicit confirmation flag. Copy and cut/paste land with the following
-//! operations tickets.
+//! explicit confirmation flag. Paste transfers follow the same rules: a move
+//! within one volume is a rename, a cross-volume move degrades to copy plus
+//! delete without pretending to be atomic, and copy products stay outside
+//! the undo stack (ADR-0004).
 
 use std::ffi::OsStr;
 use std::fs;
@@ -111,6 +113,20 @@ pub enum OperationsError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
+    /// Copying a folder needs progress and cancellation support that lands
+    /// with the conflict/progress operations ticket.
+    #[error("copying a folder is not supported yet")]
+    FolderCopyUnsupported {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
+    /// Moving a folder across volumes needs the same recursive transfer as a
+    /// folder copy and is refused until that support lands.
+    #[error("moving a folder across volumes is not supported yet")]
+    FolderCrossVolume {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
 }
 
 impl From<PathsError> for OperationsError {
@@ -177,6 +193,8 @@ impl UserFacingError for OperationsError {
             Self::InvalidTarget { .. } => MessageKey::OPERATIONS_INVALID_TARGET,
             Self::Irreversible { .. } => MessageKey::OPERATIONS_IRREVERSIBLE,
             Self::CapabilityUnavailable { .. } => MessageKey::OPERATIONS_CAPABILITY_UNAVAILABLE,
+            Self::FolderCopyUnsupported { .. } => MessageKey::OPERATIONS_FOLDER_COPY_UNSUPPORTED,
+            Self::FolderCrossVolume { .. } => MessageKey::OPERATIONS_FOLDER_CROSS_VOLUME,
         }
     }
 }
@@ -194,7 +212,9 @@ impl DiagnosedError for OperationsError {
             | Self::InvalidName { context }
             | Self::InvalidTarget { context }
             | Self::Irreversible { context }
-            | Self::CapabilityUnavailable { context } => context,
+            | Self::CapabilityUnavailable { context }
+            | Self::FolderCopyUnsupported { context }
+            | Self::FolderCrossVolume { context } => context,
         }
     }
 }
@@ -251,6 +271,45 @@ impl RenamedEntry {
     }
 }
 
+/// Whether a paste transfers the entry as a copy or as a cut move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteIntent {
+    /// Copy the entry; the source stays in place and the product is not
+    /// undoable (ADR-0004).
+    Copy,
+    /// Move the entry (the paste of a cut); undoable through the moved step.
+    Move,
+}
+
+/// Result of one paste transfer: the logical identity at the destination, the
+/// entry name, and the transaction for the window's undo scope.
+///
+/// Copy intents carry an empty transaction and must not be pushed onto the
+/// undo scope; move intents carry one moved step.
+#[derive(Clone, Debug)]
+pub struct TransferredEntry {
+    entry_id: EntryId,
+    name: EntryName,
+    transaction: Transaction,
+}
+
+impl TransferredEntry {
+    /// Returns the logical identifier of the entry at its destination.
+    pub fn entry_id(&self) -> &EntryId {
+        &self.entry_id
+    }
+
+    /// Returns the entry name kept at the destination.
+    pub fn name(&self) -> &EntryName {
+        &self.name
+    }
+
+    /// Consumes the outcome and returns the transaction for the scope.
+    pub fn into_transaction(self) -> Transaction {
+        self.transaction
+    }
+}
+
 /// Result of one delete operation: the logical identity of the removed entry
 /// and the transaction for the window's undo scope.
 ///
@@ -290,6 +349,11 @@ impl DeletedEntry {
 /// entries go to the injected recycle-bin capability and stay undoable, while
 /// removable, network, and unknown media require the irreversible
 /// confirmation flag and are deleted permanently without an undo step.
+///
+/// Paste transfers ([`FileOperationsEngine::transfer`]) keep the entry name,
+/// never replace an occupant, and degrade a cross-volume move to copy plus
+/// delete without pretending to be atomic; folder copies and cross-volume
+/// folder moves are refused until the progress/cancellation ticket lands.
 pub struct FileOperationsEngine<'a> {
     paths: &'a PathEngine,
     media: Option<&'a dyn MediaProbe>,
@@ -523,6 +587,127 @@ impl<'a> FileOperationsEngine<'a> {
         }
     }
 
+    /// Transfers the entry at `source` into `dest_parent` for a paste.
+    ///
+    /// The entry keeps its name. An occupied destination is rejected with
+    /// [`OperationsError::Conflict`] and never replaced; moving onto the
+    /// entry's own path is a no-op whose transaction holds no step, while
+    /// copying onto it is a collision. A move within one volume is a rename;
+    /// a cross-volume move degrades to copy plus delete without pretending
+    /// to be atomic (ADR-0004). Copy products record an empty transaction
+    /// and must not be pushed onto the undo scope.
+    pub fn transfer(
+        &self,
+        source: &DirTarget,
+        dest_parent: &DirTarget,
+        intent: PasteIntent,
+    ) -> Result<TransferredEntry, OperationsError> {
+        const OPERATION: &str = "transfer";
+        let source = self
+            .paths
+            .resolve_dir_target(source, PathIntent::ModifyEntry)?;
+        let dest = self.resolve_parent(dest_parent)?;
+        if source.relative().as_os_str().is_empty() {
+            // The registered root itself is not a transferable entry.
+            return Err(conflict(OPERATION, source.absolute()));
+        }
+        let entry_os_name = source
+            .relative()
+            .file_name()
+            .ok_or_else(|| conflict(OPERATION, source.absolute()))?
+            .to_owned();
+        let entry_name = EntryName::new(entry_os_name.to_string_lossy().as_ref())
+            .ok_or_else(|| conflict(OPERATION, source.absolute()))?;
+        let from_absolute = source.absolute().to_path_buf();
+        let to_absolute = dest.absolute.join(&entry_os_name);
+        let is_directory = match fs::symlink_metadata(extended_io_path(&from_absolute)) {
+            Ok(metadata) => metadata.is_dir(),
+            Err(_) => {
+                return Err(OperationsError::InvalidTarget {
+                    context: DiagnosticContext::with_path(OPERATION, &from_absolute),
+                });
+            }
+        };
+        if intent == PasteIntent::Copy && is_directory {
+            // Folder copies need progress and cancellation (conflict/progress ticket).
+            return Err(OperationsError::FolderCopyUnsupported {
+                context: DiagnosticContext::with_path(OPERATION, &from_absolute),
+            });
+        }
+        if to_absolute == from_absolute {
+            if intent == PasteIntent::Copy {
+                return Err(conflict(OPERATION, &to_absolute));
+            }
+            let entry_id = self
+                .paths
+                .make_entry_id(source.root_id(), source.relative())?;
+            return Ok(TransferredEntry {
+                entry_id,
+                name: entry_name,
+                transaction: Transaction::complete(UndoOperation::Move, Vec::new()),
+            });
+        }
+        if io_entry_exists(&to_absolute) {
+            return Err(conflict(OPERATION, &to_absolute));
+        }
+        let new_relative = dest.relative.join(&entry_os_name);
+        match intent {
+            PasteIntent::Copy => {
+                fs::copy(
+                    extended_io_path(&from_absolute),
+                    extended_io_path(&to_absolute),
+                )
+                .map_err(|err| copy_error(OPERATION, &to_absolute, err))?;
+                let entry_id = self.paths.make_entry_id(&dest.root_id, &new_relative)?;
+                // ADR-0004: undo of copy products is deferred; the empty
+                // transaction is a tag only and never enters the undo stack.
+                let transaction = Transaction::complete(UndoOperation::Copy, Vec::new());
+                Ok(TransferredEntry {
+                    entry_id,
+                    name: entry_name,
+                    transaction,
+                })
+            }
+            PasteIntent::Move => {
+                if is_directory {
+                    // Folder renames within one volume commit directly; a
+                    // cross-volume folder move needs the same recursive
+                    // transfer as a folder copy and is refused here.
+                    fs::rename(
+                        extended_io_path(&from_absolute),
+                        extended_io_path(&to_absolute),
+                    )
+                    .map_err(|err| {
+                        if err.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) {
+                            OperationsError::FolderCrossVolume {
+                                context: DiagnosticContext::with_path(OPERATION, &to_absolute),
+                            }
+                        } else {
+                            move_error(OPERATION, &to_absolute, err)
+                        }
+                    })?;
+                } else {
+                    rename_or_transfer(&from_absolute, &to_absolute)
+                        .map_err(|err| move_error(OPERATION, &to_absolute, err))?;
+                }
+                let entry_id = self.paths.make_entry_id(&dest.root_id, &new_relative)?;
+                let transaction = Transaction::complete(
+                    UndoOperation::Move,
+                    vec![UndoStep::moved(
+                        entry_id.clone(),
+                        from_absolute,
+                        to_absolute,
+                    )],
+                );
+                Ok(TransferredEntry {
+                    entry_id,
+                    name: entry_name,
+                    transaction,
+                })
+            }
+        }
+    }
+
     fn resolve_parent(&self, parent: &DirTarget) -> Result<ParentTarget, OperationsError> {
         let resolved = self
             .paths
@@ -567,6 +752,40 @@ fn delete_error(operation: &'static str, path: &Path, source: io::Error) -> Oper
         _ => OperationsError::DeleteFailed { context, source },
     }
 }
+
+fn copy_error(operation: &'static str, path: &Path, source: io::Error) -> OperationsError {
+    let context = DiagnosticContext::with_path(operation, path);
+    match source.kind() {
+        io::ErrorKind::PermissionDenied => OperationsError::PermissionDenied { context, source },
+        _ => OperationsError::CopyFailed { context, source },
+    }
+}
+
+fn move_error(operation: &'static str, path: &Path, source: io::Error) -> OperationsError {
+    let context = DiagnosticContext::with_path(operation, path);
+    match source.kind() {
+        io::ErrorKind::PermissionDenied => OperationsError::PermissionDenied { context, source },
+        _ => OperationsError::MoveFailed { context, source },
+    }
+}
+
+/// Moves `from` to `to`, degrading a cross-volume move to copy plus delete
+/// (Windows reports OS error 17 when a rename crosses file systems). The
+/// degradation is not atomic by design (ADR-0004); the engine and the undo
+/// rollback share this helper so both directions degrade the same way.
+pub(crate) fn rename_or_transfer(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::rename(extended_io_path(from), extended_io_path(to)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) => {
+            fs::copy(extended_io_path(from), extended_io_path(to))?;
+            fs::remove_file(extended_io_path(from))?;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+const ERROR_NOT_SAME_DEVICE: i32 = 17;
 
 fn conflict(operation: &'static str, path: &Path) -> OperationsError {
     OperationsError::Conflict {
