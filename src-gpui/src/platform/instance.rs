@@ -38,6 +38,11 @@ impl Drop for Instance {
 }
 
 /// Resolves the data layout, acquires the identity lock and prepares its directories.
+///
+/// `test_id` selects an isolated instance subtree when `Some`; `None` is the
+/// real instance. Returns [`EnterInstance::AlreadyRunning`] when another live
+/// process holds the identity lock, or a path-free error summary when the
+/// layout or lock cannot be prepared.
 pub fn enter_instance(test_id: Option<&str>) -> Result<EnterInstance, String> {
     let dirs = DataDirs::resolve(test_id)?;
     match SingleInstanceLock::acquire(&instance_lock_name(test_id)) {
@@ -76,7 +81,9 @@ pub fn product_start_directory(dirs: &DataDirs) -> Result<PathBuf, String> {
 /// A listing engine with `start_dir` registered as its root, together with
 /// the location the product page opens there.
 pub struct ProductStart {
+    /// Engine with the start directory registered as its root.
     pub engine: Arc<ListingEngine>,
+    /// Initial location described by `engine` for the product page.
     pub location: AddressLocation,
 }
 
