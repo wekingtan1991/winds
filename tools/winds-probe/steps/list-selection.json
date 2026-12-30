@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "behavior",
+      "id": "selection-single-click",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 300, "y": 102 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "selection": { "rows": [0], "focusedRow": 0, "selectAll": false }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "selection-ctrl-click",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 300, "y": 102 },
+        { "action": "click", "x": 300, "y": 174, "modifiers": "ctrl" }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "selection": { "rows": [0, 2], "focusedRow": 2, "selectAll": false }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "selection-shift-click",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 300, "y": 138 },
+        { "action": "click", "x": 300, "y": 210, "modifiers": "shift" }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "selection": { "rows": [1, 2, 3], "focusedRow": 3, "selectAll": false }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "selection-ctrl-a",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "key", "key": "ctrl+a" }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "selection": { "selectAll": true }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "selection-keyboard-navigation",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 300, "y": 138 },
+        { "action": "key", "key": "down" },
+        { "action": "key", "key": "shift-down" }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "selection": { "rows": [2, 3], "focusedRow": 3, "selectAll": false }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "selection-address-editing-isolation",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 300, "y": 138 },
+        { "action": "key", "key": "ctrl+l" },
+        { "action": "key", "key": "down" },
+        { "action": "key", "key": "ctrl+a" }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "editing": true,
+          "selection": { "rows": [1], "focusedRow": 1, "selectAll": false }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "selection-enter-directory",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 300, "y": 102 },
+        { "action": "key", "key": "enter" },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "listWindow": { "start": 0 },
+          "selection": { "rows": [], "focusedRow": null, "selectAll": false }
+        }
+      }
+    }
+  ]
+}

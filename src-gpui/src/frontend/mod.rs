@@ -11,6 +11,8 @@ pub mod test_control;
 pub mod theme;
 
 #[cfg(test)]
+mod selection_tests;
+#[cfg(test)]
 mod sort_tests;
 #[cfg(test)]
 mod tests;

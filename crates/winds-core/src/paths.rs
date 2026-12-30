@@ -485,6 +485,35 @@ impl PathEngine {
         self.location_at(resolved.root_id(), root.path(), resolved.relative())
     }
 
+    /// Describes a child directory of `parent` by a single entry name.
+    ///
+    /// Path construction stays in `winds-core`: callers supply only a logical
+    /// parent target and an entry name from an enumeration response. Separators,
+    /// absolute paths, `.` and `..` are rejected.
+    pub fn child_location(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<AddressLocation, PathsError> {
+        let resolved = self.resolve_dir_target(parent, PathIntent::LocateDirectory)?;
+        let child = Path::new(name);
+        let mut components = child.components();
+        match (components.next(), components.next()) {
+            (Some(Component::Normal(segment)), None) => {
+                validate_name(segment, "child_location", child)?;
+            }
+            _ => return Err(out_of_bounds("child_location", child)),
+        }
+        let (_, root) = self
+            .roots
+            .iter()
+            .find(|(id, _)| id == resolved.root_id())
+            .ok_or_else(|| unknown_root("child_location", resolved.absolute()))?;
+        let mut relative = resolved.relative().to_path_buf();
+        relative.push(child);
+        self.location_at(resolved.root_id(), root.path(), &relative)
+    }
+
     /// Resolves address-bar text into a navigable location.
     ///
     /// Text inside an already registered root anchors at the longest matching

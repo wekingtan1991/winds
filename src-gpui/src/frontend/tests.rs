@@ -17,8 +17,8 @@ use winds_app::cancellation::CancelToken;
 use winds_app::ports::directory::{DirectoryError, DirectoryPort};
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
 use winds_core::contract::{
-    EntryAttributes, EntryIdIssuer, EntryIdStability, EntryKind, EntryName, EntryRow, FileEntry,
-    PageCursor, PageRequest, PageResponse, PlaceholderState, RootId, SnapshotId,
+    DirTarget, EntryAttributes, EntryIdIssuer, EntryIdStability, EntryKind, EntryName, EntryRow,
+    FileEntry, PageCursor, PageRequest, PageResponse, PlaceholderState, RootId, SnapshotId,
 };
 use winds_core::diagnostics::DiagnosticContext;
 use winds_core::listing::ListingEngine;
@@ -52,6 +52,16 @@ fn fake_row(index: usize) -> EntryRow {
 
 impl DirectoryPort for FakeDirectoryPort {
     fn resolve_address(&self, _input: &str) -> Result<AddressLocation, DirectoryError> {
+        Err(DirectoryError::Paths(PathsError::InvalidAddress {
+            context: DiagnosticContext::new("fake-port"),
+        }))
+    }
+
+    fn resolve_child_directory(
+        &self,
+        _parent: &DirTarget,
+        _name: &str,
+    ) -> Result<AddressLocation, DirectoryError> {
         Err(DirectoryError::Paths(PathsError::InvalidAddress {
             context: DiagnosticContext::new("fake-port"),
         }))

@@ -12,7 +12,7 @@ use std::time::Instant;
 use gpui_kit::BackgroundExecutor;
 use winds_app::cancellation::CancelToken;
 use winds_app::ports::directory::{DirectoryError, DirectoryPort, PageObservation};
-use winds_core::contract::{DirectoryEnumerator, PageRequest, PageResponse};
+use winds_core::contract::{DirTarget, DirectoryEnumerator, PageRequest, PageResponse};
 use winds_core::listing::ListingEngine;
 use winds_core::paths::AddressLocation;
 
@@ -41,6 +41,16 @@ impl DirectoryPort for EngineDirectoryPort {
     fn resolve_address(&self, input: &str) -> Result<AddressLocation, DirectoryError> {
         self.engine
             .resolve_address(input, &self.home)
+            .map_err(DirectoryError::Paths)
+    }
+
+    fn resolve_child_directory(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<AddressLocation, DirectoryError> {
+        self.engine
+            .child_location(parent, name)
             .map_err(DirectoryError::Paths)
     }
 

@@ -4,17 +4,23 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
-    AnyElement, Div, Hsla, UniformListScrollHandle, div, point, prelude::*, px, uniform_list,
+    AnyElement, App, Div, Hsla, TestSupportExt, UniformListScrollHandle, Window, div, point,
+    prelude::*, px, uniform_list,
 };
 use winds_core::contract::{
     EntryAttributes, EntryIdIssuer, EntryKind, EntryName, EntryRow, FileEntry, PlaceholderState,
     RootId,
 };
+use winds_view_logic::keybinding::Modifiers as LogicalModifiers;
 use winds_view_logic::window::PageWindow;
 
 use super::i18n::Catalogs;
+use super::keys;
 use super::regions::{MODIFIED_COL_W, SIZE_COL_W, TYPE_COL_W};
 use super::theme::{Fonts, Palette, with_alpha_factor};
+
+/// Handler invoked when a visible row is clicked, carrying row index and logical modifiers.
+pub type RowClickHandler = Rc<dyn Fn(&(usize, LogicalModifiers), &mut Window, &mut App)>;
 
 /// Localized labels for the type column.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,7 +362,9 @@ pub fn render_list(
                 let row = fixture_entry_row(&rows, index, &issuer);
                 let enter = animations.enter_alpha(index, now, palette.motion_enter);
                 let selection = animations.selection_alpha(index, now, palette.motion_base);
-                render_entry_row(&row, enter, selection, &palette, &fonts, &labels)
+                render_entry_row(
+                    &row, enter, selection, false, &palette, &fonts, &labels, None,
+                )
             })
             .collect::<Vec<AnyElement>>()
     })
@@ -380,12 +388,16 @@ pub fn render_list(
 ///
 /// Only the visible range reaches the row closure; rows outside the loaded
 /// page render as fixed-height placeholders until scrolling requests their page.
+#[allow(clippy::too_many_arguments)]
 pub fn render_virtual_list(
     window: Rc<PageWindow>,
+    selected_rows: Rc<Vec<usize>>,
+    focused_row: Option<usize>,
     scroll: &UniformListScrollHandle,
     palette: &Palette,
     fonts: &Fonts,
     labels: &ListTypeLabels,
+    on_row_click: RowClickHandler,
 ) -> AnyElement {
     let palette = Rc::new(palette.clone());
     let fonts = Rc::new(fonts.clone());
@@ -394,7 +406,16 @@ pub fn render_virtual_list(
     uniform_list("file-list", window.total(), move |range, _, _| {
         range
             .map(|index| match window.row(index) {
-                Some(row) => render_entry_row(row, 1.0, 0.0, &palette, &fonts, &labels),
+                Some(row) => render_entry_row(
+                    row,
+                    1.0,
+                    f32::from(selected_rows.contains(&index)),
+                    focused_row == Some(index),
+                    &palette,
+                    &fonts,
+                    &labels,
+                    Some((index, &on_row_click)),
+                ),
                 None => placeholder_row(row_height),
             })
             .collect::<Vec<AnyElement>>()
@@ -413,15 +434,18 @@ fn placeholder_row(row_height: f32) -> AnyElement {
 }
 
 /// Renders one row. Only the visible range reaches this function.
+#[allow(clippy::too_many_arguments)]
 fn render_entry_row(
     row: &EntryRow,
     enter: f32,
     selection: f32,
+    focused: bool,
     palette: &Palette,
     fonts: &Fonts,
     labels: &ListTypeLabels,
+    click: Option<(usize, &RowClickHandler)>,
 ) -> AnyElement {
-    match row {
+    let element = match row {
         EntryRow::GroupHeader(header) => div()
             .h(px(palette.row_h))
             .w_full()
@@ -433,20 +457,35 @@ fn render_entry_row(
             .text_size(px(palette.fs_sm))
             .line_height(px(palette.lh_sm))
             .text_color(palette.fg_muted)
-            .child(header.label.clone())
-            .into_any_element(),
-        EntryRow::Data(entry) => render_file_row(entry, enter, selection, palette, fonts, labels),
+            .child(header.label.clone()),
+        EntryRow::Data(entry) => {
+            render_file_row(entry, enter, selection, focused, palette, fonts, labels)
+        }
+    };
+    if let Some((index, handler)) = click {
+        let handler = Rc::clone(handler);
+        return element
+            .id(("file-row", index))
+            .test_support()
+            .cursor_pointer()
+            .on_click(move |event, window, cx| {
+                let modifiers = keys::logical_modifiers(&event.modifiers());
+                handler(&(index, modifiers), window, cx);
+            })
+            .into_any_element();
     }
+    element.into_any_element()
 }
 
 fn render_file_row(
     entry: &FileEntry,
     enter: f32,
     selection: f32,
+    focused: bool,
     palette: &Palette,
     fonts: &Fonts,
     labels: &ListTypeLabels,
-) -> AnyElement {
+) -> Div {
     let is_dir = entry.kind == EntryKind::Directory;
     let glyph_color = if is_dir {
         with_alpha_factor(palette.accent, 0.8 * enter)
@@ -476,6 +515,9 @@ fn render_file_row(
         .text_size(px(palette.fs_sm))
         .line_height(px(palette.lh_sm))
         .text_color(with_alpha_factor(palette.fg, enter));
+    if focused {
+        row = row.border_l_2().border_color(palette.accent);
+    }
     if let Some(ui) = &fonts.ui {
         row = row.font_family(ui.clone());
     }
@@ -523,7 +565,6 @@ fn render_file_row(
         false,
     ))
     .child(fixed_column(SIZE_COL_W, muted_color, fonts, size, true))
-    .into_any_element()
 }
 
 fn fixed_column(width: f32, color: Hsla, fonts: &Fonts, text: String, right_aligned: bool) -> Div {

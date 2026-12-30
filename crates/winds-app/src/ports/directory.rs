@@ -2,7 +2,7 @@
 
 use thiserror::Error;
 
-use winds_core::contract::{PageRequest, PageResponse};
+use winds_core::contract::{DirTarget, PageRequest, PageResponse};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
 use winds_core::listing::ListingError;
 use winds_core::paths::{AddressLocation, PathsError};
@@ -35,6 +35,16 @@ pub trait DirectoryPort {
     /// Resolution is pure path logic in the host adapter; `input` is the raw
     /// text typed into the address bar and no path string leaves this port.
     fn resolve_address(&self, input: &str) -> Result<AddressLocation, DirectoryError>;
+
+    /// Resolves a child directory from its logical parent target and entry name.
+    ///
+    /// Callers pass only the parent target and the entry name shown in a page;
+    /// all path construction stays inside `winds-core`.
+    fn resolve_child_directory(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<AddressLocation, DirectoryError>;
 
     /// Returns one bounded page for `request`.
     ///
