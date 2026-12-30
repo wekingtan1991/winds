@@ -84,7 +84,9 @@ fn boundary_fixture_manifests_match_the_on_disk_walk() {
         assert!(text.contains(profile), "manifest names its own profile");
         let count = manifest_count(&text).expect("manifest carries a numeric count");
         assert!(count <= 500, "profile {profile} stays within the entry cap");
-        let data = fixture_dir(profile).expect("fixture dir exists").join("data");
+        let data = fixture_dir(profile)
+            .expect("fixture dir exists")
+            .join("data");
         let walked = walk_count(&data) as u64;
         assert_eq!(
             walked, count,
@@ -101,8 +103,18 @@ fn boundary_reserved_profile_lists_reserved_device_names() {
     let data = dir.join("data");
     let names = list_names(&data);
     let plain = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9", "CON.txt", "NUL.txt",
-        "com1.txt", "plain.txt",
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        "COM1",
+        "COM9",
+        "LPT1",
+        "LPT9",
+        "CON.txt",
+        "NUL.txt",
+        "com1.txt",
+        "plain.txt",
     ];
     for name in plain {
         assert!(
@@ -173,7 +185,16 @@ fn boundary_unicode_profile_keeps_nfc_nfd_and_surrogate_names() {
     let ext_b = "\u{20000}.txt";
     let emoji = "\u{1f600}.txt";
     let emoji_dir = "\u{1f601}";
-    for name in [nfc, nfd, ext_b, emoji, " head.txt", "tail.txt ", "dot.txt.", "dots.txt.."] {
+    for name in [
+        nfc,
+        nfd,
+        ext_b,
+        emoji,
+        " head.txt",
+        "tail.txt ",
+        "dot.txt.",
+        "dots.txt..",
+    ] {
         assert!(
             names.iter().any(|listed| listed == name),
             "unicode fixture lists {name:?}"
@@ -207,7 +228,10 @@ fn boundary_content_profile_carries_real_text_bodies() {
     let empty = fs::read(extended_io_path(&data.join("empty.txt"))).expect("empty.txt is real");
     assert!(empty.is_empty(), "empty.txt stays zero bytes");
     let utf16 = fs::read(extended_io_path(&data.join("utf16.txt"))).expect("utf16.txt is real");
-    assert!(utf16.starts_with(&[0xFF, 0xFE]), "utf16.txt opens with a LE BOM");
+    assert!(
+        utf16.starts_with(&[0xFF, 0xFE]),
+        "utf16.txt opens with a LE BOM"
+    );
     let bom = fs::read(extended_io_path(&data.join("bom-utf8.txt"))).expect("bom-utf8.txt is real");
     assert!(
         bom.starts_with(&[0xEF, 0xBB, 0xBF]),
