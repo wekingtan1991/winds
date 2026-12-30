@@ -2,14 +2,18 @@
 //! engine (WND-57): real temporary directories, undo integration, and
 //! redacted user-visible errors.
 
+use std::cell::{Cell, RefCell};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use tempfile::tempdir;
 use winds_core::contract::{DirTarget, RootId};
-use winds_core::diagnostics::{MessageKey, UserFacingError};
-use winds_core::operations::{FileOperationsEngine, OperationsError};
-use winds_core::paths::{PathEngine, RootKind};
+use winds_core::diagnostics::{DiagnosticContext, MessageKey, UserFacingError};
+use winds_core::operations::{
+    FileOperationsEngine, MediaKind, MediaProbe, OperationsError, RecycleBinSink,
+};
+use winds_core::paths::{PathEngine, PathsError, RootKind};
 use winds_core::undo::{
     ConflictNameTemplate, RecordOutcome, RecycleBin, RecycleEntry, UndoContext, UndoError,
     UndoOperation, UndoScope,
@@ -419,4 +423,262 @@ fn created_entry_outcomes_carry_the_transaction_without_paths_in_display() {
         "display output must not contain the path or the rejected name: {visible}",
     );
     let _ = outcome_id;
+}
+
+/// Medium probe double: every entry reports the configured medium.
+struct ConstantMediumProbe(MediaKind);
+
+impl MediaProbe for ConstantMediumProbe {
+    fn classify(&self, _path: &Path) -> Result<MediaKind, PathsError> {
+        Ok(self.0)
+    }
+}
+
+/// Recycle-bin capability double backed by a real temporary directory.
+///
+/// `recycle` renames the entry into the bin directory; `purge` removes it
+/// outright and records the path. The same struct implements the restore
+/// direction so undo round-trips stay end-to-end, mirroring the
+/// `TempRecycleBin` stub in the undo tests.
+struct TempRecycleSink {
+    bin_dir: PathBuf,
+    purged: RefCell<Vec<PathBuf>>,
+    next_token: Cell<u32>,
+}
+
+impl TempRecycleSink {
+    fn new(root: &Path) -> Self {
+        let bin_dir = root.join("bin");
+        fs::create_dir(&bin_dir).expect("bin directory is created");
+        Self {
+            bin_dir,
+            purged: RefCell::new(Vec::new()),
+            next_token: Cell::new(1),
+        }
+    }
+
+    fn purged_paths(&self) -> Vec<PathBuf> {
+        self.purged.borrow().clone()
+    }
+}
+
+impl RecycleBinSink for TempRecycleSink {
+    fn recycle(&self, path: &Path) -> Result<RecycleEntry, io::Error> {
+        if fs::symlink_metadata(path).is_err() {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        let token = format!("bin-{}", self.next_token.get());
+        self.next_token.set(self.next_token.get() + 1);
+        fs::rename(path, self.bin_dir.join(&token))?;
+        Ok(RecycleEntry::new(token))
+    }
+
+    fn purge(&self, path: &Path) -> Result<(), io::Error> {
+        if fs::symlink_metadata(path).is_err() {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        fs::remove_file(path)?;
+        self.purged.borrow_mut().push(path.to_path_buf());
+        Ok(())
+    }
+}
+
+impl RecycleBin for TempRecycleSink {
+    fn restore(&self, entry: &RecycleEntry, target: &Path) -> Result<(), UndoError> {
+        let stored = self.bin_dir.join(entry.token());
+        if fs::symlink_metadata(&stored).is_err() {
+            return Err(UndoError::EntryUnavailable {
+                context: DiagnosticContext::with_path("restore_recycle_entry", target),
+            });
+        }
+        fs::rename(&stored, target).map_err(|source| UndoError::RollbackFailed {
+            context: DiagnosticContext::with_path("restore_recycle_entry", target),
+            source,
+        })
+    }
+}
+
+#[test]
+fn delete_on_fixed_medium_recycles_and_undo_restores() {
+    let dir = tempdir().expect("temporary directory");
+    let original = dir.path().join("资料.txt");
+    fs::write(&original, "正文内容").expect("file is written");
+    let (paths, root) = engine_with_root(dir.path());
+    let sink = TempRecycleSink::new(dir.path());
+    let probe = ConstantMediumProbe(MediaKind::Fixed);
+    let engine = FileOperationsEngine::new(&paths)
+        .with_media_probe(&probe)
+        .with_recycle_sink(&sink);
+    let target = entry_target(&paths, &root, "资料.txt");
+
+    let deleted = engine
+        .delete(&target, false)
+        .expect("fixed delete recycles");
+    assert!(!original.exists(), "the entry left the folder");
+    assert_eq!(sink.purged_paths().len(), 0, "fixed medium never purges");
+    let binned = fs::read_dir(&sink.bin_dir)
+        .expect("bin is readable")
+        .count();
+    assert_eq!(binned, 1, "the entry sits in the bin");
+
+    let deleted_id = deleted.entry_id().clone();
+    let transaction = deleted.into_transaction();
+    assert_eq!(transaction.operation(), UndoOperation::Delete);
+    let mut scope = UndoScope::new();
+    assert_eq!(scope.push(transaction), RecordOutcome::Recorded);
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&sink, &template);
+    let outcome = scope.undo(&context).expect("undo runs");
+    assert_eq!(outcome.operation(), UndoOperation::Delete);
+    assert_eq!(outcome.rolled_back(), &[deleted_id]);
+    assert_eq!(
+        fs::read_to_string(&original).expect("the entry is restored"),
+        "正文内容",
+    );
+}
+
+#[test]
+fn delete_without_confirmation_on_removable_medium_is_refused() {
+    let dir = tempdir().expect("temporary directory");
+    let original = dir.path().join("资料.txt");
+    fs::write(&original, "正文内容").expect("file is written");
+    let (paths, root) = engine_with_root(dir.path());
+    let sink = TempRecycleSink::new(dir.path());
+    let probe = ConstantMediumProbe(MediaKind::Removable);
+    let engine = FileOperationsEngine::new(&paths)
+        .with_media_probe(&probe)
+        .with_recycle_sink(&sink);
+    let target = entry_target(&paths, &root, "资料.txt");
+
+    let error = engine
+        .delete(&target, false)
+        .expect_err("removable deletes need the irreversible confirmation");
+    assert!(matches!(error, OperationsError::Irreversible { .. }));
+    assert_eq!(error.message_key(), MessageKey::OPERATIONS_IRREVERSIBLE);
+    let visible = error.to_string();
+    assert!(
+        !visible.contains(dir.path().to_string_lossy().as_ref()),
+        "display output must not contain the path: {visible}",
+    );
+    assert!(original.is_file(), "refusal keeps the entry");
+    assert_eq!(sink.purged_paths().len(), 0, "refusal never purges");
+}
+
+#[test]
+fn confirmed_permanent_delete_purges_without_undo_step() {
+    let dir = tempdir().expect("temporary directory");
+    let original = dir.path().join("资料.txt");
+    fs::write(&original, "正文内容").expect("file is written");
+    let (paths, root) = engine_with_root(dir.path());
+    let sink = TempRecycleSink::new(dir.path());
+    let probe = ConstantMediumProbe(MediaKind::Network);
+    let engine = FileOperationsEngine::new(&paths)
+        .with_media_probe(&probe)
+        .with_recycle_sink(&sink);
+    let target = entry_target(&paths, &root, "资料.txt");
+
+    let deleted = engine
+        .delete(&target, true)
+        .expect("confirmed delete purges");
+    assert!(!original.exists(), "the entry is gone for good");
+    assert_eq!(
+        sink.purged_paths(),
+        vec![dir.path().join("资料.txt")],
+        "network medium purges instead of recycling",
+    );
+    assert!(
+        deleted.into_transaction().is_empty(),
+        "permanent deletes carry no undo step",
+    );
+}
+
+#[test]
+fn unknown_medium_without_probe_takes_the_irreversible_path() {
+    let dir = tempdir().expect("temporary directory");
+    let original = dir.path().join("资料.txt");
+    fs::write(&original, "正文内容").expect("file is written");
+    let (paths, root) = engine_with_root(dir.path());
+    let sink = TempRecycleSink::new(dir.path());
+    // No media probe injected: the conservative default is an unknown medium.
+    let engine = FileOperationsEngine::new(&paths).with_recycle_sink(&sink);
+    let target = entry_target(&paths, &root, "资料.txt");
+
+    let refused = engine
+        .delete(&target, false)
+        .expect_err("unknown medium needs the irreversible confirmation");
+    assert!(matches!(refused, OperationsError::Irreversible { .. }));
+    assert!(original.is_file(), "refusal keeps the entry");
+
+    let deleted = engine
+        .delete(&target, true)
+        .expect("confirmed delete purges");
+    assert!(!original.exists());
+    assert_eq!(sink.purged_paths().len(), 1);
+    assert!(deleted.into_transaction().is_empty());
+}
+
+#[test]
+fn delete_without_injected_sink_is_refused_as_unavailable() {
+    let dir = tempdir().expect("temporary directory");
+    let original = dir.path().join("资料.txt");
+    fs::write(&original, "正文内容").expect("file is written");
+    let (paths, root) = engine_with_root(dir.path());
+    let probe = ConstantMediumProbe(MediaKind::Fixed);
+    let engine = FileOperationsEngine::new(&paths).with_media_probe(&probe);
+    let target = entry_target(&paths, &root, "资料.txt");
+
+    let error = engine
+        .delete(&target, false)
+        .expect_err("deletes need the injected recycle-bin capability");
+    assert!(matches!(
+        error,
+        OperationsError::CapabilityUnavailable { .. }
+    ));
+    assert_eq!(
+        error.message_key(),
+        MessageKey::OPERATIONS_CAPABILITY_UNAVAILABLE,
+    );
+    assert!(original.is_file(), "refusal keeps the entry");
+}
+
+#[test]
+fn deleting_a_missing_entry_fails_and_stays_redacted() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let sink = TempRecycleSink::new(dir.path());
+    let probe = ConstantMediumProbe(MediaKind::Fixed);
+    let engine = FileOperationsEngine::new(&paths)
+        .with_media_probe(&probe)
+        .with_recycle_sink(&sink);
+    let target = entry_target(&paths, &root, "不在.txt");
+
+    let error = engine
+        .delete(&target, false)
+        .expect_err("missing entries fail");
+    assert!(matches!(error, OperationsError::DeleteFailed { .. }));
+    assert_eq!(error.message_key(), MessageKey::OPERATIONS_DELETE_FAILED);
+    let visible = error.to_string();
+    assert!(
+        !visible.contains(dir.path().to_string_lossy().as_ref()),
+        "display output must not contain the path: {visible}",
+    );
+}
+
+#[test]
+fn deleting_the_registered_root_is_rejected() {
+    let dir = tempdir().expect("temporary directory");
+    fs::write(dir.path().join("根内.txt"), "内容").expect("file is written");
+    let (paths, root) = engine_with_root(dir.path());
+    let sink = TempRecycleSink::new(dir.path());
+    let probe = ConstantMediumProbe(MediaKind::Fixed);
+    let engine = FileOperationsEngine::new(&paths)
+        .with_media_probe(&probe)
+        .with_recycle_sink(&sink);
+    let root_target = parent_target(&paths, &root);
+
+    let error = engine
+        .delete(&root_target, true)
+        .expect_err("the registered root is not deletable");
+    assert!(matches!(error, OperationsError::Conflict { .. }));
+    assert!(dir.path().join("根内.txt").is_file());
 }
