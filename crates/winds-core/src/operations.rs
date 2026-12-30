@@ -13,6 +13,7 @@
 //! delete without pretending to be atomic, and copy products stay outside
 //! the undo stack (ADR-0004).
 
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -113,15 +114,14 @@ pub enum OperationsError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
-    /// Copying a folder needs progress and cancellation support that lands
-    /// with the conflict/progress operations ticket.
-    #[error("copying a folder is not supported yet")]
-    FolderCopyUnsupported {
+    /// The transfer was cancelled; output produced so far has been removed.
+    #[error("the operation was cancelled")]
+    Cancelled {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
-    /// Moving a folder across volumes needs the same recursive transfer as a
-    /// folder copy and is refused until that support lands.
+    /// Moving a folder across volumes needs a recursive rollback that lands
+    /// with the recursive-transfer ticket and is refused meanwhile.
     #[error("moving a folder across volumes is not supported yet")]
     FolderCrossVolume {
         /// Internal diagnosis context.
@@ -193,7 +193,7 @@ impl UserFacingError for OperationsError {
             Self::InvalidTarget { .. } => MessageKey::OPERATIONS_INVALID_TARGET,
             Self::Irreversible { .. } => MessageKey::OPERATIONS_IRREVERSIBLE,
             Self::CapabilityUnavailable { .. } => MessageKey::OPERATIONS_CAPABILITY_UNAVAILABLE,
-            Self::FolderCopyUnsupported { .. } => MessageKey::OPERATIONS_FOLDER_COPY_UNSUPPORTED,
+            Self::Cancelled { .. } => MessageKey::OPERATIONS_CANCELLED,
             Self::FolderCrossVolume { .. } => MessageKey::OPERATIONS_FOLDER_CROSS_VOLUME,
         }
     }
@@ -213,7 +213,7 @@ impl DiagnosedError for OperationsError {
             | Self::InvalidTarget { context }
             | Self::Irreversible { context }
             | Self::CapabilityUnavailable { context }
-            | Self::FolderCopyUnsupported { context }
+            | Self::Cancelled { context }
             | Self::FolderCrossVolume { context } => context,
         }
     }
@@ -279,6 +279,35 @@ pub enum PasteIntent {
     Copy,
     /// Move the entry (the paste of a cut); undoable through the moved step.
     Move,
+}
+
+/// How a paste resolves an occupied destination name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollisionPolicy {
+    /// Fail with [`OperationsError::Conflict`] when the name is taken.
+    Refuse,
+    /// Pick the smallest free `{stem} ({n}){ext}` suffix starting at 2. The
+    /// suffix is locale-independent so results stay predictable.
+    AutoRename,
+}
+
+/// Progress snapshot of a running transfer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TransferProgress {
+    /// Entries (files and folders) the transfer will produce in total.
+    pub entries_total: u64,
+    /// Entries produced so far.
+    pub entries_done: u64,
+    /// File bytes the transfer will copy in total.
+    pub bytes_total: u64,
+    /// File bytes copied so far.
+    pub bytes_done: u64,
+}
+
+/// Receives progress snapshots during a transfer.
+pub trait TransferObserver {
+    /// Called after each produced entry with the cumulative snapshot.
+    fn on_progress(&self, progress: TransferProgress);
 }
 
 /// Result of one paste transfer: the logical identity at the destination, the
@@ -602,11 +631,45 @@ impl<'a> FileOperationsEngine<'a> {
         dest_parent: &DirTarget,
         intent: PasteIntent,
     ) -> Result<TransferredEntry, OperationsError> {
+        self.transfer_with(
+            source,
+            dest_parent,
+            intent,
+            CollisionPolicy::Refuse,
+            None,
+            &|| false,
+        )
+    }
+
+    /// [`Self::transfer`] with a collision policy, progress reporting, and
+    /// cooperative cancellation.
+    ///
+    /// [`CollisionPolicy::AutoRename`] resolves an occupied destination by
+    /// picking the smallest free `{stem} ({n}){ext}` suffix; copying an entry
+    /// onto its own path stays a collision under both policies. Cancellation
+    /// is checked before each produced entry and once after the last one; a
+    /// cancelled folder copy removes the entries it created (best effort) and
+    /// fails with [`OperationsError::Cancelled`]. A single `fs::copy` call
+    /// cannot be interrupted mid-file, so one large file delays cancellation
+    /// until it completes. Progress is reported after each entry; a single
+    /// file reports one entry pair.
+    pub fn transfer_with(
+        &self,
+        source: &DirTarget,
+        dest_parent: &DirTarget,
+        intent: PasteIntent,
+        collision: CollisionPolicy,
+        observer: Option<&dyn TransferObserver>,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<TransferredEntry, OperationsError> {
         const OPERATION: &str = "transfer";
         let source = self
             .paths
             .resolve_dir_target(source, PathIntent::ModifyEntry)?;
         let dest = self.resolve_parent(dest_parent)?;
+        if (is_cancelled)() {
+            return Err(cancelled_error(OPERATION, source.absolute()));
+        }
         if source.relative().as_os_str().is_empty() {
             // The registered root itself is not a transferable entry.
             return Err(conflict(OPERATION, source.absolute()));
@@ -616,10 +679,10 @@ impl<'a> FileOperationsEngine<'a> {
             .file_name()
             .ok_or_else(|| conflict(OPERATION, source.absolute()))?
             .to_owned();
-        let entry_name = EntryName::new(entry_os_name.to_string_lossy().as_ref())
+        let mut final_name = EntryName::new(entry_os_name.to_string_lossy().as_ref())
             .ok_or_else(|| conflict(OPERATION, source.absolute()))?;
         let from_absolute = source.absolute().to_path_buf();
-        let to_absolute = dest.absolute.join(&entry_os_name);
+        let mut to_absolute = dest.absolute.join(&entry_os_name);
         let is_directory = match fs::symlink_metadata(extended_io_path(&from_absolute)) {
             Ok(metadata) => metadata.is_dir(),
             Err(_) => {
@@ -628,12 +691,6 @@ impl<'a> FileOperationsEngine<'a> {
                 });
             }
         };
-        if intent == PasteIntent::Copy && is_directory {
-            // Folder copies need progress and cancellation (conflict/progress ticket).
-            return Err(OperationsError::FolderCopyUnsupported {
-                context: DiagnosticContext::with_path(OPERATION, &from_absolute),
-            });
-        }
         if to_absolute == from_absolute {
             if intent == PasteIntent::Copy {
                 return Err(conflict(OPERATION, &to_absolute));
@@ -643,36 +700,82 @@ impl<'a> FileOperationsEngine<'a> {
                 .make_entry_id(source.root_id(), source.relative())?;
             return Ok(TransferredEntry {
                 entry_id,
-                name: entry_name,
+                name: final_name,
                 transaction: Transaction::complete(UndoOperation::Move, Vec::new()),
             });
         }
         if io_entry_exists(&to_absolute) {
-            return Err(conflict(OPERATION, &to_absolute));
+            match collision {
+                CollisionPolicy::Refuse => return Err(conflict(OPERATION, &to_absolute)),
+                CollisionPolicy::AutoRename => {
+                    let (candidate_path, candidate_name) =
+                        auto_rename_candidate(&dest.absolute, &entry_os_name, OPERATION)?;
+                    to_absolute = candidate_path;
+                    final_name = candidate_name;
+                }
+            }
         }
-        let new_relative = dest.relative.join(&entry_os_name);
+        let new_relative = dest
+            .relative
+            .join(to_absolute.file_name().expect("candidate has a file name"));
         match intent {
             PasteIntent::Copy => {
-                fs::copy(
-                    extended_io_path(&from_absolute),
-                    extended_io_path(&to_absolute),
-                )
-                .map_err(|err| copy_error(OPERATION, &to_absolute, err))?;
+                let transaction = if is_directory {
+                    self.copy_tree(
+                        &from_absolute,
+                        &to_absolute,
+                        observer,
+                        is_cancelled,
+                        OPERATION,
+                    )?;
+                    Transaction::complete(UndoOperation::Copy, Vec::new())
+                } else {
+                    let bytes_total = fs::symlink_metadata(extended_io_path(&from_absolute))
+                        .map(|metadata| metadata.len())
+                        .unwrap_or(0);
+                    report_progress(
+                        observer,
+                        TransferProgress {
+                            entries_total: 1,
+                            entries_done: 0,
+                            bytes_total,
+                            bytes_done: 0,
+                        },
+                    );
+                    let copied = fs::copy(
+                        extended_io_path(&from_absolute),
+                        extended_io_path(&to_absolute),
+                    )
+                    .map_err(|err| copy_error(OPERATION, &to_absolute, err))?;
+                    if (is_cancelled)() {
+                        let _ = fs::remove_file(extended_io_path(&to_absolute));
+                        return Err(cancelled_error(OPERATION, &to_absolute));
+                    }
+                    report_progress(
+                        observer,
+                        TransferProgress {
+                            entries_total: 1,
+                            entries_done: 1,
+                            bytes_total,
+                            bytes_done: copied,
+                        },
+                    );
+                    // ADR-0004: undo of copy products is deferred; the empty
+                    // transaction is a tag only and never enters the stack.
+                    Transaction::complete(UndoOperation::Copy, Vec::new())
+                };
                 let entry_id = self.paths.make_entry_id(&dest.root_id, &new_relative)?;
-                // ADR-0004: undo of copy products is deferred; the empty
-                // transaction is a tag only and never enters the undo stack.
-                let transaction = Transaction::complete(UndoOperation::Copy, Vec::new());
                 Ok(TransferredEntry {
                     entry_id,
-                    name: entry_name,
+                    name: final_name,
                     transaction,
                 })
             }
             PasteIntent::Move => {
                 if is_directory {
                     // Folder renames within one volume commit directly; a
-                    // cross-volume folder move needs the same recursive
-                    // transfer as a folder copy and is refused here.
+                    // cross-volume folder move needs a recursive rollback and
+                    // is refused until that ticket lands.
                     fs::rename(
                         extended_io_path(&from_absolute),
                         extended_io_path(&to_absolute),
@@ -701,11 +804,61 @@ impl<'a> FileOperationsEngine<'a> {
                 );
                 Ok(TransferredEntry {
                     entry_id,
-                    name: entry_name,
+                    name: final_name,
                     transaction,
                 })
             }
         }
+    }
+
+    /// Recursively copies the folder at `source` to the fresh folder at
+    /// `dest`, reporting entry-granular progress and honouring cancellation
+    /// between entries. A cancelled copy removes what it created.
+    fn copy_tree(
+        &self,
+        source: &Path,
+        dest: &Path,
+        observer: Option<&dyn TransferObserver>,
+        is_cancelled: &dyn Fn() -> bool,
+        operation: &'static str,
+    ) -> Result<(), OperationsError> {
+        let plan = plan_copy_tree(source, dest, operation)?;
+        let mut progress = TransferProgress {
+            entries_total: plan.len() as u64,
+            entries_done: 0,
+            bytes_total: plan.iter().map(|entry| entry.size).sum(),
+            bytes_done: 0,
+        };
+        let mut created: Vec<(PathBuf, bool)> = Vec::new();
+        if (is_cancelled)() {
+            return Err(cancelled_error(operation, dest));
+        }
+        for planned in &plan {
+            if (is_cancelled)() {
+                remove_created(&created);
+                return Err(cancelled_error(operation, dest));
+            }
+            if planned.is_dir {
+                fs::create_dir(extended_io_path(&planned.dest))
+                    .map_err(|err| copy_error(operation, &planned.dest, err))?;
+                created.push((planned.dest.clone(), true));
+            } else {
+                let copied = fs::copy(
+                    extended_io_path(&planned.source),
+                    extended_io_path(&planned.dest),
+                )
+                .map_err(|err| copy_error(operation, &planned.dest, err))?;
+                created.push((planned.dest.clone(), false));
+                progress.bytes_done += copied;
+            }
+            progress.entries_done += 1;
+            report_progress(observer, progress);
+        }
+        if (is_cancelled)() {
+            remove_created(&created);
+            return Err(cancelled_error(operation, dest));
+        }
+        Ok(())
     }
 
     fn resolve_parent(&self, parent: &DirTarget) -> Result<ParentTarget, OperationsError> {
@@ -795,4 +948,116 @@ fn conflict(operation: &'static str, path: &Path) -> OperationsError {
 
 fn io_entry_exists(path: &Path) -> bool {
     fs::symlink_metadata(extended_io_path(path)).is_ok()
+}
+
+fn cancelled_error(operation: &'static str, path: &Path) -> OperationsError {
+    OperationsError::Cancelled {
+        context: DiagnosticContext::with_path(operation, path),
+    }
+}
+
+fn report_progress(observer: Option<&dyn TransferObserver>, progress: TransferProgress) {
+    if let Some(observer) = observer {
+        observer.on_progress(progress);
+    }
+}
+
+/// One planned entry of a folder copy, parents before children so a reverse
+/// pass removes the tree bottom-up.
+struct PlannedEntry {
+    source: PathBuf,
+    dest: PathBuf,
+    size: u64,
+    is_dir: bool,
+}
+
+/// Plans the copy of `source` into the fresh folder `dest` breadth-first.
+///
+/// The destination is a fresh folder, so planned names never collide among
+/// themselves; unreadable or vanished inner entries fail the copy.
+fn plan_copy_tree(
+    source: &Path,
+    dest: &Path,
+    operation: &'static str,
+) -> Result<Vec<PlannedEntry>, OperationsError> {
+    let mut plan = Vec::new();
+    let mut queue = VecDeque::new();
+    let root_metadata = fs::symlink_metadata(extended_io_path(source))
+        .map_err(|err| copy_error(operation, source, err))?;
+    plan.push(PlannedEntry {
+        source: source.to_path_buf(),
+        dest: dest.to_path_buf(),
+        size: 0,
+        is_dir: root_metadata.is_dir(),
+    });
+    queue.push_back((source.to_path_buf(), dest.to_path_buf()));
+    while let Some((src_dir, dst_dir)) = queue.pop_front() {
+        let reader = fs::read_dir(extended_io_path(&src_dir))
+            .map_err(|err| copy_error(operation, &src_dir, err))?;
+        for item in reader {
+            let item = item.map_err(|err| copy_error(operation, &src_dir, err))?;
+            let metadata = item
+                .metadata()
+                .map_err(|err| copy_error(operation, &src_dir, err))?;
+            let child_source = item.path();
+            let child_name = item.file_name();
+            let child_dest = dst_dir.join(&child_name);
+            let is_dir = metadata.is_dir();
+            plan.push(PlannedEntry {
+                source: child_source.clone(),
+                dest: child_dest.clone(),
+                size: if is_dir { 0 } else { metadata.len() },
+                is_dir,
+            });
+            if is_dir {
+                queue.push_back((child_source, child_dest));
+            }
+        }
+    }
+    Ok(plan)
+}
+
+/// Removes entries this transfer created, children before parents; failures
+/// are ignored (best effort on entries an external process may hold open).
+fn remove_created(created: &[(PathBuf, bool)]) {
+    for (path, is_dir) in created.iter().rev() {
+        let result = if *is_dir {
+            fs::remove_dir(extended_io_path(path))
+        } else {
+            fs::remove_file(extended_io_path(path))
+        };
+        let _ = result;
+    }
+}
+
+/// Picks the smallest free `{stem} ({n}){ext}` name next to an occupied one,
+/// starting at 2 and bounded so the search stays predictable. The stem keeps
+/// everything before the last dot; a leading-dot name is treated as one stem
+/// without an extension.
+fn auto_rename_candidate(
+    dest_dir: &Path,
+    original: &OsStr,
+    operation: &'static str,
+) -> Result<(PathBuf, EntryName), OperationsError> {
+    let text = original.to_string_lossy();
+    let (stem, extension) = match text.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
+        _ => (text.as_ref(), None),
+    };
+    for n in 2..=10_000u32 {
+        let candidate = match extension {
+            Some(extension) => format!("{stem} ({n}).{extension}"),
+            None => format!("{stem} ({n})"),
+        };
+        let candidate_path = dest_dir.join(OsStr::new(&candidate));
+        if io_entry_exists(&candidate_path) {
+            continue;
+        }
+        if validate_new_entry_name(OsStr::new(&candidate)).is_err() {
+            continue;
+        }
+        let name = EntryName::new(&candidate).expect("a validated candidate satisfies EntryName");
+        return Ok((candidate_path, name));
+    }
+    Err(conflict(operation, dest_dir))
 }

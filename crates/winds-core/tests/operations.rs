@@ -11,7 +11,8 @@ use tempfile::tempdir;
 use winds_core::contract::{DirTarget, RootId};
 use winds_core::diagnostics::{DiagnosticContext, MessageKey, UserFacingError};
 use winds_core::operations::{
-    FileOperationsEngine, MediaKind, MediaProbe, OperationsError, PasteIntent, RecycleBinSink,
+    CollisionPolicy, FileOperationsEngine, MediaKind, MediaProbe, OperationsError, PasteIntent,
+    RecycleBinSink, TransferObserver, TransferProgress,
 };
 use winds_core::paths::{PathEngine, PathsError, RootKind};
 use winds_core::undo::{
@@ -833,30 +834,58 @@ fn moving_a_folder_within_one_volume_renames() {
 }
 
 #[test]
-fn copying_a_folder_is_refused_until_progress_support() {
+fn copying_a_folder_copies_the_tree_with_progress() {
     let dir = tempdir().expect("temporary directory");
-    let (paths, root) = transfer_fixture(dir.path());
+    let (paths, root) = engine_with_root(dir.path());
+    let source_root = dir.path().join("归档");
+    let dest_parent_dir = dir.path().join("目标");
+    fs::create_dir(&source_root).expect("source folder is created");
+    fs::create_dir(&dest_parent_dir).expect("destination folder is created");
+    fs::write(source_root.join("内文.txt"), "内文内容").expect("inner file written");
+    fs::create_dir(source_root.join("嵌套")).expect("nested folder created");
+    fs::write(source_root.join("嵌套").join("深层.txt"), "深层内容").expect("deep file written");
     let engine = FileOperationsEngine::new(&paths);
     let source = entry_target(&paths, &root, "归档");
-    let dest_parent = entry_target(&paths, &root, "");
+    let dest_parent = entry_target(&paths, &root, "目标");
 
-    let error = engine
-        .transfer(&source, &dest_parent, PasteIntent::Copy)
-        .expect_err("folder copies need progress support");
-    assert!(matches!(
-        error,
-        OperationsError::FolderCopyUnsupported { .. }
-    ));
+    let plain = ProgressRecorder::new();
+    let copied = engine
+        .transfer_with(
+            &source,
+            &dest_parent,
+            PasteIntent::Copy,
+            CollisionPolicy::Refuse,
+            Some(&plain),
+            &|| false,
+        )
+        .expect("the folder copy commits");
+    let copy_root = dest_parent_dir.join("归档");
+    assert_eq!(copied.name().as_str(), "归档");
     assert_eq!(
-        error.message_key(),
-        MessageKey::OPERATIONS_FOLDER_COPY_UNSUPPORTED,
+        fs::read_to_string(copy_root.join("内文.txt")).expect("inner copy exists"),
+        "内文内容",
     );
-    let visible = error.to_string();
+    assert_eq!(
+        fs::read_to_string(copy_root.join("嵌套").join("深层.txt")).expect("deep copy exists"),
+        "深层内容",
+    );
     assert!(
-        !visible.contains(dir.path().to_string_lossy().as_ref()),
-        "display output must not contain the path: {visible}",
+        source_root.join("内文.txt").is_file(),
+        "the source stays in place"
     );
-    assert!(dir.path().join("归档").is_dir(), "refusal keeps the folder");
+    let snapshots = plain.snapshots();
+    let last = snapshots.last().expect("progress snapshots exist");
+    assert_eq!(
+        last.entries_total, 4,
+        "root plus inner folder plus two files"
+    );
+    assert_eq!(last.entries_done, 4);
+    let transaction = copied.into_transaction();
+    assert_eq!(transaction.operation(), UndoOperation::Copy);
+    assert!(
+        transaction.is_empty(),
+        "copy products stay out of the undo stack"
+    );
 }
 
 #[cfg(windows)]
@@ -944,5 +973,251 @@ fn moving_a_folder_across_volumes_is_refused() {
     assert!(
         source_dir.path().join("归档").is_dir(),
         "refusal keeps the folder"
+    );
+}
+
+/// Records progress snapshots; flips its own cancel flag after the first
+/// snapshot so the transfer is cancelled between entries deterministically.
+struct CancelAfterFirstObserver {
+    snapshots: RefCell<Vec<TransferProgress>>,
+    cancel_after_first: Cell<bool>,
+}
+
+impl CancelAfterFirstObserver {
+    fn new() -> Self {
+        Self {
+            snapshots: RefCell::new(Vec::new()),
+            cancel_after_first: Cell::new(false),
+        }
+    }
+}
+
+impl TransferObserver for CancelAfterFirstObserver {
+    fn on_progress(&self, progress: TransferProgress) {
+        let count = {
+            let mut snapshots = self.snapshots.borrow_mut();
+            snapshots.push(progress);
+            snapshots.len()
+        };
+        if count == 1 {
+            self.cancel_after_first.set(true);
+        }
+    }
+}
+
+/// Plain progress recorder without cancellation side effects.
+struct ProgressRecorder {
+    snapshots: RefCell<Vec<TransferProgress>>,
+}
+
+impl ProgressRecorder {
+    fn new() -> Self {
+        Self {
+            snapshots: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn snapshots(&self) -> Vec<TransferProgress> {
+        self.snapshots.borrow().clone()
+    }
+}
+
+impl TransferObserver for ProgressRecorder {
+    fn on_progress(&self, progress: TransferProgress) {
+        self.snapshots.borrow_mut().push(progress);
+    }
+}
+
+#[test]
+fn auto_rename_picks_the_smallest_free_numbered_suffix() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    fs::write(dir.path().join("归档").join("资料.txt"), "占位").expect("occupant written");
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &root, "资料.txt");
+    let dest = entry_target(&paths, &root, "归档");
+
+    let copied = engine
+        .transfer_with(
+            &source,
+            &dest,
+            PasteIntent::Copy,
+            CollisionPolicy::AutoRename,
+            None,
+            &|| false,
+        )
+        .expect("auto-rename resolves the collision");
+    assert_eq!(copied.name().as_str(), "资料 (2).txt");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("归档").join("资料 (2).txt")).expect("the copy exists"),
+        "正文内容",
+    );
+    assert!(
+        dir.path().join("资料.txt").is_file(),
+        "the source stays in place",
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("归档").join("资料.txt")).expect("occupant intact"),
+        "占位",
+        "the occupant is never replaced",
+    );
+}
+
+#[test]
+fn auto_rename_sequence_skips_taken_suffixes() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    let archive = dir.path().join("归档");
+    fs::write(archive.join("资料.txt"), "占位一").expect("occupant written");
+    fs::write(archive.join("资料 (2).txt"), "占位二").expect("suffix written");
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &root, "资料.txt");
+    let dest = entry_target(&paths, &root, "归档");
+
+    let copied = engine
+        .transfer_with(
+            &source,
+            &dest,
+            PasteIntent::Move,
+            CollisionPolicy::AutoRename,
+            None,
+            &|| false,
+        )
+        .expect("auto-rename skips taken suffixes");
+    assert_eq!(copied.name().as_str(), "资料 (3).txt");
+    assert!(
+        !dir.path().join("资料.txt").exists(),
+        "the move took the source away",
+    );
+    assert_eq!(
+        fs::read_to_string(archive.join("资料 (3).txt")).expect("the moved entry exists"),
+        "正文内容",
+    );
+}
+
+#[test]
+fn scenario_case_notifications_report_progress_and_cancel() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let source_root = dir.path().join("源夹");
+    fs::create_dir(&source_root).expect("source folder is created");
+    for i in 0..6 {
+        fs::write(source_root.join(format!("文件{i}.txt")), "内容").expect("file written");
+    }
+    let engine = FileOperationsEngine::new(&paths);
+    fs::create_dir(dir.path().join("目标")).expect("destination folder is created");
+    let source = entry_target(&paths, &root, "源夹");
+    let dest_parent = entry_target(&paths, &root, "目标");
+
+    // Cancel fires between entries, right after the first progress snapshot.
+    let recorder = CancelAfterFirstObserver::new();
+    let error = engine
+        .transfer_with(
+            &source,
+            &dest_parent,
+            PasteIntent::Copy,
+            CollisionPolicy::Refuse,
+            Some(&recorder),
+            &|| recorder.cancel_after_first.get(),
+        )
+        .expect_err("the cancelled copy reports cancellation");
+    assert!(
+        matches!(error, OperationsError::Cancelled { .. }),
+        "unexpected variant: {error:?}"
+    );
+    assert_eq!(error.message_key(), MessageKey::OPERATIONS_CANCELLED);
+    assert!(
+        !recorder.snapshots.borrow().is_empty(),
+        "progress was reported before the cancel landed",
+    );
+    assert!(
+        !dir.path().join("目标").join("源夹").exists(),
+        "no half copy is left behind",
+    );
+    assert!(
+        source_root.join("文件5.txt").is_file(),
+        "the source folder is untouched",
+    );
+
+    // The same copy without cancellation completes with full progress.
+    let plain = ProgressRecorder::new();
+    let completed = engine
+        .transfer_with(
+            &source,
+            &dest_parent,
+            PasteIntent::Copy,
+            CollisionPolicy::Refuse,
+            Some(&plain),
+            &|| false,
+        )
+        .expect("the uncancelled copy completes");
+    assert_eq!(completed.name().as_str(), "源夹");
+    let snapshots = plain.snapshots();
+    let last = snapshots.last().expect("progress snapshots exist");
+    assert_eq!(last.entries_total, 7, "one folder plus six files");
+    assert_eq!(last.entries_done, 7);
+    assert!(last.bytes_total > 0 && last.bytes_done == last.bytes_total);
+    for pair in snapshots.windows(2) {
+        assert!(
+            pair[0].entries_done < pair[1].entries_done,
+            "progress is monotonic between entries",
+        );
+    }
+    assert!(dir.path().join("源夹").join("文件0.txt").is_file());
+    assert!(
+        dir.path()
+            .join("目标")
+            .join("源夹")
+            .join("文件3.txt")
+            .is_file()
+    );
+}
+
+#[test]
+fn scenario_case_conflict_rename_produces_predictable_name() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let source = entry_target(&paths, &root, "资料.txt");
+    let dest = entry_target(&paths, &root, "归档");
+    fs::write(dir.path().join("归档").join("资料.txt"), "旧副本内容")
+        .expect("occupant is pre-placed");
+
+    // Repeated pastes of the same source produce a deterministic suffix
+    // sequence: (2), then (3), regardless of resolution order.
+    let first = engine
+        .transfer_with(
+            &source,
+            &dest,
+            PasteIntent::Copy,
+            CollisionPolicy::AutoRename,
+            None,
+            &|| false,
+        )
+        .expect("the first paste auto-renames");
+    assert_eq!(first.name().as_str(), "资料 (2).txt");
+    let second = engine
+        .transfer_with(
+            &source,
+            &dest,
+            PasteIntent::Copy,
+            CollisionPolicy::AutoRename,
+            None,
+            &|| false,
+        )
+        .expect("the second paste picks the next free suffix");
+    assert_eq!(second.name().as_str(), "资料 (3).txt");
+    let archive = dir.path().join("归档");
+    assert_eq!(
+        fs::read_to_string(archive.join("资料 (2).txt")).expect("first copy exists"),
+        "正文内容",
+    );
+    assert_eq!(
+        fs::read_to_string(archive.join("资料 (3).txt")).expect("second copy exists"),
+        "正文内容",
+    );
+    assert!(
+        dir.path().join("资料.txt").is_file(),
+        "the source stays in place"
     );
 }

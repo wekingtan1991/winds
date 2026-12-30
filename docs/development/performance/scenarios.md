@@ -28,11 +28,11 @@
 | settings | `scenario_case_settings_change_persists_and_applies` | 无 | `WND-72` | 未实现 |
 | watch | `scenario_case_watch_merges_events_and_unregisters_on_leave` | 无 | `WND-38` | 未实现 |
 | refresh | `scenario_case_refresh_updates_snapshot_preserving_entry_ids` | 无 | `WND-31, WND-38` | 已实现 |
-| notifications | `scenario_case_notifications_report_progress_and_cancel` | 无 | `WND-59` | 未实现 |
+| notifications | `scenario_case_notifications_report_progress_and_cancel` | 无 | `WND-59` | 已实现 |
 | update | `scenario_case_update_rejects_tampered_package` | 无 | `WND-78` | 尚未实现 |
 | columns | `scenario_case_columns_navigate_between_panes` | 无 | `WND-63` | 未实现 |
 | grid | `scenario_case_grid_keeps_visible_window_bounded` | 无 | `WND-65` | 未实现 |
-| conflict | `scenario_case_conflict_rename_produces_predictable_name` | 无 | `WND-59` | 未实现 |
+| conflict | `scenario_case_conflict_rename_produces_predictable_name` | 无 | `WND-59` | 已实现 |
 | overlayA11y | `scenario_case_overlay_a11y_is_keyboard_reachable` | 无 | `WND-76` | 未实现 |
 
 登记表只持指针与命名约定，进度与验收结论归 Linear。音视频预览分支已按功能基线裁剪，不进入登记表。
@@ -56,4 +56,4 @@
 
 ## 当前状态
 
-22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee`、`refresh`、`scroll`、`rename` 与 `createFolder` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；当前探针支持 `frame-timing`、`product-window` 与 `behavior` 步骤，各场景的探针步骤文件随对应界面落地后登记。
+22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee`、`refresh`、`scroll`、`rename`、`createFolder`、`notifications` 与 `conflict` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；当前探针支持 `frame-timing`、`product-window` 与 `behavior` 步骤，各场景的探针步骤文件随对应界面落地后登记。
