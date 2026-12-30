@@ -776,15 +776,16 @@ async function runStep(step, exe, stepsName) {
 
 /**
  * Runs the experience probe: the real paged list on its fixed timeline. The
- * three switches it drives may each wait up to 30 s on a page load, so the
- * driver only kills a stuck probe after the timeline plus that budget.
+ * first window and each of the three switches may wait up to 30 s on a page
+ * load before the probe aborts by itself, so the driver only kills a stuck
+ * probe after the timeline plus that budget.
  */
 async function runExperienceStep(step, exe, stepsName) {
   const manifest = fixtureManifest(step.fixture);
   const outDir = runFolder(step);
   mkdirSync(outDir, { recursive: true });
   const testId = makeTestId(`${stepsName}-${step.id}`);
-  const timelineMs = step.calibrationMs + step.scenarioMs + 3 * 30000 + 15000;
+  const timelineMs = step.calibrationMs + step.scenarioMs + 4 * 30000 + 15000;
   const runs = [];
   try {
     for (let run = 1; run <= step.runs; run += 1) {

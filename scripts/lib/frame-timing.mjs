@@ -83,9 +83,8 @@ export const PAGE_FILL_TAIL_NS = 200_000_000;
 
 /**
  * Page fills a session must show before its p95 means anything. Fills are
- * sparse events — a fixture yields one per first-time page crossing, unlike
- * the hundreds of frames a scenario shows — so this floor is far below the
- * per-frame minimum. A session with no fill at all cannot judge.
+ * event-driven, not per-frame: a scrolling session yields hundreds, but a
+ * fixture whose directory fits one page yields none and cannot judge.
  */
 export const MIN_PAGE_FILL_SAMPLES = 1;
 

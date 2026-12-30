@@ -23,7 +23,7 @@ use winds_app::ports::directory::DirectoryPort;
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
 
 use super::experience::{
-    ExperienceRecorder, FIRST_WINDOW, Timeline, scroll_position, wall_clock_json,
+    ExperienceRecorder, FIRST_WINDOW, SCROLL_PERIOD, Timeline, scroll_position, wall_clock_json,
 };
 use super::trace::{DrawRecord, Environment, Geometry, PresentRecord, VisibilitySample};
 use super::{EXIT_INVALID, EXIT_TRACE, TestAction, execute_action, write_trace};
@@ -43,8 +43,6 @@ pub(crate) const TRACE_FORMAT: u32 = 1;
 pub const DEFAULT_CALIBRATION: Duration = Duration::from_millis(2_500);
 /// The real list scrolls for this long.
 pub const DEFAULT_SCENARIO: Duration = Duration::from_secs(10);
-/// One full scroll swing of the scenario takes this long.
-pub(crate) const SCROLL_PERIOD: Duration = Duration::from_secs(5);
 /// The scroll position swings this far around the middle of the list: wide
 /// enough that the visible range crosses several page boundaries of the paged
 /// list, so page fills are measured on the way. The synthetic probe's 1500 px
@@ -117,6 +115,9 @@ struct ExperienceProbe<P: DirectoryPort + 'static> {
     geometry: Option<Geometry>,
     /// Row height the page reported once its list was up, for the trace.
     row_height: f32,
+    /// Start of the latest unpaired draw, on the recorder's clock: what the
+    /// next presentation pairs with when it closes wall-clock waits.
+    pending_draw: Option<u64>,
 }
 
 /// The probe's command line, validated before any window opens.
@@ -319,8 +320,8 @@ impl<P: DirectoryPort + 'static> ExperienceProbe<P> {
         })
     }
 
-    /// Collects the previous frame's events; each presentation closes the
-    /// wall-clock waits it settles.
+    /// Collects the previous frame's events; each presentation pairs with the
+    /// latest unpaired draw and closes the wall-clock waits its frame shows.
     fn collect(&mut self) {
         for event in self.collector.collect_unseen() {
             match event {
@@ -335,6 +336,11 @@ impl<P: DirectoryPort + 'static> ExperienceProbe<P> {
                         continue;
                     }
                     self.draws.push(DrawRecord::capture(&timing, started_at));
+                    // A presentation belongs to the latest unpaired draw; a
+                    // draw that was never presented is superseded by the next
+                    // one. On the recorder's clock, so the draw and the wait
+                    // stamps share one origin.
+                    self.pending_draw = Some(self.recorder.at(timing.draw_start));
                 }
                 FrameEvent::Present(timing) if timing.window_id == self.window_id => {
                     // Collector events arrive one frame late: a presentation
@@ -349,10 +355,11 @@ impl<P: DirectoryPort + 'static> ExperienceProbe<P> {
                     }
                     self.presents
                         .push(PresentRecord::capture(&timing, started_at));
-                    // On the recorder's clock, so the wait's start and this
-                    // submission share one origin.
+                    // The paired draw tells the recorder when the presented
+                    // frame was built; both stamps share the recorder's origin.
+                    let paired = self.pending_draw.take();
                     self.recorder
-                        .frame_submitted(self.recorder.at(timing.present_start));
+                        .frame_submitted(paired, self.recorder.at(timing.present_start));
                 }
                 _ => {}
             }
@@ -632,6 +639,7 @@ pub fn run_experience_probe(args: &ExperienceArgs, entered_at: Instant) -> i32 {
                     environment,
                     geometry: None,
                     row_height: 0.0,
+                    pending_draw: None,
                 })
             }
         });

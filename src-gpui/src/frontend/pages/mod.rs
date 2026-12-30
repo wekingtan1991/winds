@@ -178,7 +178,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     ///
     /// Headless tests drive the page with it; the experience probe drives the
     /// real list on its scroll scenario the same way.
-    pub fn scroll_to(&self, scroll_y: f32) {
+    pub(crate) fn scroll_to(&self, scroll_y: f32) {
         let handle = &self.scroll.0.borrow().base_handle;
         handle.set_offset(point(px(0.0), px(-scroll_y)));
     }
@@ -226,8 +226,10 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.epoch = self.epoch.wrapping_add(1);
         // Every location the page enters after the one it was built with is a
         // folder switch; the first window is stamped by the probe driver, which
-        // owns the moment the product started waiting for it.
+        // owns the moment the product started waiting for it. The navigation
+        // supersedes any outstanding page fill: its rows never show.
         if let Some(recorder) = &self.experience {
+            recorder.cancel(PAGE_FILL);
             recorder.begin(SWITCH);
         }
         self.pending = None;
@@ -550,6 +552,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 self.loaded_once = true;
                 self.failed = None;
                 self.failed_range = None;
+                // The applied result is on screen from the next built frame:
+                // that moment is what every open wall-clock wait was for.
+                if let Some(recorder) = &self.experience {
+                    recorder.mark_ready();
+                }
                 if !valid {
                     self.request_page(
                         PageRange {
