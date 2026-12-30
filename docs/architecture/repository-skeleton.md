@@ -22,7 +22,7 @@ winds/
 │   │   ├── regions.rs        # Region 缓存视图
 │   │   ├── tables/           # 文件列表（uniform_list + delegate）
 │   │   ├── pages/  dialogs/  menus/  test_control/
-│   └── platform/windows.rs
+│   └── platform/             # data.rs / instance.rs / windows.rs（叶子模块）
 ├── tools/
 │   ├── winds-probe/          # 窗口探针：JSON steps 驱动（当前支持帧计时步骤）
 │   ├── perf/                 # new-fixture.ps1 / perf-check.ps1 / frame-timing.mjs

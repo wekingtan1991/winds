@@ -25,7 +25,7 @@
 - `lib/git-hooks.mjs`：git 钩子的纯逻辑（docs-only 判定、`pre-push` 输入解析、暂存脚本分组）；docs-only 的定义以 `docs/coding-standards.md`「Commit 规范」为准，改一处须同步另一处。
 - `git-hooks.mjs`：钩子入口，由 `.githooks/` 的 sh 垫片按钩子名调用；垫片只做转发，逻辑不写进垫片。
 - `selftest.mjs`：脚本自检，覆盖各 lint 引擎、文案校验引擎、secret-scan 引擎、帧计时判定引擎、性能层判定引擎、像素比对引擎、git 钩子纯逻辑、worktree 助手纯逻辑、守门纯引擎与 verify 映射，并保证每条 lint 规则、文案校验规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
-- `module-cycles.mjs`：检查各 crate 顶层模块之间的依赖环，发现环时退出码 1。
+- `module-cycles.mjs`：检查各 crate 顶层模块之间的依赖环，发现环时退出码 1；`verify.mjs` 把 `src-gpui/`、`crates/` 下文件及本脚本映射到该检查。
 - `dev-hold.mjs`：`on [原因] | off | status`，开关 `.scratch/dev-hold`；存在时暂停 dev-watch 重建。
 - `dev-watch.mjs`：监听 `crates/`、`src-gpui/`、`Cargo.toml` 的变更并运行 `cargo build -p winds`；`start.bat` 调用它。
 - `stage-part.mjs`：列出某文件未暂存的各 hunk，可选暂存指定块（不改工作区）。

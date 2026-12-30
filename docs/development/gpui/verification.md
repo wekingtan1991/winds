@@ -18,7 +18,7 @@
 
 - `cargo check --workspace`、`cargo test --workspace`。
 - `cargo run -p winds` 应打开 1440×900 产品窗口并显示单窗格三区（地址/面包屑区、列表区、状态栏，普通启动会聚焦窗口，验证时先确认桌面空闲）；隔离实例验证见窗口探针。
-- `node scripts/verify.mjs src-gpui/<改动文件>` 会运行 `cargo check -p winds`。
+- `node scripts/verify.mjs src-gpui/<改动文件>` 会运行 `node scripts/module-cycles.mjs` 与 `cargo check -p winds`。
 - `node tools/winds-probe/ui-smoke.mjs --steps tools/winds-probe/steps/product-skeleton.json`：运行骨架窗口的 `product-window` 与 `behavior` 步骤，核对状态断言、基线与两次运行稳定性；当前基线为 1.25 缩放档位，其他档位先加 `--update-baseline` 录制。
 - `node tools/winds-probe/ui-smoke.mjs --help` 验证入口脚本与用法文本；`frame-timing` 需带 `--perf-probe` 的构建（见[窗口探针](probe.md)）。
 

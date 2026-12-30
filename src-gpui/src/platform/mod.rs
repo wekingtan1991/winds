@@ -1,4 +1,5 @@
-//! Platform integration hooks: data directory layout and Windows host hooks.
+//! Platform integration hooks: data directory layout, instance preparation and Windows host hooks.
 
 pub mod data;
+pub mod instance;
 pub mod windows;

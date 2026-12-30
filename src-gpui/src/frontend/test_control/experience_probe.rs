@@ -22,16 +22,18 @@ use serde_json::json;
 use winds_app::ports::directory::DirectoryPort;
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
 
+use super::super::i18n::{Catalogs, SOURCE_LOCALE};
+use super::super::pages::ProductPage;
+use super::super::theme::{Fonts, load_palette};
 use super::experience::{
     ExperienceRecorder, FIRST_WINDOW, SCROLL_PERIOD, Timeline, scroll_position, wall_clock_json,
 };
 use super::trace::{DrawRecord, Environment, Geometry, PresentRecord, VisibilitySample};
 use super::{EXIT_INVALID, EXIT_TRACE, TestAction, execute_action, write_trace};
 use crate::directory_port::EngineDirectoryPort;
-use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
-use crate::frontend::pages::ProductPage;
-use crate::frontend::theme::{Fonts, load_palette};
-use crate::host::{self, ProductStart};
+use crate::platform::instance::{
+    EnterInstance, ProductStart, enter_instance, home_directory, product_start,
+};
 
 /// Command-line flag that selects the experience probe.
 pub const EXPERIENCE_FLAG: &str = "--perf-experience";
@@ -541,9 +543,9 @@ pub fn run_experience_probe(args: &ExperienceArgs, entered_at: Instant) -> i32 {
         eprintln!("winds experience probe: {error}");
         EXIT_INVALID
     };
-    let _instance = match host::enter_instance(Some(&args.test_id)) {
-        Ok(host::EnterInstance::Ready(instance)) => instance,
-        Ok(host::EnterInstance::AlreadyRunning) => {
+    let _instance = match enter_instance(Some(&args.test_id)) {
+        Ok(EnterInstance::Ready(instance)) => instance,
+        Ok(EnterInstance::AlreadyRunning) => {
             return fail("another instance with this test identity is already running".to_owned());
         }
         Err(error) => return fail(error),
@@ -552,7 +554,7 @@ pub fn run_experience_probe(args: &ExperienceArgs, entered_at: Instant) -> i32 {
         Ok(setup) => setup,
         Err(error) => return fail(error),
     };
-    let ProductStart { engine, location } = match host::product_start(&setup.start_dir) {
+    let ProductStart { engine, location } = match product_start(&setup.start_dir) {
         Ok(start) => start,
         Err(error) => return fail(error),
     };
@@ -603,7 +605,7 @@ pub fn run_experience_probe(args: &ExperienceArgs, entered_at: Instant) -> i32 {
                 let window_id = window.window_handle().window_id();
                 let port = EngineDirectoryPort::new(
                     Arc::clone(&engine),
-                    host::home_directory(),
+                    home_directory(),
                     cx.background_executor().clone(),
                 );
                 let navigation = Rc::new(DirectoryNavigation::new(port));

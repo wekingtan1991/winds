@@ -15,4 +15,4 @@
 
 ## 待定项
 
-- 单实例锁与数据目录布局已在 `src/platform/` 实现；托盘与快捷键的具体范围随对应实现票拍板，当前没有实现。
+- 单实例锁、数据目录布局与实例准备（`instance.rs`：`enter_instance`、`Instance`、`EnterInstance`、`product_start`、`ProductStart`、`home_directory`、`product_start_directory`）已在 `src/platform/` 实现；`platform` 作为叶子模块只依赖同模块内部项与 `winds-core` / 系统 API，不反向依赖 `frontend` 或 `host`。托盘与快捷键的具体范围随对应实现票拍板，当前没有实现。

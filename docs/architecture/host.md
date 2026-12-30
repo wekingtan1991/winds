@@ -16,7 +16,7 @@
 
 ## 当前实现
 
-- 启动准备：解析数据目录（真实实例直接使用 `%LOCALAPPDATA%\Winds` 与 `%APPDATA%\Winds`，隔离实例使用其下的 `instances\<测试标识>`），获取单实例锁后创建保留目录；隔离实例启动前清空同标识残留目录，正常退出时由应用本体删除这两个标识目录。
+- 启动准备：实例进入与目录准备位于 `src/platform/instance.rs`（`enter_instance`、`product_start`、`product_start_directory` 等），解析数据目录（真实实例直接使用 `%LOCALAPPDATA%\Winds` 与 `%APPDATA%\Winds`，隔离实例使用其下的 `instances\<测试标识>`），获取单实例锁后创建保留目录；隔离实例启动前清空同标识残留目录，正常退出时由应用本体删除这两个标识目录。`host` 与 `frontend::test_control` 均单向依赖 `platform`。
 - 单实例：Windows 会话内命名互斥量；不带测试标识的实例与已安装版共用 `Local\Winds.SingleInstance`，带测试标识的实例使用独立锁，可与其他实例并存；二次启动被锁拦截后直接退出。
 - 窗口生命周期：普通启动打开产品窗口并聚焦，关闭最后一个窗口即退出；隔离实例默认不抢焦点，`--probe-active` 可使其成为活动窗口供观测，`--probe-exit-ms` 仅限隔离实例用于驱动正常退出路径，`--test-actions` 仅限隔离实例读取模拟键鼠动作文件并在执行完成后正常退出，`--test-screenshot` 与 `--test-state` 仅限隔离实例在执行动作后写出窗口截图 PNG 与状态 JSON 再正常退出。
 - 窗口约束：产品窗口默认 1440×900 逻辑像素、最小 860×560 逻辑像素，沿用系统原生标题栏；根页面 `frontend/pages` 的 `ProductPage` 渲染单窗格三区骨架，数值见[窗口与主题](../design/window.md)。
