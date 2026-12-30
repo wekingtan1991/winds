@@ -50,6 +50,7 @@
   "error.paths.unknown_root": "根目录标识无效",
   "error.paths.invalid_entry_id": "条目标识无效",
   "error.paths.invalid_address": "地址栏路径无效",
+  "error.paths.invalid_entry_name": "文件名不符合 Windows 命名规则",
   "error.batch.completed": "批处理已完成",
   "error.batch.partial": "部分项目已跳过或失败",
   "error.batch.none": "批处理未处理任何项目",

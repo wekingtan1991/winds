@@ -21,7 +21,9 @@ use crate::diagnostics::{DiagnosedError, DiagnosticContext};
 use crate::listing::ListingError;
 use crate::listing::identity;
 use crate::listing::sort::{SortKey, compare_rows, sort_key_for};
-use crate::paths::{AddressLocation, PathEngine, PathIntent, PathsError, ResolvedPath};
+use crate::paths::{
+    AddressLocation, PathEngine, PathIntent, PathsError, ResolvedPath, extended_io_path,
+};
 
 /// Default sort intent applied when a page request omits one.
 pub const DEFAULT_SORT: SortIntent = SortIntent {
@@ -477,12 +479,16 @@ fn read_raw_entries(
     resolved: &ResolvedPath,
     stable_capable: bool,
 ) -> Result<Vec<RawEntry>, ListingError> {
-    let directory = resolved.absolute();
+    // Filesystem calls go through the extended-length form so directories
+    // beyond the classic MAX_PATH budget keep working; display text keeps
+    // the plain form and entry identifiers stay path-derived without the
+    // prefix.
+    let directory = extended_io_path(resolved.absolute());
     let read_dir =
-        std::fs::read_dir(directory).map_err(|source| enumeration_failed(directory, source))?;
+        std::fs::read_dir(&directory).map_err(|source| enumeration_failed(&directory, source))?;
     let mut entries = Vec::new();
     for item in read_dir {
-        let item = item.map_err(|source| enumeration_failed(directory, source))?;
+        let item = item.map_err(|source| enumeration_failed(&directory, source))?;
         let entry_path = item.path();
         // A name that cannot be represented as text is skipped so one
         // malformed entry never rejects the rest of the page.

@@ -50,6 +50,7 @@
   "error.paths.unknown_root": "Unknown root identifier",
   "error.paths.invalid_entry_id": "Invalid entry identifier",
   "error.paths.invalid_address": "Invalid address-bar path",
+  "error.paths.invalid_entry_name": "The file name is not allowed by Windows naming rules",
   "error.batch.completed": "Batch completed",
   "error.batch.partial": "Some items were skipped or failed",
   "error.batch.none": "No items were processed in the batch",

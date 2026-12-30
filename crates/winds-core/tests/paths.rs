@@ -574,3 +574,189 @@ fn child_location_resolves_a_single_entry_name_under_the_parent_target() {
         ));
     }
 }
+
+/// Path boundary behavior spec agreed for the whole project (WND-36):
+/// reserved device names, trailing dots and spaces, invalid characters,
+/// component length limits, and the extended-length IO form.
+#[cfg(windows)]
+mod boundary_suite {
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    use winds_core::diagnostics::MessageKey;
+    use winds_core::paths::{MAX_ENTRY_NAME_UNITS, extended_io_path, validate_new_entry_name};
+
+    use super::*;
+
+    fn invalid_entry_name(name: &str) -> bool {
+        matches!(
+            validate_new_entry_name(OsStr::new(name)),
+            Err(PathsError::InvalidEntryName { .. })
+        )
+    }
+
+    #[test]
+    fn new_entry_names_reject_reserved_device_names_case_insensitively() {
+        for name in [
+            "CON",
+            "con",
+            "Con.txt",
+            "NUL.TXT",
+            "prn.",
+            "aux .md",
+            "com1",
+            "COM9.tar.gz",
+            "lpt9",
+        ] {
+            assert!(
+                invalid_entry_name(name),
+                "reserved device name {name:?} must be rejected",
+            );
+        }
+        for name in [
+            "concourse.txt",
+            "console",
+            "com0",
+            "com10",
+            "lpt0",
+            "我的CON",
+            "note.con",
+            "auxx",
+        ] {
+            assert!(
+                validate_new_entry_name(OsStr::new(name)).is_ok(),
+                "{name:?} is not a reserved name and must be accepted",
+            );
+        }
+    }
+
+    #[test]
+    fn new_entry_names_reject_trailing_dots_and_spaces_like_the_shell() {
+        for name in ["a.", "a ", "a.  ", "报告。 ", "b...   ", "   "] {
+            assert!(
+                invalid_entry_name(name),
+                "name with trailing dots or spaces {name:?} must be rejected",
+            );
+        }
+        for name in [".hidden", "a.b", " 前导空格", "...a"] {
+            assert!(
+                validate_new_entry_name(OsStr::new(name)).is_ok(),
+                "leading dots or spaces in {name:?} follow native behavior and stay valid",
+            );
+        }
+    }
+
+    #[test]
+    fn new_entry_names_reject_reserved_control_and_separator_characters() {
+        for name in [
+            "a<b", "c>d", "e:f", "g\"h", "i|j", "k?l", "m*n", "a\\b", "a/b", "\u{0007}",
+        ] {
+            assert!(
+                invalid_entry_name(name),
+                "forbidden character in {name:?} must be rejected",
+            );
+        }
+    }
+
+    #[test]
+    fn new_entry_names_reject_empty_and_over_limit_components() {
+        assert!(invalid_entry_name(""));
+        let at_limit = "a".repeat(MAX_ENTRY_NAME_UNITS);
+        assert!(
+            validate_new_entry_name(OsStr::new(&at_limit)).is_ok(),
+            "a {MAX_ENTRY_NAME_UNITS}-code-unit name is valid",
+        );
+        let over_limit = "a".repeat(MAX_ENTRY_NAME_UNITS + 1);
+        assert!(
+            invalid_entry_name(&over_limit),
+            "names longer than {MAX_ENTRY_NAME_UNITS} UTF-16 code units must be rejected",
+        );
+        let emoji_over_limit = "📝".repeat(MAX_ENTRY_NAME_UNITS / 2 + 1);
+        assert!(
+            invalid_entry_name(&emoji_over_limit),
+            "emoji names are measured in UTF-16 code units, not characters",
+        );
+    }
+
+    #[test]
+    fn invalid_entry_names_carry_a_dedicated_locale_key() {
+        let error = validate_new_entry_name(OsStr::new("CON")).expect_err("reserved name fails");
+        assert_eq!(error.message_key(), MessageKey::PATHS_INVALID_ENTRY_NAME);
+    }
+
+    #[test]
+    fn extended_io_path_converts_drive_unc_and_is_idempotent() {
+        assert_eq!(
+            extended_io_path(Path::new(r"C:\目录\a.txt")),
+            Path::new(r"\\?\C:\目录\a.txt")
+        );
+        assert_eq!(
+            extended_io_path(Path::new(r"\\服务器\共享\a.txt")),
+            Path::new(r"\\?\UNC\服务器\共享\a.txt")
+        );
+        assert_eq!(
+            extended_io_path(Path::new(r"\\?\C:\a.txt")),
+            Path::new(r"\\?\C:\a.txt"),
+            "already-verbatim drive paths stay unchanged",
+        );
+        assert_eq!(
+            extended_io_path(Path::new(r"\\?\UNC\服务器\共享\a.txt")),
+            Path::new(r"\\?\UNC\服务器\共享\a.txt"),
+            "already-verbatim UNC paths stay unchanged",
+        );
+        assert_eq!(
+            extended_io_path(Path::new(r"C:\目录\")),
+            Path::new(r"\\?\C:\目录"),
+            "trailing separators are dropped so NT accepts the path",
+        );
+        assert_eq!(
+            extended_io_path(Path::new(r"C:\")),
+            Path::new(r"\\?\C:\"),
+            "the bare drive root keeps its trailing separator",
+        );
+        assert_eq!(
+            extended_io_path(Path::new(r"\\服务器\共享\")),
+            Path::new(r"\\?\UNC\服务器\共享"),
+            "the UNC share root drops its trailing separator",
+        );
+    }
+
+    #[test]
+    fn paths_longer_than_max_path_enumerate_through_the_extended_form() {
+        let dir = tempdir().expect("real temporary directory is available");
+        let mut relative = PathBuf::new();
+        for index in 0..30 {
+            let segment = format!("深嵌套层{index:02}目录");
+            relative.push(segment);
+        }
+        let deep = dir.path().join(&relative);
+        assert!(
+            deep.to_string_lossy().chars().count() > 260,
+            "fixture exceeds the classic MAX_PATH budget",
+        );
+
+        // The fixture itself must be created through the extended-length form
+        // because plain >260 character paths fail without the OS policy.
+        let mut verbatim = format!(r"\\?\{}", dir.path().display());
+        for segment in relative.components() {
+            verbatim.push('\\');
+            verbatim.push_str(&segment.as_os_str().to_string_lossy());
+            std::fs::create_dir(&verbatim).expect("deep component is created");
+        }
+        verbatim.push('\\');
+        verbatim.push_str("结果.txt");
+        std::fs::write(&verbatim, "内容").expect("leaf file is written");
+
+        let mut engine = PathEngine::new();
+        let root = engine.register_root(dir.path()).expect("root registers");
+        let location = engine
+            .resolve(&root, &relative, PathIntent::ReadEntry)
+            .expect("deep relative path resolves");
+        assert_eq!(location.absolute(), deep);
+        let leaf = deep.join("结果.txt");
+        assert_eq!(
+            std::fs::read_to_string(extended_io_path(&leaf)).expect("deep read"),
+            "内容",
+        );
+    }
+}

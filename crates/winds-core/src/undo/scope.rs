@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::contract::{EntryId, EntryName};
 use crate::diagnostics::{DiagnosticContext, MessageKey, UserFacingError};
+use crate::paths::extended_io_path;
 
 use super::UndoError;
 use super::naming::ConflictNameTemplate;
@@ -274,7 +275,7 @@ fn roll_back(transaction: &Transaction, context: &UndoContext<'_>) -> UndoOutcom
 }
 
 fn path_exists(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
+    fs::symlink_metadata(extended_io_path(path)).is_ok()
 }
 
 fn conflict_error(operation: &'static str, path: &Path) -> UndoError {
@@ -323,9 +324,11 @@ fn move_back(
         });
     }
     let (target_path, conflict_name) = resolve_target(from, context.conflict_names, operation)?;
-    fs::rename(to, &target_path).map_err(|source| UndoError::RollbackFailed {
-        context: DiagnosticContext::with_path(operation, &target_path),
-        source,
+    fs::rename(extended_io_path(to), extended_io_path(&target_path)).map_err(|source| {
+        UndoError::RollbackFailed {
+            context: DiagnosticContext::with_path(operation, &target_path),
+            source,
+        }
     })?;
     Ok(conflict_name)
 }
@@ -343,10 +346,10 @@ fn restore_deleted(
 
 fn remove_created_folder(path: &Path) -> Result<Option<EntryName>, UndoError> {
     let context = || DiagnosticContext::with_path("undo_create_folder", path);
-    match fs::symlink_metadata(path) {
+    match fs::symlink_metadata(extended_io_path(path)) {
         Ok(metadata) if metadata.is_dir() => {
             // A non-empty folder fails here and is kept: rollback removes only empty folders.
-            fs::remove_dir(path).map_err(|source| UndoError::RollbackFailed {
+            fs::remove_dir(extended_io_path(path)).map_err(|source| UndoError::RollbackFailed {
                 context: context(),
                 source,
             })?;
