@@ -56,6 +56,6 @@ winds/
 
 ## 分层纪律
 
-- 编译目标强制：CI 用 `cargo clippy --target aarch64-apple-darwin -p winds-core -p winds-view-logic -p winds-app`，避免 Windows 专属代码进入这些 crate；本机需先 `rustup target add aarch64-apple-darwin`。
+- 编译目标强制：CI 用 `cargo clippy --target aarch64-apple-darwin -p winds-core -p winds-view-logic -p winds-app`，避免 Windows API 实现进入这些 crate；Windows 专属文件系统能力的接口在 `winds-core`、实现由宿主在 `src/platform/` 提供（见 [ADR-0009](../adr/0009-windows-fs-capability-ownership.md)）；本机需先 `rustup target add aarch64-apple-darwin`。
 - 脚本守依赖环：`scripts/module-cycles.mjs` 拒绝顶层模块依赖环。
 - 端口 trait 隔离副作用：`winds-app` 定义 `ShellPort`、`DialogPort`、`UpdatePort` 与 `SettingsStore`，特权操作不直接调用系统 API。

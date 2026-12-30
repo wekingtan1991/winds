@@ -20,6 +20,7 @@
 
 - 用例编排放在 `winds-app`，不直接调用系统或平台 API；副作用经端口 trait 由宿主实现。
 - 文件操作与路径逻辑在 `winds-core`，纯视图逻辑在 `winds-view-logic`，不在本 crate 重复实现。
+- 底层文件系统能力（占位判定、介质判定、回收站）不由端口承载，接口与语义在 `winds-core`，Windows 实现由宿主注入（见 [ADR-0009](../adr/0009-windows-fs-capability-ownership.md)）；端口只承载用例层编排的副作用。
 - 每个端口自带错误枚举（`thiserror`），不跨端口复用，变体随对应用例票补齐；端口错误不携带路径，`UserFacingError` 只输出 `locales/` 键对应的脱敏摘要（脱敏红线见[编码规范](../coding-standards.md)）。
 - 各 crate 顶层模块之间不新增依赖环，由 `node scripts/module-cycles.mjs` 检查。
 

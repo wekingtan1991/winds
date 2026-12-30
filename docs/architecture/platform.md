@@ -10,7 +10,7 @@
 
 ## 副作用隔离
 
-- 文件系统与路径处理经 `winds-core`；平台副作用经 `winds-app` 的 `ShellPort`、`DialogPort`、`UpdatePort`、`SettingsStore` 走端口。
+- 文件系统与路径处理经 `winds-core`；平台副作用经 `winds-app` 的 `ShellPort`、`DialogPort`、`UpdatePort`、`SettingsStore` 走端口。Windows 专属文件系统能力（占位判定、介质判定、回收站）由 `winds-core` 定义接口、`src/platform/` 实现并注入核心层（见 [ADR-0009](../adr/0009-windows-fs-capability-ownership.md)）。
 - 视图层与纯逻辑层不直接调用 Windows API，也不直接读写系统设置。
 
 ## 待定项

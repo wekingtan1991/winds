@@ -46,7 +46,7 @@
 
 - 分页请求、响应、排序快照游标与 `RowKind` 行形态定义在 `crates/winds-core/src/contract.rs`，字段与标识语义见[数据契约](contract.md)。
 - `ListingEngine` 实现 `DirectoryEnumerator::list_page`，在 `crates/winds-core/src/listing/` 内完成真实目录读取、NTFS 文件身份探测、排序键快照、刷新重枚举与子目录目标解析。
-- 文件身份探测仅在 `winds-core` 的 Windows 条件编译子模块内直连 kernel32，不新增依赖；回收站、介质判定与占位文件判定仍留待平台能力票处理，占位状态当前记为 `Local`。
+- 文件身份探测仅在 `winds-core` 的 Windows 条件编译子模块内直连 kernel32，不新增依赖；回收站、介质判定与占位文件判定的接口与语义在 `winds-core`，Windows 实现由宿主在 `src/platform/` 提供并注入（见 [ADR-0009](../../adr/0009-windows-fs-capability-ownership.md)），实现尚未落地，占位状态当前记为 `Local`。
 - 单页上限由 `PageResponse::new` 与 `PageRequest::validate` 守住；接口形状断言锁定 `DirectoryEnumerator::list_page` 为唯一枚举入口，并递归扫描源码禁止一次性返回整目录的 API。
 - 过滤执行尚未落地；真实目录 IO 枚举与排序执行已由集成测试覆盖，含中文临时目录、本地 UNC 共享与刷新保持标识场景。
 

@@ -17,4 +17,5 @@
 - 文件系统相关测试用真实临时目录；禁止用合成 mock 替代真实 IO 行为。
 - 路径相关逻辑必须有 Windows 真实路径测试（含 UNC 与中文路径）。
 - 当前骨架已有 `contract.rs` 的逻辑标识、`diagnostics` 的诊断上下文与脱敏摘要、`batch` 的跳过并汇总结构、`paths` 的路径引擎，以及 `listing`、`operations`、`undo` 各自的 `thiserror` 错误枚举；新增逻辑先写测试再实现（全项目规则见 `docs/coding-standards.md` 的「测试组织」）。
+- Windows 专属文件系统能力（占位判定、介质判定、回收站等）以能力接口定义在本 crate，Windows 实现由宿主 `src/platform/` 提供并注入；不在本 crate 新增 Windows API 直连（既有 `listing/identity.rs` 的 NTFS 身份探测保持现状），见 [ADR-0009](../../docs/adr/0009-windows-fs-capability-ownership.md)。
 - 验证：`cargo test -p winds-core`；或 `node scripts/verify.mjs crates/winds-core/src/<改动文件>`。
