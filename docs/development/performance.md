@@ -48,7 +48,7 @@
 
 帧计时探针与两层判定由以下脚本组成：
 
-- `tools/perf/new-fixture.ps1`：确定性生成 typical-500 稀疏文件夹具到 `%LOCALAPPDATA%\Winds\perf-fixtures\typical-500`，只写元数据并校验磁盘占用未增加；`-Profile arch` 生成临时超规模基准夹具（豁免规模上限，测完用 `-Remove` 清理）。
+- `tools/perf/new-fixture.ps1`：确定性生成 typical-500 稀疏文件夹具到 `%LOCALAPPDATA%\Winds\perf-fixtures\typical-500`，只写元数据并校验磁盘占用未增加；`-Profile arch` 生成临时超规模基准夹具（豁免规模上限，测完用 `-Remove` 清理）；`-Profile boundary-*` 生成四档边界家族夹具（保留设备名、深嵌套长路径、Unicode 边界名与真实文本内容，固定计划、供走查与探针消费，不用于判据测量）。
 - `tools/perf/perf-check.ps1`：串起夹具、构建与探针运行；`-Layer experience|regression|arch` 选层。experience 层跑真实列表探针，`-Criterion` 取 `frameWork`、`drawDuration`、`dirtyToPresent`、`pageFill` 之一；regression 层跑合成探针并至少 5 次，`-Criterion` 只取前三个判据，给出三态回归结论；`presentInterval` 仅作观测且会被拒绝（退出码 2）；arch 层不接受 `-Criterion`，自动生成与清理临时大档夹具。
 - `tools/winds-probe/ui-smoke.mjs`：按步骤文件驱动隔离测试实例；当前支持 `frame-timing`、`experience`、`product-window`、`behavior` 与 `arch-scale` 步骤，结束时清理该测试标识在 `%APPDATA%\Winds\instances\` 与 `%LOCALAPPDATA%\Winds\instances\` 下的目录。
 - `tools/perf/frame-timing.mjs`：对已有 trace 打印四种口径的 p95 与判定结果；总判定需要 `--criterion`。

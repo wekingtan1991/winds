@@ -19,6 +19,23 @@
 # The default count must match ARCH_TIERS.large.count in
 # scripts/lib/perf-judge.mjs.
 #
+# Profiles boundary-*: deterministic boundary-family fixtures (WND-39) for
+# functional walk-throughs and probes. They are never measured against the
+# ADR-0006 criteria and stay at or below the 500-entry cap. Their plans are
+# fixed by construction: -Count and -Seed are not accepted.
+# boundary-reserved: Windows reserved device names (CON, PRN, AUX, NUL,
+#   COM1-9, LPT1-9) plus suffixed and case variants, created through the \\?\
+#   verbatim prefix because plain Win32 paths resolve them to devices.
+# boundary-deep: a depth-128 directory chain with a 244-character file name,
+#   so absolute paths exceed MAX_PATH and require the \\?\ prefix. Nested
+#   entries carry a relative path (backslash separators) in the name field.
+# boundary-unicode: NFC and NFD forms of the same visual name, surrogate-pair
+#   CJK and emoji names, plus leading-space, trailing-space and trailing-dot
+#   names that plain Win32 path normalization trims away.
+# boundary-content: small real text bodies (UTF-8, UTF-8 BOM, UTF-16 LE,
+#   CRLF/LF, markdown) for quick-look preview scenarios; the only profile
+#   that writes file bodies.
+#
 # ASCII only: PS 5.1 reads BOM-less scripts as ANSI (checked by scripts/ps1-ascii.mjs).
 param(
     [string]$Profile = "typical-500",
@@ -39,6 +56,18 @@ $ArchMinEntries = 501
 $ArchMaxEntries = 100000
 # Must match ARCH_TIERS.large.count in scripts/lib/perf-judge.mjs.
 $ArchDefaultCount = 10000
+# Boundary profiles have fixed deterministic plans; -Count and -Seed are not
+# accepted for them.
+$BoundaryProfiles = @("boundary-reserved", "boundary-deep", "boundary-unicode", "boundary-content")
+$BoundaryPlanCounts = @{
+    "boundary-reserved" = 27
+    "boundary-deep"     = 132
+    "boundary-unicode"  = 9
+    "boundary-content"  = 11
+}
+# Control directory name for the reserved profile, built from code points to
+# keep this file ASCII.
+$SampleDirName = -join [char[]](0x6837, 0x4F8B)
 $ManifestFormat = 1
 # Timestamps are spread over the two years ending at this fixed UTC date,
 # so the fixture does not depend on the generation date.
@@ -51,18 +80,25 @@ $FreeSpaceAllowance = 256MB
 function Write-Usage {
     Write-Output "Usage: new-fixture.ps1 [-Profile typical-500] [-Count 1..$MaxEntries] [-Seed <int>] [-Force] [-DryRun] [-Remove]"
     Write-Output "       new-fixture.ps1 -Profile arch [-Count $ArchMinEntries..$ArchMaxEntries] [-Seed <int>] [-Force] [-DryRun] [-Remove]"
+    Write-Output "       new-fixture.ps1 -Profile boundary-reserved|boundary-deep|boundary-unicode|boundary-content [-Force] [-DryRun] [-Remove]"
 }
 
-if ($Profile -eq "arch") {
-    if ($Count -eq 0) { $Count = $ArchDefaultCount }
-} elseif ($Count -eq 0) {
-    $Count = $MaxEntries
-}
-
-if ($Profile -ne "typical-500" -and $Profile -ne "arch") {
-    Write-Error "Unknown profile '$Profile'. Only 'typical-500' and 'arch' are defined."
+if ($Profile -ne "typical-500" -and $Profile -ne "arch" -and $BoundaryProfiles -notcontains $Profile) {
+    Write-Error "Unknown profile '$Profile'. Only 'typical-500', 'arch' and the boundary-* profiles are defined."
     Write-Usage
     exit 2
+}
+if ($Count -ne 0 -and $BoundaryProfiles -contains $Profile) {
+    Write-Error "Profile '$Profile' has a fixed deterministic plan; -Count is not accepted (got $Count)."
+    Write-Usage
+    exit 2
+}
+if ($Profile -eq "arch") {
+    if ($Count -eq 0) { $Count = $ArchDefaultCount }
+} elseif ($BoundaryProfiles -contains $Profile) {
+    $Count = $BoundaryPlanCounts[$Profile]
+} elseif ($Count -eq 0) {
+    $Count = $MaxEntries
 }
 if ($Profile -eq "arch") {
     if ($Count -lt $ArchMinEntries -or $Count -gt $ArchMaxEntries) {
@@ -218,9 +254,197 @@ namespace Winds {
     [Winds.FixtureSparse]::Mark($Stream.SafeFileHandle)
 }
 
+# Creates empty files and directories through the \\?\ verbatim prefix, for
+# names plain Win32 paths cannot address (reserved device names, trailing
+# dots and spaces) or cannot reach (paths beyond MAX_PATH).
+function Use-LongPathType {
+    if (-not ("Winds.FixtureLongPath" -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace Winds {
+    public static class FixtureLongPath {
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern SafeFileHandle CreateFileW(string name, uint access, uint share,
+            IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CreateDirectoryW(string name, IntPtr security);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern uint GetFileAttributesW(string name);
+        public static void CreateFile(string extendedPath) {
+            // GENERIC_WRITE with CREATE_NEW: the same never-overwrite rule as
+            // FileMode.CreateNew in the plain path branch.
+            SafeFileHandle handle = CreateFileW(extendedPath, 0x40000000u, 0, IntPtr.Zero, 1u, 0u, IntPtr.Zero);
+            if (handle.IsInvalid) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            handle.Dispose();
+        }
+        public static void CreateDirectory(string extendedPath) {
+            if (!CreateDirectoryW(extendedPath, IntPtr.Zero)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+        // Test-Path in PS 5.1 mishandles verbatim paths; attributes queries
+        // are the reliable existence probe.
+        public static bool Exists(string extendedPath) {
+            return GetFileAttributesW(extendedPath) != 0xFFFFFFFFu;
+        }
+        public static bool IsDirectory(string extendedPath) {
+            uint attributes = GetFileAttributesW(extendedPath);
+            return attributes != 0xFFFFFFFFu && (attributes & 0x10u) != 0;
+        }
+    }
+}
+"@
+    }
+}
+
+# Removes a fixture tree. Plain Remove-Item fails on verbatim-created names
+# (reserved device names, trailing dots and spaces); falling back to a \\?\-
+# prefixed recursive delete keeps -Remove working for every profile.
+function Remove-FixtureTree([string]$Path) {
+    try {
+        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+    } catch {
+        [System.IO.Directory]::Delete(("\\?\" + [System.IO.Path]::GetFullPath($Path)), $true)
+    }
+}
+
+# Boundary plan entries are fixed by construction: fixed epoch mtime, no
+# randomness. Internal fields (_mtime, _extended, _body, _encoding) drive the
+# creation loop and are dropped when the manifest is written.
+function New-BoundaryEntry([string]$Name, [string]$Kind, [bool]$Extended, [long]$Size, $Body, $BodyEncoding) {
+    return [ordered]@{
+        name = $Name
+        kind = $Kind
+        size = $Size
+        mtimeUtc = (Format-Utc $FixtureEpoch)
+        _mtime = $FixtureEpoch
+        _extended = $Extended
+        _body = $Body
+        _encoding = $BodyEncoding
+    }
+}
+
+function New-ReservedPlan {
+    $entries = New-Object System.Collections.ArrayList
+    # Reserved device names cannot be created through plain Win32 paths: the
+    # final component would resolve to the device itself.
+    foreach ($base in @("CON", "PRN", "AUX", "NUL")) {
+        [void]$entries.Add((New-BoundaryEntry $base "file" $true 0 $null $null))
+    }
+    foreach ($i in 1..9) {
+        [void]$entries.Add((New-BoundaryEntry ("COM" + $i) "file" $true 0 $null $null))
+        [void]$entries.Add((New-BoundaryEntry ("LPT" + $i) "file" $true 0 $null $null))
+    }
+    foreach ($name in @("CON.txt", "NUL.txt", "com1.txt")) {
+        [void]$entries.Add((New-BoundaryEntry $name "file" $true 0 $null $null))
+    }
+    # Plain control entries prove the directory itself is listable.
+    [void]$entries.Add((New-BoundaryEntry "plain.txt" "file" $false 0 $null $null))
+    [void]$entries.Add((New-BoundaryEntry $SampleDirName "dir" $false 0 $null $null))
+    return $entries
+}
+
+function New-DeepPlan {
+    $entries = New-Object System.Collections.ArrayList
+    $depth = 128
+    $segments = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $depth; $i++) {
+        [void]$segments.Add("level" + $i.ToString("000"))
+        [void]$entries.Add((New-BoundaryEntry ($segments -join "\") "dir" $true 0 $null $null))
+    }
+    $deepest = $segments -join "\"
+    [void]$entries.Add((New-BoundaryEntry ($deepest + "\deep.txt") "file" $true 0 $null $null))
+    # A 244-character single component: NTFS allows up to 255, plain Win32
+    # paths fail long before that, the verbatim prefix carries it.
+    $longName = ("a" * 240) + ".txt"
+    [void]$entries.Add((New-BoundaryEntry ($deepest + "\" + $longName) "file" $true 0 $null $null))
+    $mid10 = (@($segments[0..9]) -join "\") + "\note.txt"
+    $mid30 = (@($segments[0..29]) -join "\") + "\note.txt"
+    [void]$entries.Add((New-BoundaryEntry $mid10 "file" $true 0 $null $null))
+    [void]$entries.Add((New-BoundaryEntry $mid30 "file" $true 0 $null $null))
+    return $entries
+}
+
+function New-UnicodePlan {
+    $entries = New-Object System.Collections.ArrayList
+    # NFC and NFD forms of the same visual name: byte-different, so both can
+    # coexist and only differ in normalization.
+    $nfc = "caf" + [string][char]0x00E9 + ".txt"
+    $nfd = "caf" + [string][char]0x0065 + [string][char]0x0301 + ".txt"
+    [void]$entries.Add((New-BoundaryEntry $nfc "file" $false 0 $null $null))
+    [void]$entries.Add((New-BoundaryEntry $nfd "file" $false 0 $null $null))
+    # Surrogate-pair names: an astral CJK ideograph (U+20000) and emoji
+    # (U+1F600, U+1F601 as a directory).
+    $extB = -join [char[]](0xD840, 0xDC00)
+    $emoji = -join [char[]](0xD83D, 0xDE00)
+    $emojiDir = -join [char[]](0xD83D, 0xDE01)
+    [void]$entries.Add((New-BoundaryEntry ($extB + ".txt") "file" $false 0 $null $null))
+    [void]$entries.Add((New-BoundaryEntry ($emoji + ".txt") "file" $false 0 $null $null))
+    [void]$entries.Add((New-BoundaryEntry $emojiDir "dir" $false 0 $null $null))
+    # Leading space, trailing space and trailing dots: plain Win32 path
+    # normalization trims them away, so they need the verbatim prefix.
+    [void]$entries.Add((New-BoundaryEntry " head.txt" "file" $true 0 $null $null))
+    [void]$entries.Add((New-BoundaryEntry "tail.txt " "file" $true 0 $null $null))
+    [void]$entries.Add((New-BoundaryEntry "dot.txt." "file" $true 0 $null $null))
+    [void]$entries.Add((New-BoundaryEntry "dots.txt.." "file" $true 0 $null $null))
+    return $entries
+}
+
+function New-ContentPlan {
+    $entries = New-Object System.Collections.ArrayList
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+    $utf16 = [System.Text.Encoding]::Unicode
+    $cjk = -join [char[]](0x6587, 0x6863, 0x6458, 0x8981)
+    $emoji = -join [char[]](0xD83D, 0xDE00)
+    $readme = "# Boundary content fixture`r`n`r`nPreview targets for the quick-look scenario.`r`n`r`n- plain UTF-8 text`r`n- markdown headings and lists`r`n`r`n" + $cjk + " paragraph.`r`n"
+    $table = "# Table sample`r`n`r`n| name | value |`r`n| --- | --- |`r`n| alpha | 1 |`r`n| beta | 2 |`r`n| gamma | 3 |`r`n"
+    $notes = "Meeting notes (boundary fixture).`r`nLine two.`r`n" + $cjk + " line.`r`n"
+    $unicode = "emoji: " + $emoji + " cjk: " + $cjk + "`r`n"
+    $log = ""
+    foreach ($i in 1..5) {
+        $log += "[2026-12-22T00:00:0" + ($i - 1) + "Z] boundary fixture log line " + $i + "`r`n"
+    }
+    $paddingLine = "boundary content padding line " + ("x" * 103) + "`r`n"
+    $large = $paddingLine * 512
+    # An ArrayList of triples: a plain array of inner arrays would be
+    # flattened by PowerShell and lose the grouping.
+    $spec = New-Object System.Collections.ArrayList
+    [void]$spec.Add(@("readme.md", $readme, $utf8))
+    [void]$spec.Add(@("table.md", $table, $utf8))
+    [void]$spec.Add(@("notes.txt", $notes, $utf8))
+    [void]$spec.Add(@("unicode.txt", $unicode, $utf8))
+    [void]$spec.Add(@("bom-utf8.txt", "BOM prefix sample.`r`n", $utf8Bom))
+    # Parenthesize concatenations inside array literals: PS 5.1 splits
+    # "a" + $b into separate elements there.
+    [void]$spec.Add(@("utf16.txt", ("UTF-16 LE sample with CJK: " + $cjk + "`r`n"), $utf16))
+    [void]$spec.Add(@("crlf-only.txt", "`r`n`r`n`r`n", $utf8))
+    [void]$spec.Add(@("no-final-newline.txt", "no trailing newline", $utf8))
+    [void]$spec.Add(@("empty.txt", "", $utf8))
+    [void]$spec.Add(@("small.log", $log, $utf8))
+    [void]$spec.Add(@("large.txt", $large, $utf8))
+    foreach ($item in $spec) {
+        # A cast inside the command argument list swallows the following
+        # arguments in PS 5.1, so the body text is cast on its own line.
+        $body = [string]$item[1]
+        $size = [long]$item[2].GetByteCount($body)
+        [void]$entries.Add((New-BoundaryEntry $item[0] "file" $false $size $body $item[2]))
+    }
+    return $entries
+}
+
 # Plans every entry before touching the disk. Names are unique ignoring case,
 # as Windows requires. `_mtime` is dropped again when the manifest is written.
 function New-Plan([System.Random]$Rng) {
+    if ($Profile -eq "boundary-reserved") { return New-ReservedPlan }
+    if ($Profile -eq "boundary-deep") { return New-DeepPlan }
+    if ($Profile -eq "boundary-unicode") { return New-UnicodePlan }
+    if ($Profile -eq "boundary-content") { return New-ContentPlan }
     $dirCount = [int][math]::Round($Count * 0.15)
     $seen = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::OrdinalIgnoreCase)
     $entries = New-Object System.Collections.ArrayList
@@ -304,7 +528,7 @@ if ($Remove) {
         Write-Output "Dry run: would remove $FixtureDir"
         exit 0
     }
-    Remove-Item -LiteralPath $FixtureDir -Recurse -Force
+    Remove-FixtureTree $FixtureDir
     Write-Output "Removed fixture ${Profile}: $FixtureDir"
     exit 0
 }
@@ -349,44 +573,75 @@ if (Test-Path -LiteralPath $FixtureDir) {
         Write-Error "Refusing to remove '$FixtureDir': outside $FixturesRoot."
         exit 1
     }
-    Remove-Item -LiteralPath $FixtureDir -Recurse -Force
+    Remove-FixtureTree $FixtureDir
 }
 [void](New-Item -ItemType Directory -Path $DataDir -Force)
 $freeBefore = Get-FreeBytes $FixtureDir
 
+if ($BoundaryProfiles -contains $Profile) {
+    Use-LongPathType
+}
+
 foreach ($entry in $plan) {
     $path = Join-Path $DataDir $entry.name
+    $timePath = $path
     if ($entry.kind -eq "dir") {
-        [void](New-Item -ItemType Directory -Path $path)
-        [System.IO.Directory]::SetLastWriteTimeUtc($path, $entry._mtime)
-        [System.IO.Directory]::SetCreationTimeUtc($path, $entry._mtime)
-    } else {
-        $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-        try {
-            if ($entry.size -gt 0) {
-                Set-Sparse $stream
-                $stream.SetLength($entry.size)
-            }
-        } finally {
-            $stream.Dispose()
+        if ($entry._extended) {
+            $timePath = "\\?\" + $path
+            [Winds.FixtureLongPath]::CreateDirectory($timePath)
+        } else {
+            [void](New-Item -ItemType Directory -Path $path)
         }
-        [System.IO.File]::SetLastWriteTimeUtc($path, $entry._mtime)
-        [System.IO.File]::SetCreationTimeUtc($path, $entry._mtime)
+        [System.IO.Directory]::SetLastWriteTimeUtc($timePath, $entry._mtime)
+        [System.IO.Directory]::SetCreationTimeUtc($timePath, $entry._mtime)
+    } else {
+        if ($null -ne $entry._body) {
+            # Real bodies (boundary-content only): never sparse, the preview
+            # scenarios read the actual bytes.
+            [System.IO.File]::WriteAllText($path, [string]$entry._body, $entry._encoding)
+        } elseif ($entry._extended) {
+            $timePath = "\\?\" + $path
+            [Winds.FixtureLongPath]::CreateFile($timePath)
+        } else {
+            $stream = [System.IO.File]::Open($path, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                if ($entry.size -gt 0) {
+                    Set-Sparse $stream
+                    $stream.SetLength($entry.size)
+                }
+            } finally {
+                $stream.Dispose()
+            }
+        }
+        [System.IO.File]::SetLastWriteTimeUtc($timePath, $entry._mtime)
+        [System.IO.File]::SetCreationTimeUtc($timePath, $entry._mtime)
     }
 }
 Write-Manifest $plan
 
 $freeAfter = Get-FreeBytes $FixtureDir
 if ($freeAfter -lt ($freeBefore - $FreeSpaceAllowance)) {
-    Remove-Item -LiteralPath $FixtureDir -Recurse -Force
+    Remove-FixtureTree $FixtureDir
     Write-Error ("Fixture {0} allocated real disk space ({1:N0} bytes); sparse files are not supported on this volume. Fixture removed." -f $Profile, ($freeBefore - $freeAfter))
     exit 1
 }
 
-$onDisk = @(Get-ChildItem -LiteralPath $DataDir -Force).Count
-if ($onDisk -ne $plan.Count) {
-    Write-Error "Fixture $Profile is incomplete: manifest lists $($plan.Count) entries but data\ holds $onDisk."
-    exit 1
+# Verify every planned entry on disk through the verbatim prefix, so nested
+# and verbatim-created names are covered too.
+Use-LongPathType
+foreach ($entry in $plan) {
+    $probe = "\\?\" + (Join-Path $DataDir $entry.name)
+    if ($entry.kind -eq "dir") {
+        if (-not [Winds.FixtureLongPath]::IsDirectory($probe)) {
+            Write-Error "Fixture $Profile is incomplete: planned directory '$($entry.name)' is missing on disk."
+            exit 1
+        }
+    } else {
+        if (-not [Winds.FixtureLongPath]::Exists($probe)) {
+            Write-Error "Fixture $Profile is incomplete: planned file '$($entry.name)' is missing on disk."
+            exit 1
+        }
+    }
 }
 $dirTotal = @($plan | Where-Object { $_.kind -eq "dir" }).Count
 $fileTotal = $plan.Count - $dirTotal

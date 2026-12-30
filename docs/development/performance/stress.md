@@ -14,4 +14,4 @@
 
 ## 当前状态
 
-`tools/perf/new-fixture.ps1` 定义 `typical-500`（默认夹具）与 `arch`（临时超规模基准档）两个 profile，按固定种子确定性生成稀疏文件并校验磁盘占用；`tools/perf/perf-check.ps1` 的 `-Layer` 串起夹具、构建、探针与各层判定。暂无独立的压力测试工具或场景。
+`tools/perf/new-fixture.ps1` 定义 `typical-500`（默认夹具）、`arch`（临时超规模基准档）与四档边界家族 `boundary-reserved` / `boundary-deep` / `boundary-unicode` / `boundary-content`（保留设备名、深嵌套长路径、Unicode 边界名与真实文本内容，固定计划、项数不超 500，供走查与探针消费，不用于判据测量；前两档外的文件体只写元数据，`boundary-deep` 的嵌套条目在 manifest 的 `name` 字段携带相对路径）。所有 profile 均按固定计划或固定种子确定性生成并校验磁盘占用；`tools/perf/perf-check.ps1` 的 `-Layer` 串起夹具、构建、探针与各层判定。暂无独立的压力测试工具或场景。
