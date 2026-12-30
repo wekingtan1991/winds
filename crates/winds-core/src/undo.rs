@@ -1,10 +1,27 @@
-//! Undo transaction errors owned by this module.
+//! Undo transaction engine: transactions, per-window undo scopes, and rollback.
+//!
+//! `Transaction` is the smallest rollback unit and belongs to one operation; an
+//! `UndoScope` holds the transactions of one window for the session only
+//! (ADR-0004). Rolling back restores the state from before the transaction,
+//! applies the conflict-recovery name when the original position is occupied,
+//! and summarizes skipped entries instead of aborting.
+
+mod naming;
+mod scope;
+mod transaction;
 
 use std::io;
 
 use thiserror::Error;
 
 use crate::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey, UserFacingError};
+
+pub use naming::ConflictNameTemplate;
+pub use scope::{
+    ConflictRename, OverwriteStaging, RecordOutcome, RecycleBin, UNDO_SCOPE_DEPTH, UndoContext,
+    UndoOutcome, UndoScope, UndoSkipped, UndoStepBudget,
+};
+pub use transaction::{RecycleEntry, Transaction, TransactionCompletion, UndoOperation, UndoStep};
 
 /// Errors produced while creating or rolling back an undo transaction.
 #[derive(Debug, Error)]
@@ -30,12 +47,19 @@ pub enum UndoError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
+    /// The restore target or its conflict-recovery name cannot be used.
+    #[error("undo rollback target conflicts with an existing entry")]
+    Conflict {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
 }
 
 impl UserFacingError for UndoError {
     fn message_key(&self) -> MessageKey {
         match self {
-            Self::RollbackFailed { .. } | Self::EntryUnavailable { .. } => MessageKey::UNDO_FAILED,
+            Self::RollbackFailed { .. } | Self::Conflict { .. } => MessageKey::UNDO_FAILED,
+            Self::EntryUnavailable { .. } => MessageKey::UNDO_ENTRY_UNAVAILABLE,
             Self::OverBudget { .. } => MessageKey::UNDO_DEGRADED,
         }
     }
@@ -46,7 +70,8 @@ impl DiagnosedError for UndoError {
         match self {
             Self::RollbackFailed { context, .. }
             | Self::OverBudget { context }
-            | Self::EntryUnavailable { context } => context,
+            | Self::EntryUnavailable { context }
+            | Self::Conflict { context } => context,
         }
     }
 }

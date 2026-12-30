@@ -42,6 +42,7 @@
   "error.undo.failed": "Undo failed",
   "error.undo.degraded": "This operation cannot be undone",
   "error.undo.entry_unavailable": "The entry required for undo is unavailable",
+  "undo.conflict_recovery_name": "{stem} (conflict recovery){ext}",
   "error.paths.out_of_bounds": "The path is outside the allowed scope",
   "error.paths.invalid_drive": "Invalid drive letter",
   "error.paths.invalid_unc": "Invalid network path format",
