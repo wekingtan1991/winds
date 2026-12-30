@@ -477,6 +477,14 @@ impl PathEngine {
     /// below a registered directory root shows that directory as its first step.
     pub fn describe_location(&self, target: &DirTarget) -> Result<AddressLocation, PathsError> {
         let resolved = self.resolve_dir_target(target, PathIntent::LocateDirectory)?;
+        self.describe_resolved(&resolved)
+    }
+
+    /// Describes a path already resolved against a registered root.
+    pub(crate) fn describe_resolved(
+        &self,
+        resolved: &ResolvedPath,
+    ) -> Result<AddressLocation, PathsError> {
         let (_, root) = self
             .roots
             .iter()
@@ -793,7 +801,10 @@ pub fn parse_root(path: impl AsRef<Path>) -> Result<PathRoot, PathsError> {
         Prefix::UNC(..) | Prefix::VerbatimUNC(..) => return Err(invalid_unc(OPERATION, input)),
         _ => return Err(invalid_drive(OPERATION, input)),
     };
-    let volume: PathBuf = input.components().take(ROOT_COMPONENTS).collect();
+    let volume: PathBuf = match &kind {
+        RootKind::Drive { letter } => PathBuf::from(format!("{letter}:\\")),
+        _ => input.components().take(ROOT_COMPONENTS).collect(),
+    };
     let path = normalize_tail(OPERATION, input, &volume)?;
     Ok(PathRoot { kind, path })
 }

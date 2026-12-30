@@ -334,6 +334,72 @@ fn nested_directory_targets_resolve_from_enumerated_ids() {
     assert_eq!(names(&after_refresh), ["说明.txt"]);
 }
 
+#[test]
+fn describe_location_resolves_snapshot_issued_directory_ids() {
+    let dir = tempdir().expect("temporary directory");
+    let child = dir.path().join("子目录");
+    fs::create_dir(&child).expect("create child directory");
+    fs::write(child.join("说明.txt"), "正文").expect("write child file");
+
+    let (engine, root) = engine_with_root(dir.path());
+    let root_target = engine.directory_target(&root, "").expect("root target");
+    let page = engine
+        .list_page(&request(&root_target, 0, 10, None, None))
+        .expect("root page");
+    let child_entry = data_rows(&page)
+        .into_iter()
+        .find(|entry| entry.name.as_str() == "子目录")
+        .expect("child directory row");
+    let child_target = DirTarget::new(child_entry.id);
+
+    let location = engine
+        .describe_location(&child_target)
+        .expect("snapshot-issued directory id is described");
+    assert_eq!(location.display(), child.to_string_lossy());
+    let labels: Vec<&str> = location
+        .segments()
+        .iter()
+        .map(|segment| segment.label())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            dir.path()
+                .file_name()
+                .expect("root directory name")
+                .to_str()
+                .expect("utf-8"),
+            "子目录"
+        ]
+    );
+    assert_eq!(
+        engine
+            .describe_location(location.target())
+            .expect("described target round trips"),
+        location
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn directory_enumeration_skips_entries_whose_name_is_not_unicode() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let dir = tempdir().expect("temporary directory");
+    fs::write(dir.path().join("正常.txt"), "ok").expect("write valid file");
+    let invalid_name = OsString::from_wide(&[0x0062, 0xD800, 0x002E, 0x0074, 0x0078, 0x0074]);
+    fs::write(dir.path().join(&invalid_name), "bad").expect("write non-unicode file");
+
+    let (engine, root) = engine_with_root(dir.path());
+    let target = engine.directory_target(&root, "").expect("root target");
+    let page = engine
+        .list_page(&request(&target, 0, 10, None, None))
+        .expect("page still enumerates");
+    assert_eq!(names(&page), ["正常.txt"]);
+    assert_eq!(page.cursor().total, 1);
+}
+
 #[cfg(windows)]
 #[test]
 fn scenario_case_refresh_updates_snapshot_preserving_entry_ids() {
