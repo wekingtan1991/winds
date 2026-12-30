@@ -748,10 +748,21 @@ fn per_window_scopes_are_independent_and_dropping_a_scope_discards_its_stack() {
         "the other window's step stays untouched"
     );
 
+    // Dropping a scope models closing its window: the remaining stack is
+    // neither persisted nor shared with other windows.
+    let first_again = dir.path().join("first-c.txt");
+    fs::rename(&first_from, &first_again).expect("rename file again");
+    window_one.push(Transaction::complete(
+        UndoOperation::Rename,
+        vec![UndoStep::renamed(test_id(32), &first_from, &first_again)],
+    ));
+    assert_eq!(window_one.depth(), 1);
     drop(window_one);
     let mut reopened = UndoScope::new();
     assert!(reopened.is_empty());
     assert!(reopened.undo(&context).is_none());
+    assert!(first_again.exists());
+    assert!(!first_from.exists());
 
     assert!(window_two.undo(&context).is_some());
     assert!(second_from.exists());

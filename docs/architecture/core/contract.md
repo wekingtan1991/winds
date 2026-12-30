@@ -30,7 +30,7 @@
 | `ConflictNameTemplate` | `src/undo/naming.rs` | 冲突恢复名的本地化格式模板 |
 | `PathsError` / `ListingError` / `OperationsError` / `UndoError` | 各同名模块 | 按模块自带的错误枚举，不跨模块复用 |
 
-`paths`、`listing`、`operations` 与 `undo` 的错误枚举内部保留路径与操作名，`Debug` 输出可用于本地诊断；对外只经 `UserFacingSummary` 给出 `MessageKey`，由宿主查 `locales/` 渲染，不把路径或原始异常回传视图层。`BatchOutcome` 以逻辑标识记录条目，承载部分完成与撤销降级两种终态，字段语义见[撤销与事务语义](../../adr/0004-undo-semantics.md)。`UndoOutcome` 同样不回传路径：条目以 `EntryId` 标识，冲突改名以 `EntryName` 回传新显示名；跳过条目在 `UndoSkipped` 内保留领域错误（操作名、路径与错误源）供本地诊断，`reason` 只给 `MessageKey`。回滚实现见[撤销语义](undo.md)。
+`paths`、`listing`、`operations` 与 `undo` 的错误枚举内部保留路径与操作名，`Debug` 输出可用于本地诊断；对外只经 `UserFacingSummary` 给出 `MessageKey`，由宿主查 `locales/` 渲染，不把路径或原始异常回传视图层。`BatchOutcome` 以逻辑标识记录条目，承载部分完成与撤销降级两种终态，字段语义见[撤销与事务语义](../../adr/0004-undo-semantics.md)。`UndoOutcome` 中供视图层消费的只有逻辑标识、冲突改名的显示名与 `UndoSkipped::reason` 的 `MessageKey`；跳过条目在 `UndoSkipped` 内保留的领域错误（操作名、路径与错误源）仅用于本地诊断，不进入界面或日志。回滚实现见[撤销语义](undo.md)。
 
 ## EntryId 签发与稳定性
 

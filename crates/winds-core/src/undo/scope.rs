@@ -44,8 +44,9 @@ pub trait UndoStepBudget {
 ///
 /// Capacity, expiry, FIFO eviction, and restore-from-staging behavior land with
 /// the overwrite ticket. The scope notifies the slot when a transaction's
-/// backups are no longer reachable: when its step is evicted from the stack or
-/// when the step is undone.
+/// backups become unreachable: when its step is evicted from the stack, when
+/// the step is undone, or when the budget rejects the transaction before it
+/// ever enters the stack.
 pub trait OverwriteStaging {
     /// Releases the backups staged for `transaction`.
     fn release(&mut self, transaction: &Transaction);
@@ -111,7 +112,13 @@ impl UndoSkipped {
     }
 }
 
-/// Path-free result of rolling back the newest transaction in a scope.
+/// Result of rolling back the newest transaction in a scope.
+///
+/// Entries are identified with logical identifiers and display names, and only
+/// [`conflict_renames`](Self::conflict_renames) and the redacted
+/// [`UndoSkipped::reason`] keys are meant for the view layer. Skipped entries
+/// keep their domain error, including the internal path, for local diagnosis
+/// only.
 #[derive(Debug)]
 pub struct UndoOutcome {
     operation: UndoOperation,
@@ -142,7 +149,8 @@ impl UndoOutcome {
         &self.conflict_renames
     }
 
-    /// Returns the entries skipped during rollback with their redacted reasons.
+    /// Returns the entries skipped during rollback; read each reason through
+    /// [`UndoSkipped::reason`].
     pub fn skipped(&self) -> &[UndoSkipped] {
         &self.skipped
     }
@@ -191,8 +199,9 @@ impl UndoScope {
     /// Offers `transaction` as the newest undo step.
     ///
     /// A transaction without successful steps is ignored. When the per-step
-    /// budget rejects it, nothing enters the stack and existing steps are kept.
-    /// When the stack is full, the oldest step is evicted before recording.
+    /// budget rejects it, nothing enters the stack, existing steps are kept,
+    /// and any backups staged for it are released. When the stack is full, the
+    /// oldest step is evicted before recording.
     pub fn push(&mut self, transaction: Transaction) -> RecordOutcome {
         if transaction.is_empty() {
             return RecordOutcome::Empty;
