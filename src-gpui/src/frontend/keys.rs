@@ -10,15 +10,15 @@ use winds_view_logic::keybinding::{
     CommandIntent, KeyChord, KeyTable, LogicalKey, Modifiers, default_key_table,
 };
 
+/// Translates native modifier flags into the logical modifier flags.
+pub fn logical_modifiers(native: &gpui_kit::Modifiers) -> Modifiers {
+    Modifiers::new(native.control, native.alt, native.shift, native.platform)
+}
+
 /// Translates a native keystroke into a logical chord.
 pub fn chord_from_keystroke(keystroke: &Keystroke) -> Option<KeyChord> {
     let key = logical_key(&keystroke.key)?;
-    let modifiers = Modifiers::new(
-        keystroke.modifiers.control,
-        keystroke.modifiers.alt,
-        keystroke.modifiers.shift,
-        keystroke.modifiers.platform,
-    );
+    let modifiers = logical_modifiers(&keystroke.modifiers);
     Some(KeyChord::new(modifiers, key))
 }
 
@@ -27,6 +27,34 @@ pub fn command_for_keystroke(keystroke: &Keystroke) -> Option<CommandIntent> {
     static TABLE: OnceLock<KeyTable> = OnceLock::new();
     let chord = chord_from_keystroke(keystroke)?;
     TABLE.get_or_init(default_key_table).resolve(chord)
+}
+
+/// Resolves a Shift-modified navigation chord through the default key table.
+///
+/// Shift extends the selection for navigation keys instead of claiming a key
+/// binding, so the chord is looked up without the Shift bit and the caller
+/// reads Shift from [`logical_modifiers`].
+pub fn navigation_command_for_keystroke(keystroke: &Keystroke) -> Option<CommandIntent> {
+    static TABLE: OnceLock<KeyTable> = OnceLock::new();
+    let key = logical_key(&keystroke.key)?;
+    let native = &keystroke.modifiers;
+    if native.control || native.alt || native.platform || !native.shift {
+        return None;
+    }
+    let intent = TABLE.get_or_init(default_key_table).resolve(KeyChord::new(
+        Modifiers::new(false, false, false, false),
+        key,
+    ))?;
+    matches!(
+        intent,
+        CommandIntent::MoveUp
+            | CommandIntent::MoveDown
+            | CommandIntent::MoveToFirst
+            | CommandIntent::MoveToLast
+            | CommandIntent::PageUp
+            | CommandIntent::PageDown
+    )
+    .then_some(intent)
 }
 
 /// Maps a native key name to its logical key.
@@ -59,7 +87,9 @@ mod tests {
     use gpui_kit::{Keystroke, Modifiers as GpuiModifiers};
     use winds_view_logic::keybinding::{CommandIntent, LogicalKey};
 
-    use super::{command_for_keystroke, logical_key};
+    use super::{
+        command_for_keystroke, logical_key, logical_modifiers, navigation_command_for_keystroke,
+    };
 
     fn keystroke(key: &str, control: bool, alt: bool) -> Keystroke {
         Keystroke {
@@ -115,6 +145,32 @@ mod tests {
         );
         assert_eq!(
             command_for_keystroke(&keystroke("left", false, false)),
+            None
+        );
+    }
+
+    #[test]
+    fn shift_navigation_chords_resolve_without_claiming_a_key_binding() {
+        let shifted = Keystroke {
+            key: "down".to_owned(),
+            key_char: None,
+            modifiers: GpuiModifiers {
+                shift: true,
+                ..GpuiModifiers::default()
+            },
+        };
+        assert_eq!(command_for_keystroke(&shifted), None);
+        assert_eq!(
+            navigation_command_for_keystroke(&shifted),
+            Some(CommandIntent::MoveDown)
+        );
+        assert!(logical_modifiers(&shifted.modifiers).shift);
+        assert_eq!(
+            navigation_command_for_keystroke(&keystroke("down", true, false)),
+            None
+        );
+        assert_eq!(
+            navigation_command_for_keystroke(&keystroke("enter", false, false)),
             None
         );
     }

@@ -92,6 +92,15 @@ impl ListingEngine {
         self.lock_paths().describe_location(target)
     }
 
+    /// Describes a child directory of `parent` by a single entry name.
+    pub fn child_location(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<AddressLocation, PathsError> {
+        self.lock_paths().child_location(parent, name)
+    }
+
     /// Resolves address-bar text into a navigable location.
     pub fn resolve_address(&self, input: &str, home: &Path) -> Result<AddressLocation, PathsError> {
         self.lock_paths().resolve_address(input, home)

@@ -73,6 +73,16 @@ impl<P: DirectoryPort> DirectoryNavigation<P> {
         self.port.resolve_address(input)
     }
 
+    /// Resolves a child directory by logical parent target and entry name
+    /// through the port, without switching navigation.
+    pub fn resolve_child_directory(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<winds_core::paths::AddressLocation, DirectoryError> {
+        self.port.resolve_child_directory(parent, name)
+    }
+
     /// Returns the observation of the last completed page, if the port keeps one.
     pub fn last_page_observation(&self) -> Option<PageObservation> {
         self.port.last_page_observation()
@@ -152,6 +162,18 @@ mod tests {
                 .lock()
                 .expect("address inputs lock")
                 .push(input.to_owned());
+            Err(DirectoryError::Paths(
+                winds_core::paths::PathsError::InvalidAddress {
+                    context: DiagnosticContext::new("test"),
+                },
+            ))
+        }
+
+        fn resolve_child_directory(
+            &self,
+            _parent: &DirTarget,
+            _name: &str,
+        ) -> Result<winds_core::paths::AddressLocation, DirectoryError> {
             Err(DirectoryError::Paths(
                 winds_core::paths::PathsError::InvalidAddress {
                     context: DiagnosticContext::new("test"),

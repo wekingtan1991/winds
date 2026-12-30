@@ -12,9 +12,9 @@ use winds_app::cancellation::CancelToken;
 use winds_app::ports::directory::{DirectoryError, DirectoryPort};
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
 use winds_core::contract::{
-    EntryAttributes, EntryIdIssuer, EntryIdStability, EntryKind, EntryName, EntryRow, FileEntry,
-    PageCursor, PageRequest, PageResponse, PlaceholderState, RootId, SnapshotId, SortDirection,
-    SortField, SortIntent,
+    DirTarget, EntryAttributes, EntryIdIssuer, EntryIdStability, EntryKind, EntryName, EntryRow,
+    FileEntry, PageCursor, PageRequest, PageResponse, PlaceholderState, RootId, SnapshotId,
+    SortDirection, SortField, SortIntent,
 };
 use winds_core::diagnostics::DiagnosticContext;
 use winds_core::listing::ListingEngine;
@@ -35,6 +35,14 @@ struct RecordingPort {
 impl DirectoryPort for RecordingPort {
     fn resolve_address(&self, input: &str) -> Result<AddressLocation, DirectoryError> {
         self.inner.resolve_address(input)
+    }
+
+    fn resolve_child_directory(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<AddressLocation, DirectoryError> {
+        self.inner.resolve_child_directory(parent, name)
     }
 
     async fn list_page(
@@ -114,6 +122,16 @@ impl SortFakePort {
 
 impl DirectoryPort for SortFakePort {
     fn resolve_address(&self, _input: &str) -> Result<AddressLocation, DirectoryError> {
+        Err(DirectoryError::Paths(PathsError::InvalidAddress {
+            context: DiagnosticContext::new("sort-fake-port"),
+        }))
+    }
+
+    fn resolve_child_directory(
+        &self,
+        _parent: &DirTarget,
+        _name: &str,
+    ) -> Result<AddressLocation, DirectoryError> {
         Err(DirectoryError::Paths(PathsError::InvalidAddress {
             context: DiagnosticContext::new("sort-fake-port"),
         }))
@@ -751,6 +769,16 @@ struct DeferredPort {
 
 impl DirectoryPort for DeferredPort {
     fn resolve_address(&self, _input: &str) -> Result<AddressLocation, DirectoryError> {
+        Err(DirectoryError::Paths(PathsError::InvalidAddress {
+            context: DiagnosticContext::new("deferred-port"),
+        }))
+    }
+
+    fn resolve_child_directory(
+        &self,
+        _parent: &DirTarget,
+        _name: &str,
+    ) -> Result<AddressLocation, DirectoryError> {
         Err(DirectoryError::Paths(PathsError::InvalidAddress {
             context: DiagnosticContext::new("deferred-port"),
         }))

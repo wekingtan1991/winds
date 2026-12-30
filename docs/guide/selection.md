@@ -24,4 +24,6 @@
 
 ## 当前状态
 
-`crates/winds-view-logic/src/selection.rs` 已实现 `SelectionModel` 与逻辑标识契约测试，`crates/winds-view-logic/src/navigation.rs` 与 `crates/winds-view-logic/src/marquee.rs` 分别提供键盘导航换算与框选矩形行区间换算；键盘与框选场景测试名按[验证场景登记表](../development/performance/scenarios.md)落地。指针交互层与界面接入随对应票补齐。
+`crates/winds-view-logic/src/selection.rs` 已实现 `SelectionModel` 与逻辑标识契约测试，`crates/winds-view-logic/src/navigation.rs` 与 `crates/winds-view-logic/src/marquee.rs` 分别提供键盘导航换算与框选矩形行区间换算；键盘与框选场景测试名按[验证场景登记表](../development/performance/scenarios.md)落地。
+
+产品窗口已接入行点击、Ctrl 隔选、Shift 从锚点连选、Ctrl+A 全选标记、方向键/Shift+方向键/Home/End/PageUp/PageDown 导航与回车进入选中目录。选区高亮使用主题调色板 token，视图层只把当前可见窗口内的选中行换算为显示索引，切换目录或重排时清空选区；地址栏编辑态下列表不抢占按键。框选与反选交互仍随对应票补齐。

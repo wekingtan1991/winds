@@ -508,3 +508,49 @@ fn engine_resolves_address_input_into_anchor_relative_segments_and_targets() {
         .collect();
     assert_eq!(labels, vec![r"\\文件服务器\共享目录", "中文"]);
 }
+
+#[test]
+fn child_location_resolves_a_single_entry_name_under_the_parent_target() {
+    let dir = tempdir().expect("temp directory");
+    let subdir = dir.path().join("子目录");
+    std::fs::create_dir(&subdir).expect("create child directory");
+    let mut engine = PathEngine::new();
+    let root = engine
+        .register_root(dir.path())
+        .expect("register directory root");
+    let parent = DirTarget::new(
+        engine
+            .make_entry_id(&root, "")
+            .expect("parent target id is created"),
+    );
+
+    let child = engine
+        .child_location(&parent, "子目录")
+        .expect("single entry name resolves to a child location");
+    assert_eq!(child.display(), subdir.to_string_lossy());
+    let labels: Vec<&str> = child
+        .segments()
+        .iter()
+        .map(|segment| segment.label())
+        .collect();
+    assert_eq!(
+        labels,
+        vec![
+            dir.path().file_name().unwrap().to_string_lossy().as_ref(),
+            "子目录"
+        ]
+    );
+    assert_eq!(
+        engine
+            .describe_location(child.target())
+            .expect("child target round trips"),
+        child
+    );
+
+    for rejected in ["..", ".", r"a\b", r"a/b", "C:\\Windows", ""] {
+        assert!(matches!(
+            engine.child_location(&parent, rejected),
+            Err(PathsError::OutOfBounds { .. })
+        ));
+    }
+}

@@ -9,11 +9,15 @@ use gpui_kit::{
 };
 use winds_app::ports::directory::{DirectoryPort, PageObservation};
 use winds_app::usecases::directory_navigation::{DirectoryNavigation, PageLoad};
-use winds_core::contract::{FilterIntent, PageRequest, SnapshotId, SortField, SortIntent};
+use winds_core::contract::{
+    EntryId, EntryKind, EntryRow, FilterIntent, PageRequest, SnapshotId, SortField, SortIntent,
+};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
 use winds_core::paths::AddressLocation;
 use winds_view_logic::history::NavigationHistory;
-use winds_view_logic::keybinding::CommandIntent;
+use winds_view_logic::keybinding::{CommandIntent, Modifiers as LogicalModifiers};
+use winds_view_logic::navigation::{ScrollFollow, navigation_target, scroll_follow};
+use winds_view_logic::selection::SelectionModel;
 use winds_view_logic::sort::{
     SortController, column_sort_state_key, sort_direction_key, sort_field_key,
 };
@@ -22,7 +26,7 @@ use winds_view_logic::window::{LIST_PAGE_SIZE, PageRange, PageWindow, visible_ro
 use super::i18n::Catalogs;
 use super::keys;
 use super::regions::{self, ColumnHeader, HeaderSortState, LIST_CHROME_H, SortHeaderLabels};
-use super::tables::{self, ListTypeLabels};
+use super::tables::{self, ListTypeLabels, RowClickHandler};
 use super::test_control::experience::{ExperienceRecorder, PAGE_FILL, SWITCH};
 use super::theme::{Fonts, Palette};
 
@@ -33,6 +37,18 @@ const ADDRESS_EDIT_ZONE_W: f32 = 44.0;
 const PROBE_NAME_SAMPLE: usize = 16;
 /// Leading file names included in probe snapshots to skip the directory group.
 const PROBE_FILE_SAMPLE: usize = 8;
+
+fn is_navigation_intent(intent: CommandIntent) -> bool {
+    matches!(
+        intent,
+        CommandIntent::MoveUp
+            | CommandIntent::MoveDown
+            | CommandIntent::MoveToFirst
+            | CommandIntent::MoveToLast
+            | CommandIntent::PageUp
+            | CommandIntent::PageDown
+    )
+}
 
 /// Root view of the product window: address/breadcrumb region, paged list region and status bar.
 pub struct ProductPage<P: DirectoryPort> {
@@ -58,6 +74,8 @@ pub struct ProductPage<P: DirectoryPort> {
     epoch: u64,
     scroll: UniformListScrollHandle,
     window: Rc<PageWindow>,
+    selection: SelectionModel,
+    focused_row: Option<usize>,
     pending: Option<PageRange>,
     loaded_once: bool,
     failed: Option<MessageKey>,
@@ -127,6 +145,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             epoch: 0,
             scroll: UniformListScrollHandle::new(),
             window: Rc::new(PageWindow::empty()),
+            selection: SelectionModel::new(),
+            focused_row: None,
             pending: None,
             loaded_once: false,
             failed: None,
@@ -186,6 +206,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 "start": self.window.start(),
                 "names": self.window_names_sample(),
                 "files": self.window_files_sample(),
+            },
+            "selection": {
+                "rows": self.visible_selected_rows(),
+                "focusedRow": self.focused_row,
+                "selectAll": self.selection.is_select_all(),
             },
             "status": self.status_text(),
             "lastLoad": self.navigation.last_page_observation().map(|observation| {
@@ -265,6 +290,41 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             .collect()
     }
 
+    /// Absolute row indexes of selected data rows in the current visible page window.
+    fn visible_selected_rows(&self) -> Vec<usize> {
+        self.window
+            .rows()
+            .iter()
+            .enumerate()
+            .filter_map(|(offset, row)| match row {
+                EntryRow::Data(entry) if self.selection.is_selected(&entry.id) => {
+                    Some(self.window.start() + offset)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Logical identifiers of data rows in the current visible page window.
+    fn visible_entry_ids(&self) -> Vec<EntryId> {
+        self.window
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                EntryRow::Data(entry) => Some(entry.id.clone()),
+                EntryRow::GroupHeader(_) => None,
+            })
+            .collect()
+    }
+
+    /// Logical identifier at an absolute snapshot row index when loaded.
+    fn entry_id_at(&self, row: usize) -> Option<EntryId> {
+        match self.window.row(row) {
+            Some(EntryRow::Data(entry)) => Some(entry.id.clone()),
+            _ => None,
+        }
+    }
+
     /// Names of rows currently held in the bounded visible page window.
     #[cfg(test)]
     pub(crate) fn loaded_names_for_test(&self) -> Vec<String> {
@@ -341,6 +401,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.failed = None;
         self.failed_range = None;
         self.window = Rc::new(PageWindow::empty());
+        self.selection.clear();
+        self.focused_row = None;
         self.scroll
             .0
             .borrow()
@@ -434,31 +496,180 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(intent) = keys::command_for_keystroke(&event.keystroke) else {
+        let bound = keys::command_for_keystroke(&event.keystroke);
+        if self.address_editing {
+            match bound {
+                Some(CommandIntent::FocusAddressBar) => {
+                    self.begin_address_edit(window, cx);
+                    cx.stop_propagation();
+                }
+                Some(CommandIntent::CancelOrClearSelection) => {
+                    self.cancel_address_edit(window, cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
             return;
-        };
+        }
+        let modifiers = keys::logical_modifiers(&event.keystroke.modifiers);
+        let intent = bound.or_else(|| keys::navigation_command_for_keystroke(&event.keystroke));
         match intent {
-            CommandIntent::FocusAddressBar => {
+            Some(CommandIntent::FocusAddressBar) => {
                 self.begin_address_edit(window, cx);
                 cx.stop_propagation();
             }
-            CommandIntent::NavigateBack if !self.address_editing => {
+            Some(CommandIntent::NavigateBack) => {
                 self.navigate_back(window, cx);
                 cx.stop_propagation();
             }
-            CommandIntent::NavigateForward if !self.address_editing => {
+            Some(CommandIntent::NavigateForward) => {
                 self.navigate_forward(window, cx);
                 cx.stop_propagation();
             }
-            CommandIntent::NavigateToParent if !self.address_editing => {
+            Some(CommandIntent::NavigateToParent) => {
                 self.navigate_parent(window, cx);
                 cx.stop_propagation();
             }
-            CommandIntent::CancelOrClearSelection if self.address_editing => {
-                self.cancel_address_edit(window, cx);
+            Some(CommandIntent::SelectAll) => {
+                self.selection.select_all();
+                cx.notify();
+                cx.stop_propagation();
+            }
+            Some(CommandIntent::CancelOrClearSelection) => {
+                self.selection.clear();
+                self.focused_row = None;
+                cx.notify();
+                cx.stop_propagation();
+            }
+            Some(CommandIntent::OpenSelected) => {
+                self.open_selected(window, cx);
+                cx.stop_propagation();
+            }
+            Some(intent) if is_navigation_intent(intent) => {
+                self.move_focus(intent, modifiers, window, cx);
                 cx.stop_propagation();
             }
             _ => {}
+        }
+    }
+
+    fn on_row_clicked(
+        &mut self,
+        row: usize,
+        modifiers: LogicalModifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.entry_id_at(row) else {
+            return;
+        };
+        let visible_ids = self.visible_entry_ids();
+        if modifiers.shift {
+            self.selection.extend_range(&visible_ids, id);
+        } else if modifiers.ctrl {
+            self.selection.toggle_one(id);
+        } else {
+            self.selection.select_one(id);
+        }
+        self.focused_row = Some(row);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Moves the focused row with the keyboard, following the target into an
+    /// unloaded page when needed and extending from the anchor while Shift is held.
+    fn move_focus(
+        &mut self,
+        intent: CommandIntent,
+        modifiers: LogicalModifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.window.total();
+        if total == 0 {
+            return;
+        }
+        let row_height = self.palette.row_h;
+        let list_height = (f32::from(window.viewport_size().height) - LIST_CHROME_H).max(0.0);
+        let page_size = (list_height / row_height).ceil().max(1.0) as usize;
+        let Some(target_row) = navigation_target(intent, self.focused_row, total, page_size) else {
+            return;
+        };
+        let current_scroll = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        let viewport = visible_rows(current_scroll, list_height, row_height, total);
+        let follow_y = match scroll_follow(target_row, viewport) {
+            ScrollFollow::None => None,
+            ScrollFollow::ScrollUp { target_row } => Some(target_row as f32 * row_height),
+            ScrollFollow::ScrollDown { target_row } => {
+                Some(((target_row + 1) as f32 * row_height - list_height).max(0.0))
+            }
+        };
+        if let Some(follow_y) = follow_y {
+            self.scroll
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(point(px(0.0), px(-follow_y)));
+        }
+        self.focused_row = Some(target_row);
+        if let Some(id) = self.entry_id_at(target_row) {
+            if modifiers.shift {
+                let visible_ids = self.visible_entry_ids();
+                self.selection.extend_range(&visible_ids, id);
+            } else {
+                self.selection.select_one(id);
+            }
+        } else if !modifiers.shift {
+            self.selection.clear();
+        }
+        cx.notify();
+    }
+
+    /// Enters the focused directory entry, if any, without building paths in the view layer.
+    fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.focused_row.or_else(|| {
+            self.window
+                .rows()
+                .iter()
+                .position(|row| matches!(row, EntryRow::Data(_)))
+                .map(|offset| self.window.start() + offset)
+        });
+        let Some(EntryRow::Data(entry)) = row.and_then(|row| self.window.row(row)) else {
+            return;
+        };
+        if entry.kind != EntryKind::Directory {
+            return;
+        }
+        let name = entry.name.as_str().to_owned();
+        match self
+            .navigation
+            .resolve_child_directory(self.location.target(), &name)
+        {
+            Ok(location) => {
+                self.address_error = None;
+                self.go_to(location, window, cx);
+            }
+            Err(error) => {
+                self.address_error = Some(error.user_summary().key());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Resolves a pending keyboard focus once its page has arrived.
+    fn sync_focus_after_load(&mut self) {
+        let Some(row) = self.focused_row else {
+            return;
+        };
+        if self.selection.focus().is_some() {
+            if let Some(offset) = self.window.rows().iter().position(|entry| match entry {
+                EntryRow::Data(data) => self.selection.focus() == Some(&data.id),
+                EntryRow::GroupHeader(_) => false,
+            }) {
+                self.focused_row = Some(self.window.start() + offset);
+            }
+        } else if let Some(id) = self.entry_id_at(row) {
+            self.selection.select_one(id);
         }
     }
 
@@ -503,6 +714,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// so any in-flight response from before the click is discarded.
     fn on_sort_column_clicked(&mut self, field: SortField, cx: &mut Context<Self>) {
         self.sort.click(field);
+        self.selection.clear();
+        self.focused_row = None;
         let target = self.sort.page_target(self.window.snapshot());
         self.epoch = self.epoch.wrapping_add(1);
         self.scroll
@@ -545,18 +758,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     )
                     .into_any_element(),
             ];
-            if let Some(key) = self.address_error {
-                let message = self.catalogs.resolve(key.as_str(), &[]);
-                children.push(
-                    div()
-                        .id(regions::ADDRESS_ERROR_ID)
-                        .test_support()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_color(palette.fg_muted)
-                        .child(message)
-                        .into_any_element(),
-                );
+            if let Some(error) = self.address_error_element(palette) {
+                children.push(error);
             }
             children
         } else {
@@ -586,7 +789,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                             })),
                     );
             }
-            vec![
+            let mut children = vec![
                 crumbs.into_any_element(),
                 div()
                     .id(regions::ADDRESS_EDIT_ZONE_ID)
@@ -599,12 +802,31 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                         this.begin_address_edit(window, cx);
                     }))
                     .into_any_element(),
-            ]
+            ];
+            if let Some(error) = self.address_error_element(palette) {
+                children.push(error);
+            }
+            children
         };
         regions::render_address_region(
             palette,
             &self.fonts,
             regions::render_address_bar(palette, children),
+        )
+    }
+
+    fn address_error_element(&self, palette: &Palette) -> Option<AnyElement> {
+        let key = self.address_error?;
+        let message = self.catalogs.resolve(key.as_str(), &[]);
+        Some(
+            div()
+                .id(regions::ADDRESS_ERROR_ID)
+                .test_support()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(palette.fg_muted)
+                .child(message)
+                .into_any_element(),
         )
     }
 
@@ -703,6 +925,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 if let Some(recorder) = &self.experience {
                     recorder.mark_ready();
                 }
+                self.sync_focus_after_load();
                 if !valid {
                     self.request_page(
                         PageRange {
@@ -721,7 +944,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         }
     }
 
-    fn render_body(&self) -> AnyElement {
+    fn render_body(&self, on_row_click: RowClickHandler) -> AnyElement {
         if let Some(key) = self.failed {
             let message = self.catalogs.resolve(key.as_str(), &[]);
             return regions::render_list_message(&self.palette, &self.fonts, &message, None);
@@ -736,10 +959,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         }
         tables::render_virtual_list(
             Rc::clone(&self.window),
+            Rc::new(self.visible_selected_rows()),
+            self.focused_row,
             &self.scroll,
             &self.palette,
             &self.fonts,
             &self.type_labels,
+            on_row_click,
         )
     }
 }
@@ -747,7 +973,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_page(window, cx);
-        let body = self.render_body();
+        let on_row_click: RowClickHandler = Rc::new(cx.listener(
+            |this, (row, modifiers): &(usize, LogicalModifiers), gpui_window, cx| {
+                this.on_row_clicked(*row, *modifiers, gpui_window, cx);
+            },
+        ));
+        let body = self.render_body(on_row_click);
         let address = self.render_address_region(cx);
         let status = self.status_text();
         div()
