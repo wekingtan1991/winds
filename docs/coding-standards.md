@@ -105,6 +105,7 @@
   - 拖放落点由后端校验路径与权限。
   - 选区只保存逻辑标识，不保存路径字符串。
 - **纯逻辑下沉**：选区、键盘、列定义、布局数学放 `winds-view-logic`（无 GPUI 依赖）；用例编排与端口 trait 在 `winds-app`，端口全集以 `docs/architecture/app.md` 的端口表为准。
+- **平台能力归属**：Windows 专属文件系统能力的接口与宿主实现边界见 [ADR-0009](adr/0009-windows-fs-capability-ownership.md)。
 - **无依赖环**：各 crate 顶层模块之间不新增依赖环；出现环时解开其中一个方向的引用，不把环写进基线。
 - **撤销语义**：`Transaction` 是撤销的最小回滚粒度；一个 `Operation` 可含多个条目；`Undo Scope` 会话内、每窗口独立、默认 20 步（见 [ADR-0004](adr/0004-undo-semantics.md)）。
 - **不建索引数据库**：不做全盘搜索；右键菜单全自绘，不消费第三方 Shell 扩展（见 [ADR-0002](adr/0002-shell-integration.md)）。

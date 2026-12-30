@@ -14,7 +14,7 @@
 
 - Winds 为普通权限应用，不含管理员启动器、内核驱动或任何 Windows 服务。
 - 文件访问受操作系统用户权限与 ACL 约束；权限不足的提示与重试行为待对应票确定。
-- 系统副作用经 `winds-app` 的端口 trait 隔离，平台调用集中在 `src/platform/`，不暴露给视图层与纯逻辑层。
+- 系统副作用经 `winds-app` 的端口 trait 与 `winds-core` 的能力接口隔离，平台调用集中在 `src/platform/`，不暴露给视图层与纯逻辑层（见 [ADR-0009](../adr/0009-windows-fs-capability-ownership.md)）。
 
 ## 依赖与供应链
 

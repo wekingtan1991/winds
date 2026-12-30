@@ -6,12 +6,12 @@
 
 - 窗口与单实例控制。
 - 应用内快捷键注册与托盘等平台集成（不提供全局系统快捷键，见[快捷键](../design/hotkey.md)；具体范围随功能实现票拍板）。
-- 将平台副作用通过 `winds-app` 的端口接口提供给用例层。
+- 将平台副作用通过 `winds-app` 的端口接口提供给用例层，并实现 `winds-core` 定义的文件系统能力接口（占位判定、介质判定、回收站等），启动时注入核心层。
 - 启动、退出与更新检查的宿主侧接线。
 
 ## 边界
 
-- 平台相关代码放在 `src/platform/`，不混入 `winds-core` 与 `winds-view-logic`。
+- 平台相关代码放在 `src/platform/`，不混入 `winds-core` 与 `winds-view-logic`；Windows 专属文件系统能力的接口在 `winds-core`，实现由宿主在 `src/platform/` 提供并注入（见 [ADR-0009](../adr/0009-windows-fs-capability-ownership.md)）。
 - 宿主负责实现 `ShellPort`、`DialogPort`、`UpdatePort`、`SettingsStore` 的适配，不把平台 API 暴露给视图层与纯逻辑层。
 
 ## 当前实现
@@ -20,9 +20,10 @@
 - 单实例：Windows 会话内命名互斥量；不带测试标识的实例与已安装版共用 `Local\Winds.SingleInstance`，带测试标识的实例使用独立锁，可与其他实例并存；二次启动被锁拦截后直接退出。
 - 窗口生命周期：普通启动打开产品窗口并聚焦，关闭最后一个窗口即退出；隔离实例默认不抢焦点，`--probe-active` 可使其成为活动窗口供观测，`--probe-exit-ms` 仅限隔离实例用于驱动正常退出路径，`--test-actions` 仅限隔离实例读取模拟键鼠动作文件并在执行完成后正常退出，`--test-screenshot` 与 `--test-state` 仅限隔离实例在执行动作后写出窗口截图 PNG 与状态 JSON 再正常退出。
 - 窗口约束：产品窗口默认 1440×900 逻辑像素、最小 860×560 逻辑像素，沿用系统原生标题栏；根页面 `frontend/pages` 的 `ProductPage` 渲染单窗格三区骨架，数值见[窗口与主题](../design/window.md)。
-- 快捷键、托盘与端口适配尚未实现；隔离实例的标识、清理与输入控制规则见[测试控制](../development/gpui/test-controls.md)。
+- 快捷键、托盘与端口适配尚未实现；隔离实例的标识、清理与输入控制规则见[测试控制](../development/gpui/test-controls.md)。文件系统能力接口（占位判定、介质判定、回收站）的 Windows 实现尚未落地，归属见 [ADR-0009](../adr/0009-windows-fs-capability-ownership.md)。
 
 ## 参考
 
 - [ADR-0001](../adr/0001-tech-stack.md) 说明技术栈与 GPUI 接入条件。
+- [ADR-0009](../adr/0009-windows-fs-capability-ownership.md) 说明 Windows 专属文件系统能力的接口归属与宿主注入方式。
 - 环境与构建命令见[开发指南](../development/README.md)。
