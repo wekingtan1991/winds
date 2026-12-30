@@ -35,6 +35,7 @@ impl MessageKey {
         Self::PATHS_UNKNOWN_ROOT,
         Self::PATHS_INVALID_ENTRY_ID,
         Self::PATHS_INVALID_ADDRESS,
+        Self::PATHS_INVALID_ENTRY_NAME,
         Self::BATCH_COMPLETED,
         Self::BATCH_PARTIAL,
         Self::BATCH_NONE,
@@ -92,6 +93,8 @@ impl MessageKey {
     pub const PATHS_INVALID_ENTRY_ID: Self = Self("error.paths.invalid_entry_id");
     /// Locale key for address-bar input that is not an absolute path.
     pub const PATHS_INVALID_ADDRESS: Self = Self("error.paths.invalid_address");
+    /// Locale key for an entry name that violates the Windows naming rules.
+    pub const PATHS_INVALID_ENTRY_NAME: Self = Self("error.paths.invalid_entry_name");
 
     /// Locale key for a fully completed batch.
     pub const BATCH_COMPLETED: Self = Self("error.batch.completed");

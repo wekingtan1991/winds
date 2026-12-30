@@ -569,3 +569,55 @@ fn unc_paths_enumerate_with_degraded_ids_and_reissue_on_refresh() {
     assert_eq!(second.name.as_str(), "中文.txt");
     assert_ne!(second.id, first.id, "degraded ids are reissued on refresh");
 }
+
+#[test]
+fn emoji_and_chinese_entry_names_round_trip_through_enumeration() {
+    let dir = tempdir().expect("temporary directory");
+    fs::create_dir(dir.path().join("资料📝夹")).expect("create emoji directory");
+    fs::write(dir.path().join("笔记📝.txt"), "内容").expect("write emoji file");
+
+    let (engine, root) = engine_with_root(dir.path());
+    let target = engine.directory_target(&root, "").expect("root target");
+    let page = engine
+        .list_page(&request(&target, 0, 10, None, None))
+        .expect("emoji page");
+    let found = names(&page);
+    assert!(found.contains(&"资料📝夹".to_owned()), "names: {found:?}");
+    assert!(found.contains(&"笔记📝.txt".to_owned()), "names: {found:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn directories_deeper_than_max_path_enumerate_through_the_engine() {
+    let dir = tempdir().expect("temporary directory");
+    let mut relative = PathBuf::new();
+    for index in 0..30 {
+        relative.push(format!("深嵌套层{index:02}目录"));
+    }
+    let deep = dir.path().join(&relative);
+    assert!(
+        deep.to_string_lossy().chars().count() > 260,
+        "fixture exceeds the classic MAX_PATH budget",
+    );
+
+    // The fixture is created through the extended-length form because plain
+    // paths beyond 260 characters fail without the OS long-path policy.
+    let mut verbatim = format!(r"\\?\{}", dir.path().display());
+    for segment in relative.components() {
+        verbatim.push('\\');
+        verbatim.push_str(&segment.as_os_str().to_string_lossy());
+        fs::create_dir(&verbatim).expect("deep component is created");
+    }
+    verbatim.push_str(r"\结果.txt");
+    fs::write(&verbatim, "内容").expect("deep leaf file is written");
+
+    let (engine, root) = engine_with_root(dir.path());
+    let target = engine
+        .directory_target(&root, &relative)
+        .expect("deep target");
+    let page = engine
+        .list_page(&request(&target, 0, 10, None, None))
+        .expect("deep page enumerates despite the classic MAX_PATH budget");
+    assert_eq!(page.cursor().total, 1);
+    assert_eq!(names(&page), vec!["结果.txt".to_owned()]);
+}

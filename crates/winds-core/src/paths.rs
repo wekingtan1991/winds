@@ -66,6 +66,13 @@ pub enum PathsError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
+    /// A new entry name violates the Windows naming rules (reserved device
+    /// name, trailing dots or spaces, forbidden characters, or length limit).
+    #[error("entry name violates Windows naming rules")]
+    InvalidEntryName {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
 }
 
 impl UserFacingError for PathsError {
@@ -78,6 +85,7 @@ impl UserFacingError for PathsError {
             Self::UnknownRoot { .. } => MessageKey::PATHS_UNKNOWN_ROOT,
             Self::InvalidEntryId { .. } => MessageKey::PATHS_INVALID_ENTRY_ID,
             Self::InvalidAddress { .. } => MessageKey::PATHS_INVALID_ADDRESS,
+            Self::InvalidEntryName { .. } => MessageKey::PATHS_INVALID_ENTRY_NAME,
         }
     }
 }
@@ -91,7 +99,8 @@ impl DiagnosedError for PathsError {
             | Self::ReparsePoint { context }
             | Self::UnknownRoot { context }
             | Self::InvalidEntryId { context }
-            | Self::InvalidAddress { context } => context,
+            | Self::InvalidAddress { context }
+            | Self::InvalidEntryName { context } => context,
         }
     }
 }
@@ -913,6 +922,107 @@ pub fn unc_parts(path: &Path) -> Result<Option<(String, String)>, PathsError> {
         .kind
         .unc()
         .map(|(server, share)| (server.to_owned(), share.to_owned())))
+}
+
+/// Maximum UTF-16 code units of a single path component on NTFS volumes.
+pub const MAX_ENTRY_NAME_UNITS: usize = 255;
+
+/// Windows-reserved DOS device names that cannot act as file or folder names.
+///
+/// The classic set follows the Win32 naming rules: the name before the first
+/// extension separator is compared case-insensitively, so `CON.txt` is
+/// reserved while `concourse.txt` is a regular name.
+const RESERVED_DEVICE_NAMES: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Validates a name the user wants to give to a new or renamed entry.
+///
+/// The rules follow native Windows semantics: reserved device names (with or
+/// without an extension), trailing dots and spaces, forbidden characters,
+/// control characters, and components beyond
+/// [`MAX_ENTRY_NAME_UNITS`] are rejected. Leading dots and spaces stay valid,
+/// matching the shell. Create and rename call sites must run this check
+/// before touching the filesystem.
+pub fn validate_new_entry_name(name: &OsStr) -> Result<(), PathsError> {
+    const OPERATION: &str = "validate_new_entry_name";
+    let invalid = || PathsError::InvalidEntryName {
+        context: DiagnosticContext::with_path(OPERATION, Path::new(name)),
+    };
+    let text = name.to_str().ok_or_else(invalid)?;
+    if text.is_empty() {
+        return Err(invalid());
+    }
+    if text.chars().any(|ch| {
+        (ch as u32) < 0x20 || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+    }) {
+        return Err(invalid());
+    }
+    if text.encode_utf16().count() > MAX_ENTRY_NAME_UNITS {
+        return Err(invalid());
+    }
+    if text.trim_end_matches(['.', ' ']).len() != text.len() {
+        return Err(invalid());
+    }
+    // The device-name rule applies to the base before the first extension
+    // separator; trailing spaces inside that base are ignored by NT as well.
+    let base = text.split('.').next().unwrap_or(text);
+    let base = base.trim_end_matches([' ', '.']);
+    if RESERVED_DEVICE_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(base))
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Converts a normalized absolute path into the extended-length form used by
+/// internal filesystem calls (`\\?\C:\...` or `\\?\UNC\server\share\...`).
+///
+/// Display text, registered roots and entry identifiers never carry the
+/// prefix; only filesystem call sites apply this conversion, which makes
+/// paths beyond the classic MAX_PATH budget work regardless of the
+/// deployment `LongPathsEnabled` policy. Already-verbatim input is kept,
+/// trailing separators are dropped except on the bare drive root, and
+/// anything that is not a drive or UNC form passes through unchanged.
+#[cfg(windows)]
+pub fn extended_io_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let prefixed: String = if text.starts_with(r"\\?\UNC\") || text.starts_with(r"\\?\") {
+        text.into_owned()
+    } else if let Some(rest) = text.strip_prefix(r"\\") {
+        format!(r"\\?\UNC\{rest}")
+    } else {
+        format!(r"\\?\{text}")
+    };
+    trim_extended_trailing_separator(prefixed)
+}
+
+/// Passes paths through unchanged on hosts without the extended-length form.
+#[cfg(not(windows))]
+pub fn extended_io_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+#[cfg(windows)]
+fn trim_extended_trailing_separator(mut text: String) -> PathBuf {
+    while text.ends_with('\\') {
+        let without = &text[..text.len() - 1];
+        let bytes = without.as_bytes();
+        // `\\?\C:` is the drive root without its separator; NT requires the
+        // trailing backslash there, so it is the only form that keeps one.
+        let is_bare_drive = without.len() == 6
+            && bytes.starts_with(br"\\?\")
+            && bytes[4].is_ascii_alphabetic()
+            && bytes[5] == b':';
+        if is_bare_drive {
+            break;
+        }
+        text.pop();
+    }
+    PathBuf::from(text)
 }
 
 #[cfg(all(test, windows))]
