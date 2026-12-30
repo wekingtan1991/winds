@@ -40,6 +40,8 @@
   "error.operations.permission_denied": "权限不足",
   "error.operations.conflict": "目标位置已存在同名项目",
   "error.operations.invalid_target": "条目位置无法解析",
+  "error.operations.irreversible": "此位置的删除无法撤销",
+  "error.operations.capability_unavailable": "该删除操作当前不可用",
   "error.undo.failed": "撤销失败",
   "error.undo.degraded": "本次操作无法撤销",
   "error.undo.entry_unavailable": "撤销所需条目已不可用",

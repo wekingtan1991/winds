@@ -4,8 +4,12 @@
 //! or entry target plus an intent, the engine validates the entry name against
 //! the Windows naming rules, performs the filesystem work through the
 //! extended-length IO form, and returns the undo transaction to offer to the
-//! window's undo scope (ADR-0004). Copy, cut/paste, delete, and conflict
-//! handling land with the following operations tickets.
+//! window's undo scope (ADR-0004). Delete follows the medium policy of
+//! ADR-0004 and ADR-0009: fixed-medium entries move to the injected
+//! recycle-bin capability and stay undoable, while removable, network, and
+//! unknown media take the irreversible permanent-delete path behind an
+//! explicit confirmation flag. Copy and cut/paste land with the following
+//! operations tickets.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -17,7 +21,7 @@ use thiserror::Error;
 use crate::contract::{DirTarget, EntryId, EntryName, RootId};
 use crate::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey, UserFacingError};
 use crate::paths::{PathEngine, PathIntent, PathsError, extended_io_path, validate_new_entry_name};
-use crate::undo::{Transaction, UndoOperation, UndoStep};
+use crate::undo::{RecycleEntry, Transaction, UndoOperation, UndoStep};
 
 /// Errors produced by file operations.
 #[derive(Debug, Error)]
@@ -94,6 +98,19 @@ pub enum OperationsError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
+    /// The operation target has no recycle-bin semantics, so it was refused
+    /// without the explicit irreversible confirmation.
+    #[error("operation at this location is irreversible")]
+    Irreversible {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
+    /// A required platform capability has not been injected by the host.
+    #[error("required platform capability is unavailable")]
+    CapabilityUnavailable {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
 }
 
 impl From<PathsError> for OperationsError {
@@ -103,6 +120,47 @@ impl From<PathsError> for OperationsError {
         context.path = original.path.clone();
         OperationsError::InvalidTarget { context }
     }
+}
+
+/// Storage medium classification consumed by operation policies (ADR-0009).
+///
+/// `winds-core` only consumes the category; the host classifies the medium
+/// behind a path, for example through `GetDriveTypeW`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    /// Local fixed drive: recycle-bin semantics are available.
+    Fixed,
+    /// Removable media: no recycle-bin semantics, permanent delete only.
+    Removable,
+    /// Network location: no recycle-bin semantics, permanent delete only.
+    Network,
+    /// Unclassified medium: treated like removable media (conservative).
+    Unknown,
+}
+
+/// Interface slot for the host medium probe (ADR-0009), the same injection
+/// pattern as [`crate::paths::PlaceholderProbe`].
+///
+/// An error from [`MediaProbe::classify`] is treated as
+/// [`MediaKind::Unknown`] by the engine, which routes the entry through the
+/// irreversible confirmation path; the conservative default never guesses a
+/// fixed medium.
+pub trait MediaProbe {
+    /// Classifies the medium that backs `path`.
+    fn classify(&self, path: &Path) -> Result<MediaKind, PathsError>;
+}
+
+/// Interface slot for the host recycle-bin capability, delete direction
+/// (ADR-0009). The restore direction lives in [`crate::undo::RecycleBin`].
+///
+/// Tokens returned by [`RecycleBinSink::recycle`] are opaque handles handed
+/// back to [`crate::undo::RecycleBin::restore`] during undo rollback; the
+/// pair of capabilities must agree on them.
+pub trait RecycleBinSink {
+    /// Moves the entry at `path` into the recycle bin, returning its token.
+    fn recycle(&self, path: &Path) -> Result<RecycleEntry, io::Error>;
+    /// Deletes the entry at `path` permanently without recycling it.
+    fn purge(&self, path: &Path) -> Result<(), io::Error>;
 }
 
 impl UserFacingError for OperationsError {
@@ -117,6 +175,8 @@ impl UserFacingError for OperationsError {
             Self::Conflict { .. } => MessageKey::OPERATIONS_CONFLICT,
             Self::InvalidName { .. } => MessageKey::PATHS_INVALID_ENTRY_NAME,
             Self::InvalidTarget { .. } => MessageKey::OPERATIONS_INVALID_TARGET,
+            Self::Irreversible { .. } => MessageKey::OPERATIONS_IRREVERSIBLE,
+            Self::CapabilityUnavailable { .. } => MessageKey::OPERATIONS_CAPABILITY_UNAVAILABLE,
         }
     }
 }
@@ -132,7 +192,9 @@ impl DiagnosedError for OperationsError {
             | Self::PermissionDenied { context, .. }
             | Self::Conflict { context }
             | Self::InvalidName { context }
-            | Self::InvalidTarget { context } => context,
+            | Self::InvalidTarget { context }
+            | Self::Irreversible { context }
+            | Self::CapabilityUnavailable { context } => context,
         }
     }
 }
@@ -189,15 +251,49 @@ impl RenamedEntry {
     }
 }
 
-/// Creates and renames entries under logical targets owned by `winds-core`.
+/// Result of one delete operation: the logical identity of the removed entry
+/// and the transaction for the window's undo scope.
+///
+/// Recycle-bin deletes carry one undo step; permanent deletes carry none and
+/// are never undoable (ADR-0004).
+#[derive(Clone, Debug)]
+pub struct DeletedEntry {
+    entry_id: EntryId,
+    transaction: Transaction,
+}
+
+impl DeletedEntry {
+    /// Returns the logical identifier of the deleted entry.
+    pub fn entry_id(&self) -> &EntryId {
+        &self.entry_id
+    }
+
+    /// Consumes the outcome and returns the transaction for the scope.
+    ///
+    /// An empty transaction marks an irreversible permanent delete; callers
+    /// must not push it onto the undo scope.
+    pub fn into_transaction(self) -> Transaction {
+        self.transaction
+    }
+}
+
+/// Creates, renames, and deletes entries under logical targets owned by
+/// `winds-core`.
 ///
 /// The engine never overwrites an existing entry: creates fail with
 /// [`OperationsError::Conflict`] when the name is taken, and a rename onto an
 /// occupied target is rejected before the filesystem call. A rename to the
 /// identical name (including case) is a no-op that yields an empty
 /// transaction.
+///
+/// Deletes follow the medium policy of ADR-0004 and ADR-0009: fixed-medium
+/// entries go to the injected recycle-bin capability and stay undoable, while
+/// removable, network, and unknown media require the irreversible
+/// confirmation flag and are deleted permanently without an undo step.
 pub struct FileOperationsEngine<'a> {
     paths: &'a PathEngine,
+    media: Option<&'a dyn MediaProbe>,
+    recycle_sink: Option<&'a dyn RecycleBinSink>,
 }
 
 struct ParentTarget {
@@ -208,8 +304,27 @@ struct ParentTarget {
 
 impl<'a> FileOperationsEngine<'a> {
     /// Binds the engine to the registered-root authority.
+    ///
+    /// Without further builders every medium is unknown and deletes are
+    /// refused with [`OperationsError::CapabilityUnavailable`].
     pub fn new(paths: &'a PathEngine) -> Self {
-        Self { paths }
+        Self {
+            paths,
+            media: None,
+            recycle_sink: None,
+        }
+    }
+
+    /// Attaches the host medium probe; without it every medium is unknown.
+    pub fn with_media_probe(mut self, probe: &'a dyn MediaProbe) -> Self {
+        self.media = Some(probe);
+        self
+    }
+
+    /// Attaches the host recycle-bin sink; without it deletes are refused.
+    pub fn with_recycle_sink(mut self, sink: &'a dyn RecycleBinSink) -> Self {
+        self.recycle_sink = Some(sink);
+        self
     }
 
     /// Creates an empty folder under `parent`.
@@ -342,6 +457,72 @@ impl<'a> FileOperationsEngine<'a> {
         })
     }
 
+    /// Deletes the entry at `target`.
+    ///
+    /// Fixed-medium entries move to the injected recycle-bin sink and return
+    /// a transaction with one undo step. Removable, network, and unknown
+    /// media have no recycle-bin semantics: without `allow_permanent` the
+    /// call fails with [`OperationsError::Irreversible`], with the flag the
+    /// entry is purged permanently and the returned transaction holds no
+    /// step, so it must not be pushed onto the undo scope (ADR-0004).
+    pub fn delete(
+        &self,
+        target: &DirTarget,
+        allow_permanent: bool,
+    ) -> Result<DeletedEntry, OperationsError> {
+        const OPERATION: &str = "delete";
+        let resolved = self
+            .paths
+            .resolve_dir_target(target, PathIntent::ModifyEntry)?;
+        let entry_path = resolved.absolute().to_path_buf();
+        if resolved.relative().as_os_str().is_empty() {
+            // The registered root itself is not a deletable entry.
+            return Err(conflict(OPERATION, &entry_path));
+        }
+        let sink = self
+            .recycle_sink
+            .ok_or_else(|| OperationsError::CapabilityUnavailable {
+                context: DiagnosticContext::with_path(OPERATION, &entry_path),
+            })?;
+        let medium = match self.media {
+            Some(probe) => probe.classify(&entry_path).unwrap_or(MediaKind::Unknown),
+            None => MediaKind::Unknown,
+        };
+        let entry_id = self
+            .paths
+            .make_entry_id(resolved.root_id(), resolved.relative())?;
+        match medium {
+            MediaKind::Fixed => {
+                let recycle = sink
+                    .recycle(&entry_path)
+                    .map_err(|source| delete_error(OPERATION, &entry_path, source))?;
+                let transaction = Transaction::complete(
+                    UndoOperation::Delete,
+                    vec![UndoStep::deleted(entry_id.clone(), entry_path, recycle)],
+                );
+                Ok(DeletedEntry {
+                    entry_id,
+                    transaction,
+                })
+            }
+            MediaKind::Removable | MediaKind::Network | MediaKind::Unknown => {
+                if !allow_permanent {
+                    return Err(OperationsError::Irreversible {
+                        context: DiagnosticContext::with_path(OPERATION, &entry_path),
+                    });
+                }
+                sink.purge(&entry_path)
+                    .map_err(|source| delete_error(OPERATION, &entry_path, source))?;
+                // ADR-0004: permanent deletes never enter the undo stack.
+                let transaction = Transaction::complete(UndoOperation::Delete, Vec::new());
+                Ok(DeletedEntry {
+                    entry_id,
+                    transaction,
+                })
+            }
+        }
+    }
+
     fn resolve_parent(&self, parent: &DirTarget) -> Result<ParentTarget, OperationsError> {
         let resolved = self
             .paths
@@ -376,6 +557,14 @@ fn rename_error(operation: &'static str, path: &Path, source: io::Error) -> Oper
     match source.kind() {
         io::ErrorKind::PermissionDenied => OperationsError::PermissionDenied { context, source },
         _ => OperationsError::RenameFailed { context, source },
+    }
+}
+
+fn delete_error(operation: &'static str, path: &Path, source: io::Error) -> OperationsError {
+    let context = DiagnosticContext::with_path(operation, path);
+    match source.kind() {
+        io::ErrorKind::PermissionDenied => OperationsError::PermissionDenied { context, source },
+        _ => OperationsError::DeleteFailed { context, source },
     }
 }
 

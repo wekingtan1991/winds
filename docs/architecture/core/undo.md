@@ -16,7 +16,7 @@
 
 ## 当前实现
 
-`crates/winds-core/src/undo.rs` 与 `undo/` 子模块实现撤销事务引擎；新建与重命名操作已把事务写入窗口撤销栈，其余文件操作（删除、移动、复制）随对应操作票接入。
+`crates/winds-core/src/undo.rs` 与 `undo/` 子模块实现撤销事务引擎；新建、重命名与回收站删除操作已把事务写入窗口撤销栈，其余文件操作（移动、复制）随对应操作票接入。
 
 - `Transaction`（`undo/transaction.rs`）：记录操作类别 `UndoOperation`（删除、移动、重命名、新建文件夹、新建文件）、完成度 `TransactionCompletion`（完整、部分完成）与成功条目的 `UndoStep`。部分完成的事务只收录成功条目，回滚时与完整事务一样整体撤销这些条目。
 - `UndoScope`（`undo/scope.rs`）：每窗口一个实例的会话内栈，容量固定为 `UNDO_SCOPE_DEPTH`（20 步），超出丢弃最旧一步；不持久化，窗口关闭即丢弃。`undo` 弹出栈顶并回滚，不提供 redo，被撤销的一步不会重新进栈。
