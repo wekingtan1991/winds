@@ -24,9 +24,13 @@
 | `UserFacingSummary` | `src/diagnostics.rs` | 跨视图边界的脱敏摘要，只携带 `MessageKey` |
 | `UserFacingError` / `DiagnosedError` | `src/diagnostics.rs` | 错误到脱敏摘要与诊断上下文的契约 |
 | `BatchOutcome` | `src/batch.rs` | 批处理的成功、跳过、失败清单及事务完成与撤销状态 |
+| `UndoStep`、`Transaction`、`UndoOperation`、`TransactionCompletion`、`RecycleEntry` | `src/undo/transaction.rs` | 事务记录：操作类别、完成度与成功条目的回滚信息 |
+| `UndoScope`、`UNDO_SCOPE_DEPTH`、`UndoContext`、`UndoOutcome`、`ConflictRename`、`UndoSkipped`、`RecordOutcome` | `src/undo/scope.rs` | 每窗口撤销栈、回滚上下文与脱敏的回滚结果 |
+| `RecycleBin`、`UndoStepBudget`、`OverwriteStaging` | `src/undo/scope.rs` | 宿主回收站能力接口与单步预算、覆盖暂存区的接口位 |
+| `ConflictNameTemplate` | `src/undo/naming.rs` | 冲突恢复名的本地化格式模板 |
 | `PathsError` / `ListingError` / `OperationsError` / `UndoError` | 各同名模块 | 按模块自带的错误枚举，不跨模块复用 |
 
-`paths`、`listing`、`operations` 与 `undo` 的错误枚举内部保留路径与操作名，`Debug` 输出可用于本地诊断；对外只经 `UserFacingSummary` 给出 `MessageKey`，由宿主查 `locales/` 渲染，不把路径或原始异常回传视图层。`BatchOutcome` 以逻辑标识记录条目，承载部分完成与撤销降级两种终态，字段语义见[撤销与事务语义](../../adr/0004-undo-semantics.md)。
+`paths`、`listing`、`operations` 与 `undo` 的错误枚举内部保留路径与操作名，`Debug` 输出可用于本地诊断；对外只经 `UserFacingSummary` 给出 `MessageKey`，由宿主查 `locales/` 渲染，不把路径或原始异常回传视图层。`BatchOutcome` 以逻辑标识记录条目，承载部分完成与撤销降级两种终态，字段语义见[撤销与事务语义](../../adr/0004-undo-semantics.md)。`UndoOutcome` 同样不回传路径：条目以 `EntryId` 标识，冲突改名以 `EntryName` 回传新显示名，跳过原因只给 `MessageKey`；回滚实现见[撤销语义](undo.md)。
 
 ## EntryId 签发与稳定性
 
