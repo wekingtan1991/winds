@@ -7,6 +7,8 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
@@ -48,6 +50,8 @@ pub struct RefreshReport {
 pub struct ListingEngine {
     paths: Mutex<PathEngine>,
     store: Mutex<SnapshotStore>,
+    #[cfg(test)]
+    read_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for ListingEngine {
@@ -63,6 +67,8 @@ impl ListingEngine {
         Self {
             paths: Mutex::new(PathEngine::new()),
             store: Mutex::new(SnapshotStore::default()),
+            #[cfg(test)]
+            read_hook: None,
         }
     }
 
@@ -112,9 +118,34 @@ impl ListingEngine {
     /// An existing active snapshot keeps its sort intent; without one the
     /// default sort intent is used. The previous snapshot is invalidated.
     pub fn refresh(&self, target: &DirTarget) -> Result<RefreshReport, ListingError> {
-        let paths = self.lock_paths();
+        let resolved = self.resolve_target(target)?;
+        let stable_capable = identity::supports_stable_ids(resolved.root_kind());
+        let raw_entries = self.read_entries(&resolved, stable_capable)?;
         let mut store = self.lock_store();
-        store.refresh(&paths, target)
+        Ok(store.commit_refresh(target, resolved, raw_entries, stable_capable))
+    }
+
+    /// Resolves `target` while holding the store and path locks in the
+    /// established `store` then `paths` order; both guards drop before any
+    /// directory IO starts so address resolution is never blocked by reads.
+    fn resolve_target(&self, target: &DirTarget) -> Result<ResolvedPath, ListingError> {
+        let store = self.lock_store();
+        let paths = self.lock_paths();
+        resolve_target(&store.entry_paths, &paths, target)
+    }
+
+    /// Reads the directory entries for `resolved` without holding any lock.
+    fn read_entries(
+        &self,
+        resolved: &ResolvedPath,
+        stable_capable: bool,
+    ) -> Result<Vec<RawEntry>, ListingError> {
+        let entries = read_raw_entries(resolved, stable_capable)?;
+        #[cfg(test)]
+        if let Some(hook) = self.read_hook.as_ref() {
+            hook();
+        }
+        Ok(entries)
     }
 
     fn lock_paths(&self) -> MutexGuard<'_, PathEngine> {
@@ -128,16 +159,20 @@ impl ListingEngine {
     fn lock_store(&self) -> MutexGuard<'_, SnapshotStore> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    #[cfg(test)]
+    fn set_read_hook(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
+        self.read_hook = Some(hook);
+    }
 }
 
 impl DirectoryEnumerator for ListingEngine {
     fn list_page(&self, request: &PageRequest) -> Result<PageResponse, ListingError> {
         request.validate()?;
-        let paths = self.lock_paths();
-        let mut store = self.lock_store();
         let FilterIntent::None = request.filter;
 
         if let Some(snapshot_id) = request.snapshot {
+            let mut store = self.lock_store();
             let Some(snapshot) = store
                 .snapshots
                 .get(&snapshot_id)
@@ -163,7 +198,18 @@ impl DirectoryEnumerator for ListingEngine {
         }
 
         let sort = request.sort.unwrap_or(DEFAULT_SORT);
-        let snapshot_id = store.build_fresh(&paths, &request.target, sort, request.filter)?;
+        let resolved = self.resolve_target(&request.target)?;
+        let stable_capable = identity::supports_stable_ids(resolved.root_kind());
+        let raw_entries = self.read_entries(&resolved, stable_capable)?;
+        let mut store = self.lock_store();
+        let snapshot_id = store.commit_fresh(
+            &request.target,
+            resolved,
+            raw_entries,
+            stable_capable,
+            sort,
+            request.filter,
+        );
         let snapshot = store
             .snapshots
             .get(&snapshot_id)
@@ -217,25 +263,17 @@ impl SnapshotStore {
         PageResponse::new(Vec::new(), cursor, stability)
     }
 
-    fn build_fresh(
+    fn commit_fresh(
         &mut self,
-        paths: &PathEngine,
         target: &DirTarget,
+        resolved: ResolvedPath,
+        raw_entries: Vec<RawEntry>,
+        stable_capable: bool,
         sort: SortIntent,
         filter: FilterIntent,
-    ) -> Result<SnapshotId, ListingError> {
-        let resolved = resolve_target(&self.entry_paths, paths, target)?;
-        let stable_capable = identity::supports_stable_ids(resolved.root_kind());
-        let raw_entries = read_raw_entries(&resolved, stable_capable)?;
-        let all_stable = stable_capable && raw_entries.iter().all(|entry| entry.identity.is_some());
-        let id_stability = if all_stable {
-            EntryIdStability::Stable
-        } else {
-            EntryIdStability::ReissuedOnRefresh
-        };
-        let generation = self.allocate_generation(all_stable);
-        let mut rows = build_snapshot_rows(resolved.root_id(), raw_entries, all_stable, generation);
-        sort_rows(&mut rows, sort);
+    ) -> SnapshotId {
+        let (id_stability, rows) =
+            self.build_rows(resolved.root_id(), raw_entries, stable_capable, sort);
         let id = self.allocate_id();
         self.replace_snapshot(Snapshot {
             id,
@@ -246,7 +284,7 @@ impl SnapshotStore {
             resolved,
             rows,
         });
-        Ok(id)
+        id
     }
 
     fn resort_snapshot(
@@ -272,12 +310,13 @@ impl SnapshotStore {
         Ok(new_id)
     }
 
-    fn refresh(
+    fn commit_refresh(
         &mut self,
-        paths: &PathEngine,
         target: &DirTarget,
-    ) -> Result<RefreshReport, ListingError> {
-        let resolved = resolve_target(&self.entry_paths, paths, target)?;
+        resolved: ResolvedPath,
+        raw_entries: Vec<RawEntry>,
+        stable_capable: bool,
+    ) -> RefreshReport {
         let previous = self.active.get(target).and_then(|id| {
             self.snapshots.get(id).map(|snapshot| {
                 let entries = snapshot
@@ -293,17 +332,8 @@ impl SnapshotStore {
             None => (DEFAULT_SORT, FilterIntent::None, HashMap::new()),
         };
 
-        let stable_capable = identity::supports_stable_ids(resolved.root_kind());
-        let raw_entries = read_raw_entries(&resolved, stable_capable)?;
-        let all_stable = stable_capable && raw_entries.iter().all(|entry| entry.identity.is_some());
-        let id_stability = if all_stable {
-            EntryIdStability::Stable
-        } else {
-            EntryIdStability::ReissuedOnRefresh
-        };
-        let generation = self.allocate_generation(all_stable);
-        let mut rows = build_snapshot_rows(resolved.root_id(), raw_entries, all_stable, generation);
-        sort_rows(&mut rows, sort);
+        let (id_stability, rows) =
+            self.build_rows(resolved.root_id(), raw_entries, stable_capable, sort);
 
         let mut added = 0u64;
         let mut updated = 0u64;
@@ -326,14 +356,33 @@ impl SnapshotStore {
             resolved,
             rows,
         });
-        Ok(RefreshReport {
+        RefreshReport {
             snapshot: id,
             total,
             added,
             removed,
             updated,
             id_stability,
-        })
+        }
+    }
+
+    fn build_rows(
+        &mut self,
+        root_id: &RootId,
+        raw_entries: Vec<RawEntry>,
+        stable_capable: bool,
+        sort: SortIntent,
+    ) -> (EntryIdStability, Vec<SnapshotRow>) {
+        let all_stable = stable_capable && raw_entries.iter().all(|entry| entry.identity.is_some());
+        let id_stability = if all_stable {
+            EntryIdStability::Stable
+        } else {
+            EntryIdStability::ReissuedOnRefresh
+        };
+        let generation = self.allocate_generation(all_stable);
+        let mut rows = build_snapshot_rows(root_id, raw_entries, all_stable, generation);
+        sort_rows(&mut rows, sort);
+        (id_stability, rows)
     }
 
     fn allocate_generation(&mut self, all_stable: bool) -> u64 {
@@ -577,4 +626,179 @@ fn slice_snapshot(
         .collect();
     let cursor = PageCursor::new(snapshot.id, start, end, total, true);
     PageResponse::new(rows, cursor, snapshot.id_stability)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Condvar, Mutex, mpsc};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use tempfile::tempdir;
+
+    use super::ListingEngine;
+    use crate::contract::{DirectoryEnumerator, FilterIntent, PageRequest, RootId};
+
+    #[derive(Default)]
+    struct SlowEnumerationGate {
+        state: Mutex<GateState>,
+        changed: Condvar,
+    }
+
+    #[derive(Default)]
+    struct GateState {
+        entered: bool,
+        released: bool,
+    }
+
+    impl SlowEnumerationGate {
+        fn shared() -> (Arc<Self>, Arc<dyn Fn() + Send + Sync>) {
+            let gate = Arc::new(Self::default());
+            let hook_gate = Arc::clone(&gate);
+            let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || hook_gate.hold());
+            (gate, hook)
+        }
+
+        fn hold(&self) {
+            let mut state = self.state.lock().expect("gate state lock");
+            state.entered = true;
+            self.changed.notify_all();
+            while !state.released {
+                state = self.changed.wait(state).expect("gate wait");
+            }
+        }
+
+        fn wait_until_entered(&self) -> bool {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut state = self.state.lock().expect("gate state lock");
+            while !state.entered {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return false;
+                }
+                let (next, timeout) = self
+                    .changed
+                    .wait_timeout(state, remaining)
+                    .expect("gate wait");
+                state = next;
+                if timeout.timed_out() && !state.entered {
+                    return false;
+                }
+            }
+            true
+        }
+
+        fn release(&self) {
+            let mut state = self.state.lock().expect("gate state lock");
+            state.released = true;
+            self.changed.notify_all();
+        }
+    }
+
+    fn page_request(target: &crate::contract::DirTarget) -> PageRequest {
+        PageRequest {
+            target: target.clone(),
+            start: 0,
+            page_size: 10,
+            snapshot: None,
+            sort: None,
+            filter: FilterIntent::None,
+        }
+    }
+
+    fn run_while_enumeration_is_gated<T: Send + 'static>(
+        engine: Arc<ListingEngine>,
+        gate: Arc<SlowEnumerationGate>,
+        home: PathBuf,
+        enumerate: impl FnOnce(&ListingEngine) -> T + Send + 'static,
+    ) -> T {
+        let enumerating = {
+            let engine = Arc::clone(&engine);
+            thread::spawn(move || enumerate(&engine))
+        };
+        if !gate.wait_until_entered() {
+            gate.release();
+            panic!("enumeration reaches the gated read step");
+        }
+
+        let input = home.to_string_lossy().into_owned();
+        let (done_tx, done_rx) = mpsc::channel();
+        let resolving = {
+            let engine = Arc::clone(&engine);
+            let home = home.clone();
+            thread::spawn(move || {
+                let resolved = engine.resolve_address(&input, &home);
+                let _ = done_tx.send(resolved.is_ok());
+            })
+        };
+
+        let resolved_in_time = done_rx.recv_timeout(Duration::from_secs(2));
+        gate.release();
+        let enumerated = enumerating.join().expect("enumeration thread joins");
+        resolving.join().expect("resolution thread joins");
+        assert!(
+            resolved_in_time.expect("address resolution must not wait for slow enumeration"),
+            "address resolution succeeds while enumeration is in flight"
+        );
+        enumerated
+    }
+
+    fn engine_with_root(path: &Path) -> (ListingEngine, RootId) {
+        let mut engine = ListingEngine::new();
+        let root = engine.register_root(path).expect("root registers");
+        (engine, root)
+    }
+
+    #[test]
+    fn address_resolution_advances_during_a_slow_fresh_enumeration() {
+        let dir = tempdir().expect("temporary directory");
+        fs::write(dir.path().join("说明.txt"), "x").expect("write file");
+        let (mut engine, root) = engine_with_root(dir.path());
+        let target = engine.directory_target(&root, "").expect("root target");
+        let (gate, hook) = SlowEnumerationGate::shared();
+        engine.set_read_hook(hook);
+        let engine = Arc::new(engine);
+
+        let page = run_while_enumeration_is_gated(
+            Arc::clone(&engine),
+            Arc::clone(&gate),
+            dir.path().to_path_buf(),
+            move |engine| {
+                engine
+                    .list_page(&page_request(&target))
+                    .expect("fresh snapshot page")
+            },
+        );
+        assert!(page.cursor().snapshot_valid);
+        assert_eq!(page.cursor().total, 1);
+    }
+
+    #[test]
+    fn address_resolution_advances_during_a_slow_refresh_enumeration() {
+        let dir = tempdir().expect("temporary directory");
+        fs::write(dir.path().join("说明.txt"), "x").expect("write file");
+        let (mut engine, root) = engine_with_root(dir.path());
+        let target = engine.directory_target(&root, "").expect("root target");
+        let initial = engine
+            .list_page(&page_request(&target))
+            .expect("initial snapshot page");
+        assert_eq!(initial.cursor().total, 1);
+
+        let (gate, hook) = SlowEnumerationGate::shared();
+        engine.set_read_hook(hook);
+        let engine = Arc::new(engine);
+
+        let report = run_while_enumeration_is_gated(
+            Arc::clone(&engine),
+            Arc::clone(&gate),
+            dir.path().to_path_buf(),
+            move |engine| engine.refresh(&target).expect("refresh succeeds"),
+        );
+        assert_eq!(report.total, 1);
+        assert_eq!(report.added, 0);
+        assert_eq!(report.removed, 0);
+        assert_eq!(report.updated, 0);
+    }
 }
