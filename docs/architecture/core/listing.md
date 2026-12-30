@@ -49,6 +49,7 @@
 - 后台枚举仅在解析 `DirTarget` 阶段持有路径引擎锁，同时需要两把锁时保持 `store` → `paths` 顺序；目录磁盘读取在锁外执行，慢枚举不阻塞地址解析等路径操作。
 - 文件身份探测仅在 `winds-core` 的 Windows 条件编译子模块内直连 kernel32，不新增依赖；回收站、介质判定与占位文件判定的接口与语义在 `winds-core`，Windows 实现由宿主在 `src/platform/` 提供并注入（见 [ADR-0009](../../adr/0009-windows-fs-capability-ownership.md)），实现尚未落地，占位状态当前记为 `Local`。
 - 单页上限由 `PageResponse::new` 与 `PageRequest::validate` 守住；接口形状断言锁定 `DirectoryEnumerator::list_page` 为唯一枚举入口，并递归扫描源码禁止一次性返回整目录的 API。
+- 目录枚举遇到无法表示为 Unicode 的条目名时跳过该条目，其余条目正常成页，不使整页枚举失败。
 - 过滤执行尚未落地；真实目录 IO 枚举与排序执行已由集成测试覆盖，含中文临时目录、本地 UNC 共享与刷新保持标识场景。
 
 ## 相关规则

@@ -94,8 +94,14 @@ impl ListingEngine {
     }
 
     /// Describes a logical target as address-bar display text and breadcrumb trail.
+    ///
+    /// Targets issued by the engine's snapshots resolve through the same entry
+    /// index as enumeration requests.
     pub fn describe_location(&self, target: &DirTarget) -> Result<AddressLocation, PathsError> {
-        self.lock_paths().describe_location(target)
+        let store = self.lock_store();
+        let paths = self.lock_paths();
+        let resolved = resolve_target_paths(&store.entry_paths, &paths, target)?;
+        paths.describe_resolved(&resolved)
     }
 
     /// Describes a child directory of `parent` by a single entry name.
@@ -427,14 +433,18 @@ fn resolve_target(
     paths: &PathEngine,
     target: &DirTarget,
 ) -> Result<ResolvedPath, ListingError> {
+    resolve_target_paths(entry_paths, paths, target).map_err(|error| resolution_failed(&error))
+}
+
+fn resolve_target_paths(
+    entry_paths: &HashMap<EntryId, (RootId, PathBuf)>,
+    paths: &PathEngine,
+    target: &DirTarget,
+) -> Result<ResolvedPath, PathsError> {
     if let Some((root_id, relative)) = entry_paths.get(target.entry_id()) {
-        return paths
-            .resolve(root_id, relative, PathIntent::LocateDirectory)
-            .map_err(|error| resolution_failed(&error));
+        return paths.resolve(root_id, relative, PathIntent::LocateDirectory);
     }
-    paths
-        .resolve_dir_target(target, PathIntent::LocateDirectory)
-        .map_err(|error| resolution_failed(&error))
+    paths.resolve_dir_target(target, PathIntent::LocateDirectory)
 }
 
 fn resolution_failed(error: &PathsError) -> ListingError {
@@ -474,24 +484,14 @@ fn read_raw_entries(
     for item in read_dir {
         let item = item.map_err(|source| enumeration_failed(directory, source))?;
         let entry_path = item.path();
-        let name_text = item.file_name().into_string().map_err(|_| {
-            enumeration_failed(
-                &entry_path,
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "entry name is not valid Unicode",
-                ),
-            )
-        })?;
-        let name = EntryName::new(name_text).ok_or_else(|| {
-            enumeration_failed(
-                &entry_path,
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "entry name is not representable",
-                ),
-            )
-        })?;
+        // A name that cannot be represented as text is skipped so one
+        // malformed entry never rejects the rest of the page.
+        let Ok(name_text) = item.file_name().into_string() else {
+            continue;
+        };
+        let Some(name) = EntryName::new(name_text) else {
+            continue;
+        };
         let metadata = item
             .metadata()
             .map_err(|source| enumeration_failed(&entry_path, source))?;

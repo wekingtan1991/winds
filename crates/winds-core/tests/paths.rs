@@ -424,6 +424,26 @@ fn address_text_rejects_empty_relative_malformed_and_escaping_forms() {
 
 #[cfg(windows)]
 #[test]
+fn register_root_treats_drive_letter_case_as_the_same_root() {
+    let mut engine = PathEngine::new();
+    let lower = engine
+        .register_root(r"c:\winds-fixture")
+        .expect("lowercase drive root is valid");
+    let upper = engine
+        .register_root(r"C:\winds-fixture")
+        .expect("uppercase drive root is valid");
+    assert_eq!(lower, upper);
+    assert_eq!(engine.roots().len(), 1);
+    assert_eq!(
+        parse_root(r"c:\winds-fixture")
+            .expect("lowercase drive root parses")
+            .path(),
+        Path::new(r"C:\winds-fixture")
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn engine_resolves_address_input_into_anchor_relative_segments_and_targets() {
     let dir = tempdir().expect("real temporary directory is available");
     let subdir = dir.path().join("子目录");
