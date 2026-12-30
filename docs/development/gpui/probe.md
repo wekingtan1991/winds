@@ -10,7 +10,7 @@
 - `product-window` 步骤驱动真实产品窗口（不带 `--perf-probe`）：检查隔离实例打开窗口并正常退出、同标识二次启动被单实例锁拦截、不同标识实例并存、正常退出后应用本体已删除标识目录；不产出 trace，不参与 `--criterion` 判定，总判定为 `PASS` 或 `FAIL`。步骤字段见 `tools/winds-probe/README.md`。
 - `behavior` 步骤以隔离标识启动真实产品窗口，可选传入模拟输入动作（`--test-actions`），截取 Winds 自身窗口画面（`--test-screenshot`，经 `Window::render_to_image` 回读窗口渲染目标，不截取桌面）并读取状态快照（`--test-state`）。判定含进程退出、状态文件、`expect` 子集断言、截图可读、基线像素对照与多次运行稳定性；输出目录写 `actions.json`、`runN.png`、`runN.state.json`、`summary.json`，像素失败另写 `runN.diff.png`。步骤字段见 `tools/winds-probe/README.md`，状态字段见[测试控制](test-controls.md)。
 - 退出码沿用现有约定：0 PASS，1 FAIL，2 MEASURE-FAIL 或 INCOMPLETE（缺当前档位基线、实例未写出截图或状态、探针 trace 缺失等），3 用法或步骤错误。`behavior` 的总判定不参与 `--criterion`。
-- 仓库内示例场景步骤文件为 `tools/winds-probe/steps/product-skeleton.json`（`product-window`、骨架 `behavior` 与 `address-bar-behavior` 三步；骨架基线 `tools/winds-probe/baselines/skeleton-window@1.25x.png`，对应 1.25 缩放档位；`address-bar-behavior` 核对 Ctrl+L 编辑与非法输入错误展示，不带基线）。
+- 仓库内示例场景步骤文件为 `tools/winds-probe/steps/product-skeleton.json`（`product-window`、骨架 `behavior` 与 `address-bar-behavior` 三步；骨架基线 `tools/winds-probe/baselines/skeleton-window@1.25x.png`，对应 1.25 缩放档位；`address-bar-behavior` 核对 Ctrl+L 编辑与非法输入错误展示，不带基线）。列头排序的 `behavior` 步骤集在 `tools/winds-probe/steps/column-sort.json`（9 步，使用 `fixture: "typical-500"` 自动导航到夹具目录后点击四个列头，断言 `page.sort` 与 `page.listWindow` 状态，不带像素基线；夹具缺失时判 `INCOMPLETE`）。
 - 探针默认以隐藏方式启动、窗口以 `focus:false` 显示，不抢焦点；隔离实例正常退出时由应用本体删除 `%APPDATA%\Winds\instances\<标识>` 与 `%LOCALAPPDATA%\Winds\instances\<标识>`，驱动在 `finally` 中保留清理作为实例被强杀时的兜底。实例超时未退出时由驱动强制结束；`runN.json`、`runN.png`、`runN.state.json`、`summary.json` 与判定表写入输出目录，默认 `.scratch/perf-runs/<UTC 时间戳>-<id>`。
 
 ## 判定与稳定态

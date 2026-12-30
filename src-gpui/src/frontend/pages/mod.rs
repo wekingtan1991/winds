@@ -9,16 +9,19 @@ use gpui_kit::{
 };
 use winds_app::ports::directory::{DirectoryPort, PageObservation};
 use winds_app::usecases::directory_navigation::{DirectoryNavigation, PageLoad};
-use winds_core::contract::{FilterIntent, PageRequest};
+use winds_core::contract::{FilterIntent, PageRequest, SnapshotId, SortField, SortIntent};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
 use winds_core::paths::AddressLocation;
 use winds_view_logic::history::NavigationHistory;
 use winds_view_logic::keybinding::CommandIntent;
+use winds_view_logic::sort::{
+    SortController, column_sort_state_key, sort_direction_key, sort_field_key,
+};
 use winds_view_logic::window::{LIST_PAGE_SIZE, PageRange, PageWindow, visible_rows};
 
 use super::i18n::Catalogs;
 use super::keys;
-use super::regions::{self, ColumnHeader, LIST_CHROME_H};
+use super::regions::{self, ColumnHeader, HeaderSortState, LIST_CHROME_H, SortHeaderLabels};
 use super::tables::{self, ListTypeLabels};
 use super::test_control::experience::{ExperienceRecorder, PAGE_FILL, SWITCH};
 use super::theme::{Fonts, Palette};
@@ -26,6 +29,10 @@ use super::theme::{Fonts, Palette};
 /// Width of the address-bar area that switches from the breadcrumb trail to
 /// text editing on click, in logical pixels.
 const ADDRESS_EDIT_ZONE_W: f32 = 44.0;
+/// Leading entry names included in probe snapshots for order assertions.
+const PROBE_NAME_SAMPLE: usize = 16;
+/// Leading file names included in probe snapshots to skip the directory group.
+const PROBE_FILE_SAMPLE: usize = 8;
 
 /// Root view of the product window: address/breadcrumb region, paged list region and status bar.
 pub struct ProductPage<P: DirectoryPort> {
@@ -36,6 +43,8 @@ pub struct ProductPage<P: DirectoryPort> {
     breadcrumb_separator: String,
     address_label: String,
     columns: Vec<ColumnHeader>,
+    sort_labels: SortHeaderLabels,
+    sort: SortController,
     type_labels: ListTypeLabels,
     navigation: Rc<DirectoryNavigation<P>>,
     location: AddressLocation,
@@ -80,6 +89,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let breadcrumb_separator = catalogs.resolve("breadcrumb.separator", &[]);
         let address_label = catalogs.resolve("address.input_label", &[]);
         let columns = regions::default_columns(catalogs);
+        let sort_labels = SortHeaderLabels::from_catalogs(catalogs);
         let type_labels = ListTypeLabels::from_catalogs(catalogs);
         // Input events are handled on a deferred tick so handlers never update
         // the emitting input entity while its own event is being delivered.
@@ -102,6 +112,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             breadcrumb_separator,
             address_label,
             columns,
+            sort_labels,
+            sort: SortController::new(),
             type_labels,
             navigation,
             address_draft: display,
@@ -146,6 +158,35 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 .iter()
                 .map(|column| column.label.as_str())
                 .collect::<Vec<_>>(),
+            "sort": {
+                "field": self.sort.intent().map(|intent| sort_field_key(intent.field)),
+                "direction": self
+                    .sort
+                    .intent()
+                    .map(|intent| sort_direction_key(intent.direction)),
+                "aria": self
+                    .columns
+                    .iter()
+                    .map(|column| {
+                        self.sort_labels.aria_label(
+                            &column.label,
+                            self.sort.column_state(column.sort_field),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+                "columnStates": self
+                    .columns
+                    .iter()
+                    .map(|column| {
+                        column_sort_state_key(self.sort.column_state(column.sort_field))
+                    })
+                    .collect::<Vec<_>>(),
+            },
+            "listWindow": {
+                "start": self.window.start(),
+                "names": self.window_names_sample(),
+                "files": self.window_files_sample(),
+            },
             "status": self.status_text(),
             "lastLoad": self.navigation.last_page_observation().map(|observation| {
                 serde_json::json!({
@@ -164,6 +205,15 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         (self.loaded_once, self.window.total(), observation)
     }
 
+    /// Whether no page request is in flight and no page error is unresolved.
+    ///
+    /// `wait-loaded` combines this with `load_state` so a sort-triggered resort
+    /// (which keeps the previous rows on screen while reloading) is awaited
+    /// until the new order is applied rather than returning on stale rows.
+    pub(crate) fn page_request_idle(&self) -> bool {
+        self.pending.is_none() && self.failed.is_none()
+    }
+
     /// Snapshot of the loaded page window used by host tests.
     #[cfg(test)]
     pub(crate) fn loaded_window_for_test(&self) -> (Option<usize>, usize, usize) {
@@ -172,6 +222,60 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             self.window.start(),
             self.window.end(),
         )
+    }
+
+    /// Explicit sort intent currently declared by the page.
+    #[cfg(test)]
+    pub(crate) fn sort_intent_for_test(&self) -> Option<SortIntent> {
+        self.sort.intent()
+    }
+
+    /// Up to `PROBE_NAME_SAMPLE` leading entry names of the loaded page window.
+    ///
+    /// Probe snapshots use it to assert ordering without exposing paths.
+    fn window_names_sample(&self) -> Vec<String> {
+        self.window
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                winds_core::contract::EntryRow::Data(entry) => Some(entry.name.as_str().to_owned()),
+                winds_core::contract::EntryRow::GroupHeader(_) => None,
+            })
+            .take(PROBE_NAME_SAMPLE)
+            .collect()
+    }
+
+    /// Up to `PROBE_FILE_SAMPLE` file entry names from the loaded window.
+    ///
+    /// Directories group first in `winds-core` sort order, so listing a few file
+    /// names lets probe steps observe sort changes inside large directories.
+    fn window_files_sample(&self) -> Vec<String> {
+        self.window
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                winds_core::contract::EntryRow::Data(entry)
+                    if entry.kind == winds_core::contract::EntryKind::File =>
+                {
+                    Some(entry.name.as_str().to_owned())
+                }
+                _ => None,
+            })
+            .take(PROBE_FILE_SAMPLE)
+            .collect()
+    }
+
+    /// Names of rows currently held in the bounded visible page window.
+    #[cfg(test)]
+    pub(crate) fn loaded_names_for_test(&self) -> Vec<String> {
+        self.window
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                winds_core::contract::EntryRow::Data(entry) => Some(entry.name.as_str().to_owned()),
+                winds_core::contract::EntryRow::GroupHeader(_) => None,
+            })
+            .collect()
     }
 
     /// Moves the virtual list scroll offset without dispatching a wheel event.
@@ -389,6 +493,38 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.go_to(location, window, cx);
     }
 
+    /// Cycles the sort intent for `field` and re-requests the first page.
+    ///
+    /// Explicit intents keep the current snapshot cursor so `winds-core`
+    /// re-sorts the snapshot keys without rescanning. Clearing the intent
+    /// drops the cursor (`sort=None` over a snapshot would otherwise keep that
+    /// snapshot's sort) so core builds its `DEFAULT_SORT` snapshot. The old
+    /// window stays visible until the response applies; its epoch is stale,
+    /// so any in-flight response from before the click is discarded.
+    fn on_sort_column_clicked(&mut self, field: SortField, cx: &mut Context<Self>) {
+        self.sort.click(field);
+        let target = self.sort.page_target(self.window.snapshot());
+        self.epoch = self.epoch.wrapping_add(1);
+        self.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.0), px(0.0)));
+        self.failed = None;
+        self.failed_range = None;
+        self.pending = None;
+        self.request_page_with(
+            PageRange {
+                start: target.start as usize,
+                page_size: LIST_PAGE_SIZE,
+            },
+            target.snapshot,
+            target.sort,
+            cx,
+        );
+        cx.notify();
+    }
+
     fn render_address_region(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = &self.palette;
         let children = if self.address_editing {
@@ -512,12 +648,22 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     }
 
     fn request_page(&mut self, range: PageRange, cx: &mut Context<Self>) {
+        self.request_page_with(range, self.window.snapshot(), self.sort.intent(), cx);
+    }
+
+    fn request_page_with(
+        &mut self,
+        range: PageRange,
+        snapshot: Option<SnapshotId>,
+        sort: Option<SortIntent>,
+        cx: &mut Context<Self>,
+    ) {
         let request = PageRequest {
             target: self.location.target().clone(),
             start: range.start as u64,
             page_size: range.page_size,
-            snapshot: self.window.snapshot(),
-            sort: None,
+            snapshot,
+            sort,
             filter: FilterIntent::None,
         };
         self.pending = Some(range);
@@ -615,6 +761,13 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                 &self.palette,
                 &self.fonts,
                 &self.columns,
+                &self.sort_labels,
+                HeaderSortState {
+                    intent: self.sort.intent(),
+                },
+                cx.listener(|this, field: &SortField, _window, cx| {
+                    this.on_sort_column_clicked(*field, cx);
+                }),
                 body,
             ))
             .child(regions::render_status_bar(

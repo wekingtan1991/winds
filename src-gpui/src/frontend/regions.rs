@@ -1,7 +1,11 @@
 //! Region views for the product window's single-pane skeleton: the
 //! address/breadcrumb region, the list region and the status bar.
 
-use gpui_kit::{AnyElement, Div, FontWeight, IntoElement, TestSupportExt, div, prelude::*, px};
+use gpui_kit::{
+    AnyElement, App, Div, FontWeight, IntoElement, TestSupportExt, Window, div, prelude::*, px,
+};
+use winds_core::contract::{SortDirection, SortField, SortIntent};
+use winds_view_logic::sort::ColumnSortState;
 
 use super::theme::{Fonts, Palette};
 
@@ -63,6 +67,55 @@ pub struct ColumnHeader {
     pub label: String,
     /// Horizontal sizing of the column.
     pub width: ColumnWidth,
+    /// Sort field the column header toggles when clicked.
+    pub sort_field: SortField,
+}
+
+/// All user-visible strings the sortable column header needs to render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortHeaderLabels {
+    /// Ascending sort indicator glyph.
+    pub ascending_glyph: String,
+    /// Descending sort indicator glyph.
+    pub descending_glyph: String,
+    /// Accessible label template for an ascending column.
+    pub ascending_aria: String,
+    /// Accessible label template for a descending column.
+    pub descending_aria: String,
+}
+
+impl SortHeaderLabels {
+    /// Resolves the sort header labels from the locale catalogs.
+    pub fn from_catalogs(catalogs: &super::i18n::Catalogs) -> Self {
+        Self {
+            ascending_glyph: catalogs.resolve("list.sort.arrow_ascending", &[]),
+            descending_glyph: catalogs.resolve("list.sort.arrow_descending", &[]),
+            ascending_aria: catalogs.resolve("list.sort.aria_ascending", &[]),
+            descending_aria: catalogs.resolve("list.sort.aria_descending", &[]),
+        }
+    }
+
+    /// Accessible label of one column header in the given sort state.
+    pub fn aria_label(&self, title: &str, state: ColumnSortState) -> String {
+        match state {
+            ColumnSortState::Inactive => title.to_owned(),
+            ColumnSortState::Ascending => {
+                super::i18n::format_message(&self.ascending_aria, &[("column", title)])
+            }
+            ColumnSortState::Descending => {
+                super::i18n::format_message(&self.descending_aria, &[("column", title)])
+            }
+        }
+    }
+
+    /// Indicator glyph shown after a column title, if any.
+    pub fn glyph(&self, state: ColumnSortState) -> Option<&str> {
+        match state {
+            ColumnSortState::Inactive => None,
+            ColumnSortState::Ascending => Some(&self.ascending_glyph),
+            ColumnSortState::Descending => Some(&self.descending_glyph),
+        }
+    }
 }
 
 /// The columns the skeleton list header shows: name, modification date, type and size.
@@ -71,20 +124,31 @@ pub fn default_columns(catalogs: &super::i18n::Catalogs) -> Vec<ColumnHeader> {
         ColumnHeader {
             label: catalogs.resolve("list.column.name", &[]),
             width: ColumnWidth::Flex,
+            sort_field: SortField::Name,
         },
         ColumnHeader {
             label: catalogs.resolve("list.column.modified", &[]),
             width: ColumnWidth::Fixed(MODIFIED_COL_W),
+            sort_field: SortField::Modified,
         },
         ColumnHeader {
             label: catalogs.resolve("list.column.type", &[]),
             width: ColumnWidth::Fixed(TYPE_COL_W),
+            sort_field: SortField::Kind,
         },
         ColumnHeader {
             label: catalogs.resolve("list.column.size", &[]),
             width: ColumnWidth::Fixed(SIZE_COL_W),
+            sort_field: SortField::Size,
         },
     ]
+}
+
+/// Column header sort state for rendering one header strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderSortState {
+    /// Explicit sort intent currently declared by the view layer.
+    pub intent: Option<SortIntent>,
 }
 
 fn with_ui_font(mut element: Div, fonts: &Fonts) -> Div {
@@ -172,12 +236,19 @@ pub fn render_address_region(palette: &Palette, fonts: &Fonts, bar: AnyElement) 
 }
 
 /// Renders the list region: a column header strip over a flexible list body.
+///
+/// `sort` carries the explicit sort intent for indicator and accessible-label
+/// state; `on_sort_click` receives the clicked column's sort field.
 pub fn render_list_region(
     palette: &Palette,
     fonts: &Fonts,
     columns: &[ColumnHeader],
+    sort_labels: &SortHeaderLabels,
+    sort: HeaderSortState,
+    on_sort_click: impl Fn(&SortField, &mut Window, &mut App) + 'static,
     body: AnyElement,
 ) -> AnyElement {
+    let on_sort_click = std::rc::Rc::new(on_sort_click);
     let mut header = with_ui_font(
         div()
             .h(px(palette.row_h))
@@ -196,18 +267,49 @@ pub fn render_list_region(
     )
     .id(LIST_HEADER_ID)
     .test_support();
+    let controller = sort.intent;
     for (index, column) in columns.iter().enumerate() {
+        let state = match controller {
+            Some(intent) if intent.field == column.sort_field => match intent.direction {
+                SortDirection::Ascending => ColumnSortState::Ascending,
+                SortDirection::Descending => ColumnSortState::Descending,
+            },
+            _ => ColumnSortState::Inactive,
+        };
         let mut cell = div()
             .id(("list-column", index))
             .test_support()
             .h_full()
             .flex()
             .items_center()
+            .gap(px(4.0))
             .px(px(BAR_PAD_X))
             .overflow_hidden()
             .whitespace_nowrap()
             .font_weight(LABEL_WEIGHT)
+            .cursor_pointer()
+            .text_color(if state == ColumnSortState::Inactive {
+                palette.fg_muted
+            } else {
+                palette.fg
+            })
+            .aria_label(sort_labels.aria_label(&column.label, state))
+            .on_click({
+                let field = column.sort_field;
+                let on_sort_click = std::rc::Rc::clone(&on_sort_click);
+                move |_, window, cx| on_sort_click(&field, window, cx)
+            })
             .child(column.label.clone());
+        if let Some(glyph) = sort_labels.glyph(state) {
+            cell = cell.child(
+                div()
+                    .id(("sort-indicator", index))
+                    .test_support()
+                    .flex_none()
+                    .text_color(palette.accent)
+                    .child(glyph.to_owned()),
+            );
+        }
         cell = match column.width {
             ColumnWidth::Flex => cell.flex_1().min_w(px(0.0)),
             ColumnWidth::Fixed(width) => cell.flex_none().w(px(width)),

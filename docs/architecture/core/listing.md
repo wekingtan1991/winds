@@ -14,6 +14,7 @@
 - 过滤、排序与排序键快照都在 `winds-core` 完成；视图层不重做，也不得把过滤或排序逻辑搬到前端。
 - 视图层声明过滤条件与排序意图，结果按页返回后再由 `winds-view-logic` 计算可见窗口。
 - `PageRequest.sort` 缺省时使用名称升序；`FilterIntent` 首版仅含 `None`，过滤执行随过滤能力票补齐。
+- 视图侧列头入口位于 `winds-view-logic::sort` 与 `src-gpui`：点击在升序、降序、清除显式排序间循环。显式排序请求携带当前快照游标以复用排序键重排；清除显式排序时请求改为 `snapshot: None, sort: None`，由 core 新建按 `DEFAULT_SORT` 排序的快照（因 `snapshot` 有效而 `sort` 缺省时 core 沿用该快照原排序）。切换排序请求回到索引 `0` 并推进视图请求代次，过期响应不写入当前窗口；切换目录保留当前显式排序意图。
 
 ## 排序口径
 

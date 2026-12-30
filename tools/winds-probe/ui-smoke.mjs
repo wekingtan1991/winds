@@ -38,7 +38,8 @@
 // @<scale>x suffix comes from window.scaleFactor so each DPI level keeps its
 // own file) and, with runs > 1, requires every run to match the first one.
 // Fields: id ("behavior"), actions (none), expect (none), runs (1), baseline
-// (none), tolerance (0), maxDiffPixels (0), outDir. `--update-baseline`
+// (none), tolerance (0), maxDiffPixels (0), fixture (null: optional fixture profile
+// navigated into through Ctrl+L before `actions`), outDir. `--update-baseline`
 // records the first run's screenshot as the baseline file for its scale.
 // An arch-scale step drives the architecture layer of ADR-0006: one real
 // product session opens the small and the over-scale fixture directory in
@@ -330,7 +331,27 @@ function normalizeBehaviorStep(raw, index) {
     throw new Error(`${where}: "maxDiffPixels" must be a non-negative whole number`);
   }
   step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
+  if (raw.fixture === undefined) {
+    step.fixture = null;
+  } else {
+    const text = requireText(raw.fixture, 'fixture', where);
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(text)) {
+      throw new Error(`${where}: "fixture" must be a profile name of lowercase letters, digits and dashes`);
+    }
+    step.fixture = text;
+  }
   return step;
+}
+
+/** Actions that navigate the isolated product window into a fixture's `data` directory. */
+export function fixtureNavActions(dataPath) {
+  return [
+    { action: 'key', key: 'ctrl+l' },
+    { action: 'type', text: dataPath },
+    { action: 'key', key: 'enter' },
+    { action: 'wait-loaded', maxMs: 20000 },
+    { action: 'wait', ms: 100 },
+  ];
 }
 
 /** Command-line arguments for one isolated product-window launch. */
@@ -562,14 +583,24 @@ async function runBehaviorStep(step, exe, stepsName, updateBaseline) {
   mkdirSync(outDir, { recursive: true });
   const testId = makeTestId(`${stepsName}-${step.id}`);
   const actionsPath = join(outDir, 'actions.json');
-  if (step.actions) {
-    writeFileSync(actionsPath, `${JSON.stringify({ version: 1, actions: step.actions })}\n`);
+  let plannedActions = step.actions;
+  if (step.fixture !== null) {
+    const dataPath = join(fixturesRoot(), step.fixture, 'data');
+    if (!existsSync(dataPath)) {
+      const check = { label: 'fixture', status: 'incomplete', detail: `the ${step.fixture} fixture is missing; generate it with tools/perf/new-fixture.ps1` };
+      const overall = { verdict: 'INCOMPLETE', reason: 'fixture missing' };
+      return { outDir, testId, runs: [{ label: 'run1', status: 'incomplete', scaleFactor: null, checks: [check] }], overall };
+    }
+    plannedActions = [...fixtureNavActions(dataPath), ...(step.actions ?? [])];
   }
-  const waitMs = (step.actions ?? []).reduce(
+  if (plannedActions) {
+    writeFileSync(actionsPath, `${JSON.stringify({ version: 1, actions: plannedActions })}\n`);
+  }
+  const waitMs = (plannedActions ?? []).reduce(
     (total, action) => total + (action.action === 'wait' && Number.isFinite(action.ms) ? action.ms : 0),
     0
   );
-  const timeoutMs = 30000 + waitMs + (step.actions?.length ?? 0) * 100;
+  const timeoutMs = 30000 + waitMs + (plannedActions?.length ?? 0) * 100;
   const runs = [];
   let reference = null;
   try {
@@ -581,7 +612,10 @@ async function runBehaviorStep(step, exe, stepsName, updateBaseline) {
       for (const stale of [screenshotPath, statePath, diffPath]) rmSync(stale, { force: true });
       const checks = [];
       const add = (name, status, detail) => checks.push({ label: name, status, detail });
-      const args = behaviorArgs(step, { actionsPath, screenshotPath, statePath });
+      const args = behaviorArgs(
+        { ...step, actions: plannedActions },
+        { actionsPath, screenshotPath, statePath }
+      );
       const result = await launchProduct(exe, args, testId, false, timeoutMs).exited;
       const processOk = !result.timedOut && !result.error && result.code === 0;
       const processDetail = processOk

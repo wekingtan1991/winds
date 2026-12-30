@@ -1,0 +1,322 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "behavior",
+      "id": "sort-size-ascending",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "click", "x": 1388, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "sort": {
+            "field": "size",
+            "direction": "ascending",
+            "aria": ["名称", "修改日期", "类型", "大小，已按升序排列"],
+            "columnStates": ["inactive", "inactive", "inactive", "ascending"]
+          },
+          "listWindow": {
+            "start": 0,
+            "files": [
+              "archive.mp4",
+              "assets.xlsx",
+              "backup.rs",
+              "build_copy.md",
+              "client 25.json",
+              "client.md",
+              "config.xml",
+              "contract (7).rs"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "sort-size-descending",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "click", "x": 1388, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 1388, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "sort": {
+            "field": "size",
+            "direction": "descending",
+            "aria": ["名称", "修改日期", "类型", "大小，已按降序排列"],
+            "columnStates": ["inactive", "inactive", "inactive", "descending"]
+          },
+          "listWindow": {
+            "start": 0,
+            "files": [
+              "meeting (9).iso",
+              "demo_old.exe",
+              "legacy-v2.tar.gz",
+              "project design draft screenshot.rar",
+              "预算.7z",
+              "备份_draft.mov",
+              "design_old.mp4",
+              "invoice.7z"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "sort-size-cleared",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "click", "x": 1388, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 1388, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 1388, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "sort": {
+            "field": null,
+            "direction": null,
+            "aria": ["名称", "修改日期", "类型", "大小"],
+            "columnStates": ["inactive", "inactive", "inactive", "inactive"]
+          },
+          "listWindow": {
+            "start": 0,
+            "files": [
+              "archive (6).md",
+              "archive.7z",
+              "archive.json",
+              "archive.mp4",
+              "archive.rar",
+              "archive_draft.xml",
+              "archive_draft.zip",
+              "assets 8.txt"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "sort-column-switch",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "click", "x": 1388, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 537, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "sort": {
+            "field": "name",
+            "direction": "ascending",
+            "aria": ["名称，已按升序排列", "修改日期", "类型", "大小"],
+            "columnStates": ["ascending", "inactive", "inactive", "inactive"]
+          },
+          "listWindow": {
+            "start": 0,
+            "files": [
+              "archive (6).md",
+              "archive.7z",
+              "archive.json",
+              "archive.mp4",
+              "archive.rar",
+              "archive_draft.xml",
+              "archive_draft.zip",
+              "assets 8.txt"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "sort-modified-ascending",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "click", "x": 1145, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "sort": {
+            "field": "modified",
+            "direction": "ascending",
+            "aria": ["名称", "修改日期，已按升序排列", "类型", "大小"],
+            "columnStates": ["inactive", "ascending", "inactive", "inactive"]
+          },
+          "listWindow": {
+            "start": 0,
+            "names": [
+              "设计稿",
+              "final (9)",
+              "客户_final",
+              "image (2)",
+              "test",
+              "source",
+              "docs",
+              "timeline-v5",
+              "项目",
+              "assets-v4",
+              "invoice",
+              "export",
+              "test_final",
+              "摘要",
+              "legacy",
+              "tools"
+            ],
+            "files": [
+              "image_copy.log",
+              "cache-v2.png",
+              "roadmap-v2.zip",
+              "photo (8)",
+              "draft.ts",
+              "roadmap.gif",
+              "合同.exe",
+              "notes.png"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "sort-kind-ascending",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "click", "x": 1280, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "sort": {
+            "field": "kind",
+            "direction": "ascending",
+            "aria": ["名称", "修改日期", "类型，已按升序排列", "大小"],
+            "columnStates": ["inactive", "inactive", "ascending", "inactive"]
+          },
+          "listWindow": {
+            "start": 0,
+            "files": [
+              "docs_final",
+              "photo (8)",
+              "数据 (2)",
+              "archive.7z",
+              "demo (3).7z",
+              "invoice.7z",
+              "video.7z",
+              "备份 75.7z"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "sort-kind-descending",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "click", "x": 1280, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 1280, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "sort": {
+            "field": "kind",
+            "direction": "descending",
+            "aria": ["名称", "修改日期", "类型，已按降序排列", "大小"],
+            "columnStates": ["inactive", "inactive", "descending", "inactive"]
+          },
+          "listWindow": {
+            "start": 0,
+            "files": [
+              "archive_draft.zip",
+              "config 39.zip",
+              "design.zip",
+              "export 94.zip",
+              "legacy (7).zip",
+              "photo.zip",
+              "plan.zip",
+              "roadmap-v2.zip"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "sort-name-descending",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "click", "x": 537, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 537, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "sort": {
+            "field": "name",
+            "direction": "descending",
+            "aria": ["名称，已按降序排列", "修改日期", "类型", "大小"],
+            "columnStates": ["descending", "inactive", "inactive", "inactive"]
+          },
+          "listWindow": {
+            "start": 0,
+            "files": [
+              "预算.svg",
+              "预算.png",
+              "预算.html",
+              "预算.7z",
+              "预算 (9).html",
+              "预算 (2).xlsx",
+              "预算 (2).svg",
+              "预算 (2).png"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "sort-kept-across-directory",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "click", "x": 1145, "y": 66 },
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "key", "key": "alt+up" },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "sort": {
+            "field": "modified",
+            "direction": "ascending",
+            "aria": ["名称", "修改日期，已按升序排列", "类型", "大小"],
+            "columnStates": ["inactive", "ascending", "inactive", "inactive"]
+          },
+          "listWindow": { "start": 0 }
+        }
+      }
+    }
+  ]
+}
