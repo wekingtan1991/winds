@@ -21,7 +21,7 @@ use crate::frontend::test_control::state::{self, write_snapshot};
 use crate::frontend::test_control::{
     EXIT_INVALID, TEST_ID_ENV, TestAction, execute_action, load_actions, validate_test_id,
 };
-use crate::frontend::theme::{Fonts, Palette, load_palette};
+use crate::frontend::theme::{Fonts, Palette, install_component_theme, load_palette};
 use crate::platform::instance::{
     EnterInstance, ProductStart, enter_instance, home_directory, product_start,
     product_start_directory,
@@ -286,6 +286,7 @@ fn run_window(runtime: WindowRuntime) -> i32 {
     let failure_code = Rc::clone(&exit_code);
     gpui_kit::application().run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        install_component_theme(&palette, cx);
         let fonts = Fonts::resolve(&cx.text_system().all_font_names(), &palette);
         let title = catalogs.resolve("window.title", &[]);
         let bounds = Bounds::centered(
