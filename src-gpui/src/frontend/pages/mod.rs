@@ -20,6 +20,7 @@ use super::i18n::Catalogs;
 use super::keys;
 use super::regions::{self, ColumnHeader, LIST_CHROME_H};
 use super::tables::{self, ListTypeLabels};
+use super::test_control::experience::{ExperienceRecorder, PAGE_FILL, SWITCH};
 use super::theme::{Fonts, Palette};
 
 /// Width of the address-bar area that switches from the breadcrumb trail to
@@ -52,6 +53,8 @@ pub struct ProductPage<P: DirectoryPort> {
     loaded_once: bool,
     failed: Option<MessageKey>,
     failed_range: Option<PageRange>,
+    /// Wall-clock stamps of navigations and page fills; absent outside probes.
+    experience: Option<Rc<ExperienceRecorder>>,
 }
 
 impl<P: DirectoryPort + 'static> ProductPage<P> {
@@ -116,7 +119,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             loaded_once: false,
             failed: None,
             failed_range: None,
+            experience: None,
         }
+    }
+
+    /// Stamps navigations and page fills into `recorder` from now on.
+    pub fn record_experience(&mut self, recorder: Rc<ExperienceRecorder>) {
+        self.experience = Some(recorder);
     }
 
     /// Returns the displayed page texts as probe state assertions see them.
@@ -166,10 +175,17 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     }
 
     /// Moves the virtual list scroll offset without dispatching a wheel event.
-    #[cfg(test)]
-    pub(crate) fn scroll_to_for_test(&self, scroll_y: f32) {
+    ///
+    /// Headless tests drive the page with it; the experience probe drives the
+    /// real list on its scroll scenario the same way.
+    pub fn scroll_to(&self, scroll_y: f32) {
         let handle = &self.scroll.0.borrow().base_handle;
         handle.set_offset(point(px(0.0), px(-scroll_y)));
+    }
+
+    /// Total rows and row height of the loaded list, for the probe's scroll math.
+    pub(crate) fn list_geometry(&self) -> (usize, f32) {
+        (self.window.total(), self.palette.row_h)
     }
 
     /// Breadcrumb labels shown for the current location, starting with This PC.
@@ -208,6 +224,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             .update(cx, |state, cx| state.set_value(display, window, cx));
         self.location = location;
         self.epoch = self.epoch.wrapping_add(1);
+        // Every location the page enters after the one it was built with is a
+        // folder switch; the first window is stamped by the probe driver, which
+        // owns the moment the product started waiting for it.
+        if let Some(recorder) = &self.experience {
+            recorder.begin(SWITCH);
+        }
         self.pending = None;
         self.loaded_once = false;
         self.failed = None;
@@ -481,6 +503,9 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         }
         self.failed = None;
         self.failed_range = None;
+        if let Some(recorder) = &self.experience {
+            recorder.begin(PAGE_FILL);
+        }
         self.request_page(range, cx);
     }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Window probe: runs a JSON steps file against isolated instances of winds.
 // Steps file: { "version": 1, "steps": [ ... ] }; step types are
-// "frame-timing", "product-window", "behavior" and "arch-scale".
+// "frame-timing", "experience", "product-window", "behavior" and "arch-scale".
 // A frame-timing step runs a `winds --perf-probe` build under a generated
 // `winds-test-<...>` identity: it shows its window without taking focus, writes
 // one trace per run and quits by itself. Step fields (defaults in parentheses):
@@ -9,10 +9,20 @@
 //   calibrationMs (2500), scenarioMs (10000), width (1200), height (800),
 //   active (false), outDir (.scratch/perf-runs/<stamp>-<id> in the repo).
 // Traces are judged by scripts/lib/frame-timing.mjs. The overall verdict needs
-// --criterion: only frameWork, drawDuration and dirtyToPresent are accepted;
-// presentInterval is observation only (ADR-0006, as in tools/perf/frame-timing.mjs).
+// --criterion: a frame-timing step accepts frameWork, drawDuration and
+// dirtyToPresent; an experience step also accepts pageFill; presentInterval is
+// observation only (ADR-0006, as in tools/perf/frame-timing.mjs).
 // `active: true` passes --probe-active so the window takes focus; per ADR-0006
 // that session is a measurement failure, reserved for observation / retests.
+// An experience step drives the real product surface through the experience
+// probe (`winds --perf-experience`): the real paged list scrolls on a fixed
+// timeline and a few folder switches run through the address bar. It writes
+// one trace per run — the same frame timing beside wall-clock samples
+// (firstWindow, switch, pageFill) — and quits by itself. Step fields (defaults
+// in parentheses): id ("experience"), fixture ("typical-500"), runs (3),
+// calibrationMs (2500), scenarioMs (10000), outDir. Judged like a frame-timing
+// step; pageFill's p95 must stay within its 200 ms budget (ADR-0006), and the
+// firstWindow and switch kinds are report-only until a budget is decided.
 // A product-window step drives the real product host under one isolated
 // identity: the window opens and quits by itself, a second launch with the same
 // identity is stopped by the single-instance lock, another identity opens
@@ -50,21 +60,27 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CRITERIA, analyzeTrace, judgeRuns, parseTrace } from '../../scripts/lib/frame-timing.mjs';
+import { CRITERIA, WALL_CRITERIA, WALL_KINDS, analyzeTrace, judgeRuns, parseTrace } from '../../scripts/lib/frame-timing.mjs';
 import { ARCH_TIERS, judgeArchIncrement, median } from '../../scripts/lib/perf-judge.mjs';
 import { compareImages, decodePng, diffImage, encodePng } from '../../scripts/lib/pixel-compare.mjs';
 import { formatReportHeader, formatReportNotes, formatReportRow } from '../perf/frame-timing.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/[\\/]$/, '');
 const PROBE_FLAG = '--perf-probe';
+const EXPERIENCE_FLAG = '--perf-experience';
 const PROFILES = ['dev', 'quick', 'release'];
 
 /** The criteria an overall verdict may use; presentInterval is observation only. */
 export const JUDGEMENT_CRITERIA = Object.freeze(CRITERIA.filter((criterion) => criterion !== 'presentInterval'));
+/** What an experience step's overall verdict may use: the frame criteria and the page-fill tail. */
+export const EXPERIENCE_JUDGEMENT_CRITERIA = Object.freeze([...JUDGEMENT_CRITERIA, ...WALL_CRITERIA]);
 
 const DEFAULTS = Object.freeze({
   id: 'frame-timing', fixture: 'typical-500', runs: 3, warmupMs: 1000,
   calibrationMs: 2500, scenarioMs: 10000, width: 1200, height: 800,
+});
+const EXPERIENCE_DEFAULTS = Object.freeze({
+  id: 'experience', fixture: 'typical-500', runs: 3, calibrationMs: 2500, scenarioMs: 10000,
 });
 const PRODUCT_DEFAULTS = Object.freeze({ id: 'product-window', holdMs: 2000 });
 const BEHAVIOR_DEFAULTS = Object.freeze({ id: 'behavior', runs: 1, tolerance: 0, maxDiffPixels: 0 });
@@ -96,16 +112,17 @@ const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const USAGE =
   'Usage: node tools/winds-probe/ui-smoke.mjs --steps <steps-file> [--criterion <name>]\n' +
   '       [--exe <path>] [--profile dev|quick|release] [--update-baseline] [--dry-run] [--json]\n' +
-  `  --criterion  one of ${JUDGEMENT_CRITERIA.join(', ')}; required for an overall verdict;\n` +
-  '               presentInterval is observation only and cannot be used as a criterion';
+  `  --criterion  one of ${EXPERIENCE_JUDGEMENT_CRITERIA.join(', ')}; required for an overall verdict;\n` +
+  '               pageFill judges experience steps only; presentInterval is observation\n' +
+  '               only and cannot be used as a criterion';
 
-/** Throws unless `criterion` is one of the three judgement criteria. */
+/** Throws unless `criterion` is one of the judgement criteria of any step kind. */
 export function assertJudgementCriterion(criterion) {
-  if (JUDGEMENT_CRITERIA.includes(criterion)) return criterion;
+  if (EXPERIENCE_JUDGEMENT_CRITERIA.includes(criterion)) return criterion;
   if (criterion === 'presentInterval') {
-    throw new Error(`${criterion} is observation only (ADR-0006); choose one of ${JUDGEMENT_CRITERIA.join(', ')}`);
+    throw new Error(`${criterion} is observation only (ADR-0006); choose one of ${EXPERIENCE_JUDGEMENT_CRITERIA.join(', ')}`);
   }
-  throw new Error(`unknown criterion ${JSON.stringify(criterion)}; expected one of ${JUDGEMENT_CRITERIA.join(', ')}`);
+  throw new Error(`unknown criterion ${JSON.stringify(criterion)}; expected one of ${EXPERIENCE_JUDGEMENT_CRITERIA.join(', ')}`);
 }
 
 // --- steps -----------------------------------------------------------------
@@ -128,6 +145,7 @@ export function loadSteps(path) {
 }
 
 export function normalizeStep(raw, index) {
+  if (raw?.type === 'experience') return normalizeExperienceStep(raw, index);
   if (raw?.type === 'product-window') return normalizeProductStep(raw, index);
   if (raw?.type === 'behavior') return normalizeBehaviorStep(raw, index);
   if (raw?.type === 'arch-scale') return normalizeArchStep(raw, index);
@@ -135,7 +153,7 @@ export function normalizeStep(raw, index) {
   if (raw?.type !== 'frame-timing') {
     throw new Error(
       `${where}: unsupported step type ${JSON.stringify(raw?.type)}; ` +
-        'only "frame-timing", "product-window", "behavior" and "arch-scale" are implemented'
+        'only "frame-timing", "experience", "product-window", "behavior" and "arch-scale" are implemented'
     );
   }
   const step = { type: 'frame-timing' };
@@ -153,6 +171,26 @@ export function normalizeStep(raw, index) {
     throw new Error(`${where}: "active" must be a boolean`);
   }
   step.active = raw.active ?? false;
+  step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
+  return step;
+}
+
+/** The probe refuses shorter phases; the step rejects them before launching. */
+function normalizeExperienceStep(raw, index) {
+  const where = `step ${index + 1}`;
+  const step = { type: 'experience' };
+  for (const [key, fallback] of Object.entries(EXPERIENCE_DEFAULTS)) {
+    const value = raw[key] === undefined ? fallback : raw[key];
+    if (typeof fallback === 'number') {
+      if (!Number.isInteger(value) || value <= 0) throw new Error(`${where}: "${key}" must be a positive integer`);
+    } else if (typeof value !== 'string' || !ID_PATTERN.test(value)) {
+      throw new Error(`${where}: "${key}" must be lowercase letters, digits and dashes`);
+    }
+    step[key] = value;
+  }
+  if (step.runs > 10) throw new Error(`${where}: "runs" must be at most 10`);
+  if (step.calibrationMs < 500) throw new Error(`${where}: "calibrationMs" must be at least 500`);
+  if (step.scenarioMs < 1000) throw new Error(`${where}: "scenarioMs" must be at least 1000`);
   step.outDir = raw.outDir === undefined ? null : resolve(REPO_ROOT, requireText(raw.outDir, 'outDir', where));
   return step;
 }
@@ -357,6 +395,14 @@ export function probeArgs(step, manifest, tracePath) {
   ];
   if (step.active) args.push(ACTIVE_FLAG);
   return args;
+}
+
+/** Command-line arguments for one isolated experience-probe run. */
+export function experienceArgs(step, manifest, tracePath) {
+  return [
+    EXPERIENCE_FLAG, '--fixture', manifest, '--trace-out', tracePath,
+    '--calibration-ms', String(step.calibrationMs), '--scenario-ms', String(step.scenarioMs),
+  ];
 }
 
 function requireText(value, key, where) {
@@ -695,13 +741,19 @@ function judgeRun(result, tracePath) {
   }
 }
 
-async function runStep(step, exe, stepsName) {
+/** The manifest of a fixture under the perf-fixtures root. */
+function fixtureManifest(fixture) {
   const localAppData = process.env.LOCALAPPDATA;
   if (!localAppData) throw new Error('%LOCALAPPDATA% is not set');
-  const manifest = join(localAppData, 'Winds', 'perf-fixtures', step.fixture, 'manifest.json');
+  const manifest = join(localAppData, 'Winds', 'perf-fixtures', fixture, 'manifest.json');
   if (!existsSync(manifest)) {
-    throw new Error(`the ${step.fixture} fixture manifest does not exist; generate it with tools/perf/new-fixture.ps1`);
+    throw new Error(`the ${fixture} fixture manifest does not exist; generate it with tools/perf/new-fixture.ps1`);
   }
+  return manifest;
+}
+
+async function runStep(step, exe, stepsName) {
+  const manifest = fixtureManifest(step.fixture);
   const outDir = runFolder(step);
   mkdirSync(outDir, { recursive: true });
   const testId = makeTestId(`${stepsName}-${step.id}`);
@@ -714,6 +766,32 @@ async function runStep(step, exe, stepsName) {
       // By default the window shows without taking focus and nothing captures
       // the desktop; `active: true` passes --probe-active for the active retest.
       const result = await runProbe(exe, probeArgs(step, manifest, tracePath), testId, timelineMs, step.active);
+      runs.push({ label: `run${run}`, ...judgeRun(result, tracePath) });
+    }
+  } finally {
+    cleanIdentity(testId);
+  }
+  return { outDir, testId, runs };
+}
+
+/**
+ * Runs the experience probe: the real paged list on its fixed timeline. The
+ * three switches it drives may each wait up to 30 s on a page load, so the
+ * driver only kills a stuck probe after the timeline plus that budget.
+ */
+async function runExperienceStep(step, exe, stepsName) {
+  const manifest = fixtureManifest(step.fixture);
+  const outDir = runFolder(step);
+  mkdirSync(outDir, { recursive: true });
+  const testId = makeTestId(`${stepsName}-${step.id}`);
+  const timelineMs = step.calibrationMs + step.scenarioMs + 3 * 30000 + 15000;
+  const runs = [];
+  try {
+    for (let run = 1; run <= step.runs; run += 1) {
+      const tracePath = join(outDir, `run${run}.json`);
+      rmSync(tracePath, { force: true });
+      // There is no active variant: the probe window never takes focus.
+      const result = await runProbe(exe, experienceArgs(step, manifest, tracePath), testId, timelineMs, false);
       runs.push({ label: `run${run}`, ...judgeRun(result, tracePath) });
     }
   } finally {
@@ -942,6 +1020,22 @@ async function runArchScaleStep(step, exe, stepsName) {
 
 // --- entry point -----------------------------------------------------------
 
+/**
+ * Why the criterion cannot judge the loaded steps, or null when it can. A
+ * judged step that cannot measure the criterion would spend full runs before
+ * the verdict says so, so the mismatch fails before anything launches.
+ */
+export function criterionGateProblem(criterion, steps) {
+  for (const step of steps) {
+    if (step.type !== 'frame-timing' && step.type !== 'experience') continue;
+    const accepted = step.type === 'experience' ? EXPERIENCE_JUDGEMENT_CRITERIA : JUDGEMENT_CRITERIA;
+    if (!accepted.includes(criterion)) {
+      return `--criterion ${criterion} does not judge a ${step.type} step; ${step.id} accepts one of ${accepted.join(', ')}`;
+    }
+  }
+  return null;
+}
+
 export function parseOptions(argv) {
   const options = {
     stepsPath: null, criterion: null, exe: null, profile: 'dev',
@@ -983,6 +1077,17 @@ function printStep(summary, criterion) {
     if (run.report) {
       console.log(formatReportRow(run.report));
       for (const line of formatReportNotes(run.report)) console.log(line);
+      // An experience report carries the wall-clock kinds beside the frames;
+      // firstWindow and switch are report-only until a budget is decided.
+      if (run.report.wallClock) {
+        for (const kind of WALL_KINDS) {
+          const clock = run.report.wallClock[kind];
+          const msOrDash = (ns) => (ns === null ? '-' : `${(ns / 1e6).toFixed(2)} ms`);
+          console.log(
+            `  ${run.label} wall ${kind}: ${clock.samples} sample(s), p95 ${msOrDash(clock.p95Ns)}, max ${msOrDash(clock.maxNs)}`
+          );
+        }
+      }
     } else if (run.checks) {
       for (const check of run.checks) {
         console.log(`  ${run.label} ${check.label.padEnd(11)} ${check.status} - ${check.detail}`);
@@ -994,11 +1099,11 @@ function printStep(summary, criterion) {
       if (run.output) for (const line of run.output.split('\n')) console.log(`    ${line}`);
     }
   }
-  const judged = summary.step.type === 'frame-timing';
+  const judged = summary.step.type === 'frame-timing' || summary.step.type === 'experience';
   console.log(
     summary.overall
       ? `overall${judged ? ` (${criterion})` : ''}: ${summary.overall.verdict} - ${summary.overall.reason}`
-      : `overall: pass --criterion to judge (one of ${JUDGEMENT_CRITERIA.join(', ')})`,
+      : `overall: pass --criterion to judge (one of ${EXPERIENCE_JUDGEMENT_CRITERIA.join(', ')})`,
   );
 }
 
@@ -1009,6 +1114,8 @@ export async function main(argv) {
     return 0;
   }
   const { name, steps } = loadSteps(resolve(options.stepsPath));
+  const gateProblem = options.criterion === null ? null : criterionGateProblem(options.criterion, steps);
+  if (gateProblem) throw new Error(gateProblem);
   const exe = locateExe(options.exe, options.profile);
   if (options.dryRun) {
     for (const step of steps) {
@@ -1031,6 +1138,13 @@ export async function main(argv) {
         const baseline = step.baseline ? `baseline ${relativeFor(step.baseline)}` : 'no baseline';
         console.log(
           `behavior ${step.id}: ${step.runs} run(s), ${actions}, ${expect}, ${baseline}, -> ${relativeFor(runFolder(step))}`
+        );
+        continue;
+      }
+      if (step.type === 'experience') {
+        console.log(
+          `experience ${step.id}: ${step.runs} run(s), fixture ${step.fixture}, ` +
+            `${step.calibrationMs}+${step.scenarioMs} ms, -> ${relativeFor(runFolder(step))}`
         );
         continue;
       }
@@ -1074,7 +1188,8 @@ export async function main(argv) {
       if (!options.json) printStep(summary, options.criterion);
       continue;
     }
-    const { outDir, testId, runs } = await runStep(step, exe, name);
+    const { outDir, testId, runs } =
+      step.type === 'experience' ? await runExperienceStep(step, exe, name) : await runStep(step, exe, name);
     const reports = runs.filter((run) => run.report).map((run) => run.report);
     const overall = options.criterion === null ? null : judgeRuns(reports, options.criterion, step.runs);
     const summary = { steps: name, step: { ...step, outDir: relativeFor(outDir) }, testId, runs, overall };

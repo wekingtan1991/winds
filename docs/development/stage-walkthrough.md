@@ -52,6 +52,7 @@
 
 - [ ] headless 交互测试：`cargo test` 可运行真实点击与输入的 headless 测试，ElementId 定位与断言生效。
 - [ ] 探针行为步骤：输入模拟、截图与像素对照按当期步骤文件执行，结果只指向 Winds 自己的窗口。
+- [ ] 体验层门禁：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/perf/perf-check.ps1 -Criterion frameWork` 与 `-Criterion pageFill` 在真实列表探针上各连续 3 次得到有效测量并给出 PASS；冷启动与切换的 p95 与样本数有首轮记录。
 - [ ] 桌面清理：测试进程退出，`.scratch/` 一次性产物与测试标识目录已清理。
 
 ## 后续阶段裁剪

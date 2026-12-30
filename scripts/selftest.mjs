@@ -23,14 +23,19 @@ import {
   assertCriterion,
   calibrate,
   CRITERIA,
+  EXPERIENCE_TRACE_KIND,
   FALLBACK_REFRESH_NS,
   judgeRuns,
+  MIN_PAGE_FILL_SAMPLES,
   pairFrames,
   parseTrace,
+  PAGE_FILL_TAIL_NS,
   percentile,
   phaseAt,
   summarize,
   TOLERANCE_NS,
+  WALL_KINDS,
+  wallClockSummary,
 } from './lib/frame-timing.mjs';
 import { checkCatalogs, parseTemplate, RULES as LOCALE_RULES } from './lib/locale-check.mjs';
 import {
@@ -87,7 +92,9 @@ import {
   JUDGEMENT_CRITERIA,
   archActions,
   behaviorArgs,
+  criterionGateProblem,
   expectMismatches,
+  experienceArgs,
   loadedEnumerationMs,
   medianPrivateBytes,
   normalizeStep,
@@ -603,6 +610,23 @@ function syntheticTrace({
   };
 }
 
+/**
+ * The same frames re-labeled as an experience trace, with wall-clock samples:
+ * `pageFillNs`, `firstWindowNs` and `switchNs` are the durations in ns each
+ * kind reports. A trace without a `wallClock` key measures no page fills.
+ */
+function experienceTrace({ pageFillNs = [100e6, 120e6], firstWindowNs = [80e6], switchNs = [5e6, 7e6, 9e6], wallClock = true, ...frames } = {}) {
+  const trace = { ...syntheticTrace(frames), kind: EXPERIENCE_TRACE_KIND };
+  if (wallClock) {
+    trace.wallClock = [
+      ...firstWindowNs.map((ns) => ({ kind: 'firstWindow', ns })),
+      ...switchNs.map((ns) => ({ kind: 'switch', ns })),
+      ...pageFillNs.map((ns) => ({ kind: 'pageFill', ns })),
+    ];
+  }
+  return trace;
+}
+
 check(
   'frame-timing: nearest-rank percentile',
   percentile(Array.from({ length: 20 }, (_, i) => i + 1), 0.95) === 19 && percentile([], 0.95) === null
@@ -774,7 +798,72 @@ check(
   }
   check(
     'frame-timing: rejects foreign json and untimed traces',
-    rejected.includes('not a winds-frame-timing trace') && untimed && parseTrace(JSON.stringify(trace)).draws.length === 350
+    rejected.includes('not a winds-frame-timing') && untimed && parseTrace(JSON.stringify(trace)).draws.length === 350
+  );
+}
+
+// --- experience wall clock ---------------------------------------------------
+{
+  check(
+    'frame-timing: the engine parses both probe kinds',
+    parseTrace(JSON.stringify(syntheticTrace())).draws.length === 350 &&
+      parseTrace(JSON.stringify(experienceTrace())).draws.length === 350
+  );
+  const summary = wallClockSummary(experienceTrace());
+  check(
+    'frame-timing: the wall clock summarizes every kind separately',
+    WALL_KINDS.join() === 'firstWindow,switch,pageFill' &&
+      summary.firstWindow.samples === 1 &&
+      summary.switch.samples === 3 &&
+      summary.pageFill.samples === 2 &&
+      summary.pageFill.p95Ns === 120e6 &&
+      wallClockSummary(syntheticTrace()).pageFill.samples === 0
+  );
+  const passing = analyzeTrace(experienceTrace(), 'experience-pass');
+  check(
+    'frame-timing: a filled page-fill tail passes',
+    passing.verdicts.pageFill === 'PASS' &&
+      passing.wallClock.pageFill.samples === 2 &&
+      passing.wallClock.switch.p95Ns === 9e6 &&
+      passing.wallClock.firstWindow.meanNs === 80e6,
+    JSON.stringify(passing.verdicts)
+  );
+  const slow = analyzeTrace(experienceTrace({ pageFillNs: [100e6, PAGE_FILL_TAIL_NS + 1] }), 'experience-slow');
+  check(
+    'frame-timing: a page-fill tail beyond 200 ms fails',
+    slow.verdicts.pageFill === 'FAIL' && slow.verdicts.frameWork === 'PASS',
+    JSON.stringify(slow.verdicts)
+  );
+  const empty = analyzeTrace(experienceTrace({ wallClock: false }), 'experience-empty');
+  const hidden = analyzeTrace(experienceTrace({ hiddenAt: 50 }), 'experience-hidden');
+  check(
+    'frame-timing: no fills or a broken validity is a measurement failure',
+    empty.verdicts.pageFill === 'MEASURE-FAIL' &&
+      hidden.verdicts.pageFill === 'MEASURE-FAIL' &&
+      MIN_PAGE_FILL_SAMPLES === 1,
+    JSON.stringify({ empty: empty.verdicts, hidden: hidden.verdicts })
+  );
+  const synthetic = analyzeTrace(syntheticTrace(), 'synthetic');
+  check(
+    'frame-timing: a synthetic trace measures no page fills and reports no wall clock',
+    synthetic.verdicts.pageFill === 'MEASURE-FAIL' && synthetic.wallClock === undefined
+  );
+  check(
+    'frame-timing: the page-fill verdict follows the three-run rule',
+    judgeRuns([slow, passing, passing, passing], 'pageFill').verdict === 'PASS' &&
+      judgeRuns([passing, slow, passing], 'pageFill').verdict === 'FAIL' &&
+      judgeRuns([passing, empty, passing], 'pageFill').verdict === 'MEASURE-FAIL' &&
+      judgeRuns([passing, passing], 'pageFill').verdict === 'INCOMPLETE'
+  );
+  let noVerdict = false;
+  try {
+    judgeRuns([{ verdicts: {} }, { verdicts: {} }, { verdicts: {} }], 'pageFill');
+  } catch {
+    noVerdict = true;
+  }
+  check(
+    'frame-timing: judgeRuns demands reports that carry the criterion',
+    noVerdict && assertCriterion('pageFill') === 'pageFill'
   );
 }
 
@@ -784,7 +873,43 @@ check(
   check(
     'winds-probe: only the three judgement criteria are accepted',
     JUDGEMENT_CRITERIA.join() === 'frameWork,drawDuration,dirtyToPresent' &&
-      ['frameWork', 'drawDuration', 'dirtyToPresent'].every((criterion) => probeOptions(criterion).criterion === criterion)
+      ['frameWork', 'drawDuration', 'dirtyToPresent', 'pageFill'].every((criterion) => probeOptions(criterion).criterion === criterion)
+  );
+  const experienceStep = normalizeStep({ type: 'experience' }, 0);
+  let rejectedExperience = 0;
+  for (const raw of [
+    { type: 'experience', calibrationMs: 499 },
+    { type: 'experience', scenarioMs: 999 },
+    { type: 'experience', runs: 0 },
+    { type: 'experience', id: 'Bad Id' },
+    { type: 'experience', fixture: 'Typical 500' },
+  ]) {
+    try {
+      normalizeStep(raw, 0);
+    } catch {
+      rejectedExperience += 1;
+    }
+  }
+  check(
+    'winds-probe: the experience step defaults to the recorded timeline and rejects broken fields',
+    experienceStep.type === 'experience' &&
+      experienceStep.id === 'experience' &&
+      experienceStep.fixture === 'typical-500' &&
+      experienceStep.runs === 3 &&
+      experienceStep.calibrationMs === 2500 &&
+      experienceStep.scenarioMs === 10000 &&
+      rejectedExperience === 5 &&
+      JSON.stringify(experienceArgs(experienceStep, 'm.json', 't.json')) ===
+        JSON.stringify(['--perf-experience', '--fixture', 'm.json', '--trace-out', 't.json', '--calibration-ms', '2500', '--scenario-ms', '10000'])
+  );
+  check(
+    'winds-probe: pageFill judges experience steps only',
+    criterionGateProblem('pageFill', [{ type: 'experience', id: 'real' }]) === null &&
+      criterionGateProblem('frameWork', [{ type: 'experience', id: 'real' }]) === null &&
+      criterionGateProblem('frameWork', [{ type: 'arch-scale', id: 'arch' }]) === null &&
+      (criterionGateProblem('pageFill', [{ type: 'frame-timing', id: 'synthetic' }]) ?? '').includes(
+        'does not judge a frame-timing step'
+      )
   );
   let rejected = '';
   try {

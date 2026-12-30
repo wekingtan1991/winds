@@ -382,7 +382,7 @@ fn product_page_loads_pages_through_the_navigation_use_case(cx: &mut TestAppCont
     .unwrap();
 
     cx.update_window(window.into(), |_, window, cx| {
-        view.read(cx).scroll_to_for_test(200.0 * 36.0 + 18.0);
+        view.read(cx).scroll_to(200.0 * 36.0 + 18.0);
         window.render_frame(cx);
     })
     .unwrap();
@@ -467,7 +467,7 @@ fn product_page_loads_a_real_directory_in_bounded_pages(cx: &mut TestAppContext)
     const LIST_HEIGHT: f32 = 900.0 - 112.0;
     let max_scroll = TOTAL_ROWS * ROW_HEIGHT - LIST_HEIGHT;
     cx.update_window(window.into(), |_, window, cx| {
-        view.read(cx).scroll_to_for_test(max_scroll);
+        view.read(cx).scroll_to(max_scroll);
         window.render_frame(cx);
     })
     .unwrap();

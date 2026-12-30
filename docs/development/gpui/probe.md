@@ -1,11 +1,12 @@
 # 窗口探针
 
-本页说明 Winds 窗口探针的用法、当前能力与接入约束。探针入口是 `tools/winds-probe/ui-smoke.mjs`，当前支持 `frame-timing`、`product-window` 与 `behavior` 步骤。
+本页说明 Winds 窗口探针的用法、当前能力与接入约束。探针入口是 `tools/winds-probe/ui-smoke.mjs`，当前支持 `frame-timing`、`experience`、`product-window` 与 `behavior` 步骤。
 
 ## 当前实现
 
 - `node tools/winds-probe/ui-smoke.mjs --steps <步骤文件>` 读取 JSON steps，为每一步生成 `winds-test-<名称>-<随机>` 隔离标识，逐个启动实例并判定结果。
 - `frame-timing` 步骤拉起 `winds --perf-probe`，按时间线采集 GPUI 帧事件并写出 trace；步骤字段、trace 字段与判定口径见[帧跟踪](../performance/frame-trace.md)。
+- `experience` 步骤拉起 `winds --perf-experience`，驱动真实 `ProductPage`：静止标定、真实分页列表正弦滚动与 3 次地址栏目录切换，trace 同时含帧计时与冷启动 / 切换 / 补页墙钟样本；参与 `--criterion` 判定，另接受 `pageFill` 判据，口径见帧跟踪页。
 - `product-window` 步骤驱动真实产品窗口（不带 `--perf-probe`）：检查隔离实例打开窗口并正常退出、同标识二次启动被单实例锁拦截、不同标识实例并存、正常退出后应用本体已删除标识目录；不产出 trace，不参与 `--criterion` 判定，总判定为 `PASS` 或 `FAIL`。步骤字段见 `tools/winds-probe/README.md`。
 - `behavior` 步骤以隔离标识启动真实产品窗口，可选传入模拟输入动作（`--test-actions`），截取 Winds 自身窗口画面（`--test-screenshot`，经 `Window::render_to_image` 回读窗口渲染目标，不截取桌面）并读取状态快照（`--test-state`）。判定含进程退出、状态文件、`expect` 子集断言、截图可读、基线像素对照与多次运行稳定性；输出目录写 `actions.json`、`runN.png`、`runN.state.json`、`summary.json`，像素失败另写 `runN.diff.png`。步骤字段见 `tools/winds-probe/README.md`，状态字段见[测试控制](test-controls.md)。
 - 退出码沿用现有约定：0 PASS，1 FAIL，2 MEASURE-FAIL 或 INCOMPLETE（缺当前档位基线、实例未写出截图或状态、探针 trace 缺失等），3 用法或步骤错误。`behavior` 的总判定不参与 `--criterion`。
