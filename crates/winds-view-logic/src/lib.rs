@@ -6,4 +6,5 @@ pub mod keybinding;
 pub mod marquee;
 pub mod navigation;
 pub mod selection;
+pub mod sort;
 pub mod window;

@@ -439,7 +439,10 @@ async fn wait_loaded(
     let started = std::time::Instant::now();
     loop {
         let loaded = window
-            .update(cx, |page, _, _| page.load_state())
+            .update(cx, |page, _, _| {
+                let (loaded_once, total, observation) = page.load_state();
+                (loaded_once && page.page_request_idle(), total, observation)
+            })
             .map_err(|_| "the window closed before the page loaded".to_owned())?;
         if loaded.0 {
             let enumeration_ms = loaded

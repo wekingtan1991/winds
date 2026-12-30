@@ -95,6 +95,7 @@ import {
   criterionGateProblem,
   expectMismatches,
   experienceArgs,
+  fixtureNavActions,
   loadedEnumerationMs,
   medianPrivateBytes,
   normalizeStep,
@@ -1055,6 +1056,7 @@ check(
       tolerance: 2,
       maxDiffPixels: 4,
       expect: { window: { active: false } },
+      fixture: 'typical-500',
       actions: [{ action: 'wait', ms: 1 }],
     },
     0
@@ -1101,6 +1103,28 @@ check(
       scaledBaselinePath('C:/repo/baselines/skeleton.png', 1.25).endsWith('skeleton@1.25x.png') &&
       scaledBaselinePath('C:/repo/baselines/skeleton.png', 2).endsWith('skeleton@2x.png') &&
       scaledBaselinePath('C:/repo/baselines/skeleton.png', 10).endsWith('skeleton@10x.png')
+  );
+  let badFixture = false;
+  try {
+    normalizeStep({ type: 'behavior', fixture: 'bad/name' }, 0);
+  } catch {
+    badFixture = true;
+  }
+  const fixtureNav = fixtureNavActions('C:\\fixtures\\typical-500\\data');
+  check(
+    'winds-probe: behavior fixture field builds fixture navigation actions and rejects bad names',
+    behavior.fixture === null &&
+      full.fixture === 'typical-500' &&
+      badFixture &&
+      JSON.stringify(fixtureNav) === JSON.stringify([
+        { action: 'key', key: 'ctrl+l' },
+        { action: 'type', text: 'C:\\fixtures\\typical-500\\data' },
+        { action: 'key', key: 'enter' },
+        { action: 'wait-loaded', maxMs: 20000 },
+        { action: 'wait', ms: 100 },
+      ]) &&
+      behaviorArgs({ ...behavior, actions: fixtureNav }, behaviorPaths).join() ===
+        '--test-actions,a.json,--test-screenshot,s.png,--test-state,st.json'
   );
   const state = {
     window: { active: false, scaleFactor: 1.25 },
