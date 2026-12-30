@@ -20,7 +20,7 @@
 | marquee | `scenario_case_marquee_selects_rows_intersecting_rect` | 无 | `WND-41, WND-70` | 已实现 |
 | rename | `scenario_case_rename_commits_and_undo_restores` | 无 | `WND-57` | 已实现 |
 | createFolder | `scenario_case_create_folder_registers_undo_transaction` | 无 | `WND-57` | 已实现 |
-| contextMenu | `scenario_case_context_menu_navigates_by_keyboard` | 无 | `WND-44` | 未实现 |
+| contextMenu | `scenario_case_context_menu_navigates_by_keyboard` | `tools/winds-probe/steps/context-menu.json` | `WND-44` | 已实现 |
 | filter | `scenario_case_filter_uses_snapshot_before_pagination` | 无 | `WND-66` | 未实现 |
 | scroll | `scenario_case_scroll_requests_next_page_on_unloaded_range` | 无 | `WND-43` | 已实现 |
 | quickLook | `scenario_case_quick_look_previews_text_and_markdown` | 无 | `WND-67` | 未实现 |
@@ -56,4 +56,4 @@
 
 ## 当前状态
 
-22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee`、`refresh`、`scroll`、`rename`、`createFolder`、`notifications` 与 `conflict` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；当前探针支持 `frame-timing`、`product-window` 与 `behavior` 步骤，各场景的探针步骤文件随对应界面落地后登记。
+22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee`、`refresh`、`scroll`、`rename`、`createFolder`、`notifications`、`conflict` 与 `contextMenu` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；当前探针支持 `frame-timing`、`product-window` 与 `behavior` 步骤，各场景的探针步骤文件随对应界面落地后登记，`contextMenu` 的步骤文件已登记为 `tools/winds-probe/steps/context-menu.json`。

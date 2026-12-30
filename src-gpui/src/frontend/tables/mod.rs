@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
-    AnyElement, App, Div, Hsla, TestSupportExt, UniformListScrollHandle, Window, div, point,
-    prelude::*, px, uniform_list,
+    AnyElement, App, Div, Hsla, MouseButton, MouseDownEvent, Pixels, Point, TestSupportExt,
+    UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list,
 };
 use winds_core::contract::{
     EntryAttributes, EntryIdIssuer, EntryKind, EntryName, EntryRow, FileEntry, PlaceholderState,
@@ -21,6 +21,9 @@ use super::theme::{Fonts, Palette, with_alpha_factor};
 
 /// Handler invoked when a visible row is clicked, carrying row index and logical modifiers.
 pub type RowClickHandler = Rc<dyn Fn(&(usize, LogicalModifiers), &mut Window, &mut App)>;
+/// Handler invoked when a row receives the context-menu input, carrying the
+/// window-local anchor position for the popup.
+pub type RowMenuHandler = Rc<dyn Fn(&Point<Pixels>, &mut Window, &mut App)>;
 
 /// Localized labels for the type column.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,7 +366,7 @@ pub fn render_list(
                 let enter = animations.enter_alpha(index, now, palette.motion_enter);
                 let selection = animations.selection_alpha(index, now, palette.motion_base);
                 render_entry_row(
-                    &row, enter, selection, false, &palette, &fonts, &labels, None,
+                    &row, enter, selection, false, &palette, &fonts, &labels, None, None,
                 )
             })
             .collect::<Vec<AnyElement>>()
@@ -398,6 +401,7 @@ pub fn render_virtual_list(
     fonts: &Fonts,
     labels: &ListTypeLabels,
     on_row_click: RowClickHandler,
+    on_row_menu: RowMenuHandler,
 ) -> AnyElement {
     let palette = Rc::new(palette.clone());
     let fonts = Rc::new(fonts.clone());
@@ -415,6 +419,7 @@ pub fn render_virtual_list(
                     &fonts,
                     &labels,
                     Some((index, &on_row_click)),
+                    Some(&on_row_menu),
                 ),
                 None => placeholder_row(row_height),
             })
@@ -444,6 +449,7 @@ fn render_entry_row(
     fonts: &Fonts,
     labels: &ListTypeLabels,
     click: Option<(usize, &RowClickHandler)>,
+    menu: Option<&RowMenuHandler>,
 ) -> AnyElement {
     let element = match row {
         EntryRow::GroupHeader(header) => div()
@@ -464,6 +470,7 @@ fn render_entry_row(
     };
     if let Some((index, handler)) = click {
         let handler = Rc::clone(handler);
+        let menu = menu.map(Rc::clone);
         return element
             .id(("file-row", index))
             .test_support()
@@ -471,6 +478,14 @@ fn render_entry_row(
             .on_click(move |event, window, cx| {
                 let modifiers = keys::logical_modifiers(&event.modifiers());
                 handler(&(index, modifiers), window, cx);
+            })
+            .when_some(menu, |element, menu| {
+                element.on_mouse_down(
+                    MouseButton::Right,
+                    move |event: &MouseDownEvent, window, cx| {
+                        menu(&event.position, window, cx);
+                    },
+                )
             })
             .into_any_element();
     }
