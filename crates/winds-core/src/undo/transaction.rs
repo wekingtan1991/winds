@@ -16,6 +16,8 @@ pub enum UndoOperation {
     Rename,
     /// Creating folders.
     CreateFolder,
+    /// Creating empty files.
+    CreateFile,
 }
 
 /// Whether every item of the operation completed when the transaction was recorded.
@@ -67,6 +69,13 @@ pub enum UndoStep {
         /// Absolute path of the created folder.
         path: PathBuf,
     },
+    /// A file that was created; rollback removes it only while it stays empty.
+    CreatedFile {
+        /// Logical identifier of the created file.
+        entry_id: EntryId,
+        /// Absolute path of the created file.
+        path: PathBuf,
+    },
     /// A rename in place; rollback renames `to` back to `from`.
     Renamed {
         /// Logical identifier of the renamed entry.
@@ -105,6 +114,14 @@ impl UndoStep {
         }
     }
 
+    /// Records a created file.
+    pub fn created_file(entry_id: EntryId, path: impl Into<PathBuf>) -> Self {
+        Self::CreatedFile {
+            entry_id,
+            path: path.into(),
+        }
+    }
+
     /// Records a rename from `from` to `to`.
     pub fn renamed(entry_id: EntryId, from: impl Into<PathBuf>, to: impl Into<PathBuf>) -> Self {
         Self::Renamed {
@@ -136,6 +153,7 @@ impl UndoStep {
     pub fn entry_id(&self) -> &EntryId {
         match self {
             Self::CreatedFolder { entry_id, .. }
+            | Self::CreatedFile { entry_id, .. }
             | Self::Renamed { entry_id, .. }
             | Self::Moved { entry_id, .. }
             | Self::Deleted { entry_id, .. } => entry_id,

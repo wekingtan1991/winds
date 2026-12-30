@@ -25,6 +25,7 @@ impl MessageKey {
         Self::OPERATIONS_DELETE_FAILED,
         Self::OPERATIONS_PERMISSION_DENIED,
         Self::OPERATIONS_CONFLICT,
+        Self::OPERATIONS_INVALID_TARGET,
         Self::UNDO_FAILED,
         Self::UNDO_DEGRADED,
         Self::UNDO_ENTRY_UNAVAILABLE,
@@ -71,6 +72,8 @@ impl MessageKey {
     pub const OPERATIONS_PERMISSION_DENIED: Self = Self("error.operations.permission_denied");
     /// Locale key for a conflicting destination.
     pub const OPERATIONS_CONFLICT: Self = Self("error.operations.conflict");
+    /// Locale key for a logical target that cannot be resolved to a path.
+    pub const OPERATIONS_INVALID_TARGET: Self = Self("error.operations.invalid_target");
 
     /// Locale key for a failed undo rollback.
     pub const UNDO_FAILED: Self = Self("error.undo.failed");

@@ -39,6 +39,7 @@
   "error.operations.delete_failed": "Failed to delete the item",
   "error.operations.permission_denied": "Permission denied",
   "error.operations.conflict": "An item with the same name already exists at the destination",
+  "error.operations.invalid_target": "The entry location cannot be resolved",
   "error.undo.failed": "Undo failed",
   "error.undo.degraded": "This operation cannot be undone",
   "error.undo.entry_unavailable": "The entry required for undo is unavailable",
