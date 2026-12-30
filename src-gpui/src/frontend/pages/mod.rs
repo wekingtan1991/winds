@@ -17,7 +17,7 @@ use winds_core::paths::AddressLocation;
 use winds_view_logic::history::NavigationHistory;
 use winds_view_logic::keybinding::{CommandIntent, Modifiers as LogicalModifiers};
 use winds_view_logic::navigation::{ScrollFollow, navigation_target, scroll_follow};
-use winds_view_logic::selection::{SelectionModel, VisibleRange};
+use winds_view_logic::selection::SelectionModel;
 use winds_view_logic::sort::{
     SortController, column_sort_state_key, sort_direction_key, sort_field_key,
 };
@@ -532,11 +532,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             }
             Some(CommandIntent::SelectAll) => {
                 self.selection.select_all();
+                cx.notify();
                 cx.stop_propagation();
             }
             Some(CommandIntent::CancelOrClearSelection) => {
                 self.selection.clear();
                 self.focused_row = None;
+                cx.notify();
                 cx.stop_propagation();
             }
             Some(CommandIntent::OpenSelected) => {
@@ -593,23 +595,21 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let Some(target_row) = navigation_target(intent, self.focused_row, total, page_size) else {
             return;
         };
-        let visible_range = VisibleRange {
-            start: self.window.start(),
-            end: self.window.end(),
-        };
-        let scroll_y = match scroll_follow(target_row, visible_range) {
+        let current_scroll = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        let viewport = visible_rows(current_scroll, list_height, row_height, total);
+        let follow_y = match scroll_follow(target_row, viewport) {
             ScrollFollow::None => None,
             ScrollFollow::ScrollUp { target_row } => Some(target_row as f32 * row_height),
             ScrollFollow::ScrollDown { target_row } => {
                 Some(((target_row + 1) as f32 * row_height - list_height).max(0.0))
             }
         };
-        if let Some(scroll_y) = scroll_y {
+        if let Some(follow_y) = follow_y {
             self.scroll
                 .0
                 .borrow()
                 .base_handle
-                .set_offset(point(px(0.0), px(-scroll_y)));
+                .set_offset(point(px(0.0), px(-follow_y)));
         }
         self.focused_row = Some(target_row);
         if let Some(id) = self.entry_id_at(target_row) {
@@ -641,11 +641,18 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             return;
         }
         let name = entry.name.as_str().to_owned();
-        if let Ok(location) = self
+        match self
             .navigation
             .resolve_child_directory(self.location.target(), &name)
         {
-            self.go_to(location, window, cx);
+            Ok(location) => {
+                self.address_error = None;
+                self.go_to(location, window, cx);
+            }
+            Err(error) => {
+                self.address_error = Some(error.user_summary().key());
+                cx.notify();
+            }
         }
     }
 
@@ -751,18 +758,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     )
                     .into_any_element(),
             ];
-            if let Some(key) = self.address_error {
-                let message = self.catalogs.resolve(key.as_str(), &[]);
-                children.push(
-                    div()
-                        .id(regions::ADDRESS_ERROR_ID)
-                        .test_support()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .text_color(palette.fg_muted)
-                        .child(message)
-                        .into_any_element(),
-                );
+            if let Some(error) = self.address_error_element(palette) {
+                children.push(error);
             }
             children
         } else {
@@ -792,7 +789,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                             })),
                     );
             }
-            vec![
+            let mut children = vec![
                 crumbs.into_any_element(),
                 div()
                     .id(regions::ADDRESS_EDIT_ZONE_ID)
@@ -805,12 +802,31 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                         this.begin_address_edit(window, cx);
                     }))
                     .into_any_element(),
-            ]
+            ];
+            if let Some(error) = self.address_error_element(palette) {
+                children.push(error);
+            }
+            children
         };
         regions::render_address_region(
             palette,
             &self.fonts,
             regions::render_address_bar(palette, children),
+        )
+    }
+
+    fn address_error_element(&self, palette: &Palette) -> Option<AnyElement> {
+        let key = self.address_error?;
+        let message = self.catalogs.resolve(key.as_str(), &[]);
+        Some(
+            div()
+                .id(regions::ADDRESS_ERROR_ID)
+                .test_support()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(palette.fg_muted)
+                .child(message)
+                .into_any_element(),
         )
     }
 

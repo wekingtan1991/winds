@@ -274,6 +274,33 @@ fn selection_follows_pagination_and_clears_on_directory_switch(cx: &mut TestAppC
     let fixture = setup(cx, 245, true);
     assert_eq!(fixture.state(cx)["status"], "项目总数：246");
 
+    // Repeated Down keys must follow the real viewport, not the loaded 200-row page.
+    fixture.click_row(cx, 0, GpuiModifiers::default());
+    for _ in 0..25 {
+        fixture.press(cx, "down");
+    }
+    assert_eq!(
+        fixture.selection(cx),
+        serde_json::json!({"rows": [25], "focusedRow": 25, "selectAll": false})
+    );
+    cx.update_window(fixture.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row = window
+            .try_find(("file-row", 25usize))
+            .expect("the focused row is rendered inside the viewport");
+        let origin_y = f32::from(row.bounds().origin.y);
+        assert!(
+            (84.0..872.0).contains(&origin_y),
+            "row 25 must be inside the list viewport, got {origin_y}px"
+        );
+    })
+    .unwrap();
+    fixture.press(cx, "home");
+    assert_eq!(
+        fixture.selection(cx),
+        serde_json::json!({"rows": [0], "focusedRow": 0, "selectAll": false})
+    );
+
     fixture.click_row(cx, 5, GpuiModifiers::default());
     assert_eq!(fixture.selection(cx)["rows"], serde_json::json!([5]));
 
