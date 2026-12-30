@@ -260,6 +260,7 @@ fn roll_back(transaction: &Transaction, context: &UndoContext<'_>) -> UndoOutcom
     for step in transaction.steps().iter().rev() {
         let result = match step {
             UndoStep::CreatedFolder { path, .. } => remove_created_folder(path),
+            UndoStep::CreatedFile { path, .. } => remove_created_file(path),
             UndoStep::Renamed { from, to, .. } => move_back("undo_rename", from, to, context),
             UndoStep::Moved { from, to, .. } => move_back("undo_move", from, to, context),
             UndoStep::Deleted {
@@ -323,6 +324,18 @@ fn move_back(
             context: DiagnosticContext::with_path(operation, to),
         });
     }
+    // A case-only rename undoes onto the same entry: Windows resolves paths
+    // case-insensitively, so the desired target always "exists" as the entry
+    // itself and conflict recovery would invent a spurious recovery name.
+    if to.as_os_str().eq_ignore_ascii_case(from.as_os_str()) {
+        fs::rename(extended_io_path(to), extended_io_path(from)).map_err(|source| {
+            UndoError::RollbackFailed {
+                context: DiagnosticContext::with_path(operation, from),
+                source,
+            }
+        })?;
+        return Ok(None);
+    }
     let (target_path, conflict_name) = resolve_target(from, context.conflict_names, operation)?;
     fs::rename(extended_io_path(to), extended_io_path(&target_path)).map_err(|source| {
         UndoError::RollbackFailed {
@@ -352,6 +365,32 @@ fn remove_created_folder(path: &Path) -> Result<Option<EntryName>, UndoError> {
             fs::remove_dir(extended_io_path(path)).map_err(|source| UndoError::RollbackFailed {
                 context: context(),
                 source,
+            })?;
+            Ok(None)
+        }
+        // The path now holds something the user placed there; never delete it.
+        Ok(_) => Err(UndoError::Conflict { context: context() }),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            Err(UndoError::EntryUnavailable { context: context() })
+        }
+        Err(source) => Err(UndoError::RollbackFailed {
+            context: context(),
+            source,
+        }),
+    }
+}
+
+fn remove_created_file(path: &Path) -> Result<Option<EntryName>, UndoError> {
+    let context = || DiagnosticContext::with_path("undo_create_file", path);
+    match fs::symlink_metadata(extended_io_path(path)) {
+        // A file that gained content belongs to the user; rollback removes
+        // only the empty file this operation created.
+        Ok(metadata) if metadata.is_file() && metadata.len() == 0 => {
+            fs::remove_file(extended_io_path(path)).map_err(|source| {
+                UndoError::RollbackFailed {
+                    context: context(),
+                    source,
+                }
             })?;
             Ok(None)
         }

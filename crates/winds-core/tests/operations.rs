@@ -1,0 +1,422 @@
+//! Behavioral specifications for the create and rename file operations
+//! engine (WND-57): real temporary directories, undo integration, and
+//! redacted user-visible errors.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use tempfile::tempdir;
+use winds_core::contract::{DirTarget, RootId};
+use winds_core::diagnostics::{MessageKey, UserFacingError};
+use winds_core::operations::{FileOperationsEngine, OperationsError};
+use winds_core::paths::{PathEngine, RootKind};
+use winds_core::undo::{
+    ConflictNameTemplate, RecordOutcome, RecycleBin, RecycleEntry, UndoContext, UndoError,
+    UndoOperation, UndoScope,
+};
+
+/// Stand-in recycle-bin capability: create and rename rollback never touches
+/// the bin, so any call here is a test failure.
+struct NoBin;
+
+impl RecycleBin for NoBin {
+    fn restore(&self, _entry: &RecycleEntry, target: &Path) -> Result<(), UndoError> {
+        panic!("create/rename rollback must not consult the recycle bin: {target:?}");
+    }
+}
+
+/// Reads `undo.conflict_recovery_name` from a locale catalog without pulling a
+/// JSON dependency into the test crate.
+fn locale_template(locale: &str) -> ConflictNameTemplate {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../locales")
+        .join(locale)
+        .join("ui.json");
+    let text = fs::read_to_string(&path).expect("locale catalog is readable");
+    let key = "\"undo.conflict_recovery_name\"";
+    let key_start = text.find(key).expect("conflict recovery name key exists");
+    let after_key = &text[key_start + key.len()..];
+    let colon = after_key.find(':').expect("key has a value");
+    let quoted = after_key[colon + 1..].trim_start();
+    let body = quoted
+        .strip_prefix('"')
+        .expect("conflict recovery name is a string");
+    ConflictNameTemplate::new(parse_json_string(body))
+}
+
+fn parse_json_string(rest: &str) -> String {
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some(other) => out.push(other),
+                None => break,
+            },
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn engine_with_root(path: &Path) -> (PathEngine, RootId) {
+    let mut paths = PathEngine::new();
+    let root = paths.register_root(path).expect("temporary root registers");
+    (paths, root)
+}
+
+fn parent_target(paths: &PathEngine, root: &RootId) -> DirTarget {
+    DirTarget::new(
+        paths
+            .make_entry_id(root, "")
+            .expect("parent target id is created"),
+    )
+}
+
+fn entry_target(paths: &PathEngine, root: &RootId, relative: &str) -> DirTarget {
+    DirTarget::new(
+        paths
+            .make_entry_id(root, relative)
+            .expect("entry target id is created"),
+    )
+}
+
+#[test]
+fn scenario_case_create_folder_registers_undo_transaction() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+
+    let created = engine
+        .create_folder(&parent, "新建资料夹")
+        .expect("folder is created");
+    let created_dir = dir.path().join("新建资料夹");
+    assert!(created_dir.is_dir());
+    assert_eq!(created.name().as_str(), "新建资料夹");
+
+    let transaction = created.into_transaction();
+    assert_eq!(transaction.operation(), UndoOperation::CreateFolder);
+    assert!(!transaction.is_empty());
+
+    let mut scope = UndoScope::new();
+    assert_eq!(scope.push(transaction), RecordOutcome::Recorded);
+
+    let bin = NoBin;
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template);
+    let outcome = scope.undo(&context).expect("undo runs");
+    assert_eq!(outcome.operation(), UndoOperation::CreateFolder);
+    assert!(outcome.skipped().is_empty());
+    assert!(!created_dir.exists(), "the empty created folder is removed");
+    assert_eq!(scope.depth(), 0);
+}
+
+#[test]
+fn scenario_case_rename_commits_and_undo_restores() {
+    let dir = tempdir().expect("temporary directory");
+    let original = dir.path().join("草稿.txt");
+    fs::write(&original, "正文内容").expect("file is written");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let target = entry_target(&paths, &root, "草稿.txt");
+
+    let renamed = engine.rename(&target, "定稿.txt").expect("rename commits");
+    let renamed_path = dir.path().join("定稿.txt");
+    assert!(!original.exists(), "the old name is gone");
+    assert!(renamed_path.is_file());
+    assert_eq!(renamed.name().as_str(), "定稿.txt");
+
+    let transaction = renamed.into_transaction();
+    assert_eq!(transaction.operation(), UndoOperation::Rename);
+    let mut scope = UndoScope::new();
+    assert_eq!(scope.push(transaction), RecordOutcome::Recorded);
+
+    let bin = NoBin;
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template);
+    let outcome = scope.undo(&context).expect("undo runs");
+    assert_eq!(outcome.operation(), UndoOperation::Rename);
+    assert!(outcome.skipped().is_empty());
+    assert!(!renamed_path.exists());
+    assert_eq!(
+        fs::read_to_string(&original).expect("renamed back to the original name"),
+        "正文内容",
+    );
+}
+
+#[test]
+fn create_folder_rejects_names_that_violate_windows_naming_rules() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+
+    for name in [
+        "CON.txt",
+        "新建.",
+        "尾随空格 ",
+        "a<b",
+        "",
+        "\u{0007}",
+        "x|y",
+    ] {
+        let error = engine
+            .create_folder(&parent, name)
+            .expect_err("invalid names are rejected");
+        assert!(matches!(error, OperationsError::InvalidName { .. }));
+        assert_eq!(error.message_key(), MessageKey::PATHS_INVALID_ENTRY_NAME);
+    }
+    assert_eq!(
+        fs::read_dir(dir.path()).expect("root unchanged").count(),
+        0,
+        "rejected names leave no filesystem traces",
+    );
+}
+
+#[test]
+fn create_folder_conflicts_with_an_existing_entry_and_stays_redacted() {
+    let dir = tempdir().expect("temporary directory");
+    let existing = dir.path().join("已存在");
+    fs::create_dir(&existing).expect("existing folder is created");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+
+    let error = engine
+        .create_folder(&parent, "已存在")
+        .expect_err("occupied names conflict");
+    assert!(matches!(error, OperationsError::Conflict { .. }));
+    assert_eq!(error.message_key(), MessageKey::OPERATIONS_CONFLICT);
+    let visible = error.to_string();
+    assert!(
+        !visible.contains(dir.path().to_string_lossy().as_ref()),
+        "display output must not contain the path: {visible}",
+    );
+    assert!(existing.is_dir(), "the existing folder is untouched");
+}
+
+#[test]
+fn create_file_rolls_back_while_empty_and_keeps_user_content() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+    let bin = NoBin;
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template);
+
+    // An empty created file rolls back completely.
+    let created = engine
+        .create_file(&parent, "笔记.txt")
+        .expect("file is created");
+    let note = dir.path().join("笔记.txt");
+    assert!(note.is_file());
+    let transaction = created.into_transaction();
+    assert_eq!(transaction.operation(), UndoOperation::CreateFile);
+    let mut scope = UndoScope::new();
+    scope.push(transaction);
+    let outcome = scope.undo(&context).expect("undo runs");
+    assert!(outcome.skipped().is_empty());
+    assert!(!note.exists(), "the empty created file is removed");
+
+    // A file the user has typed into is kept and reported as a conflict skip.
+    let created = engine
+        .create_file(&parent, "正文.txt")
+        .expect("second file is created");
+    let body = dir.path().join("正文.txt");
+    fs::write(&body, "用户输入").expect("user content is written");
+    let mut scope = UndoScope::new();
+    scope.push(created.into_transaction());
+    let outcome = scope.undo(&context).expect("undo runs");
+    assert_eq!(outcome.skipped().len(), 1);
+    assert_eq!(
+        outcome.skipped()[0].reason(),
+        MessageKey::UNDO_FAILED,
+        "content-keeping skip maps to the undo failure reason",
+    );
+    assert_eq!(
+        fs::read_to_string(&body).expect("user content is preserved"),
+        "用户输入",
+    );
+}
+
+#[test]
+fn rename_rejects_occupied_targets_without_touching_either_entry() {
+    let dir = tempdir().expect("temporary directory");
+    let source = dir.path().join("来源.txt");
+    let occupied = dir.path().join("占用.txt");
+    fs::write(&source, "来源内容").expect("source is written");
+    fs::write(&occupied, "占用内容").expect("occupied is written");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let target = entry_target(&paths, &root, "来源.txt");
+
+    let error = engine
+        .rename(&target, "占用.txt")
+        .expect_err("occupied targets conflict");
+    assert!(matches!(error, OperationsError::Conflict { .. }));
+    assert_eq!(
+        fs::read_to_string(&source).expect("source unchanged"),
+        "来源内容",
+    );
+    assert_eq!(
+        fs::read_to_string(&occupied).expect("occupied unchanged"),
+        "占用内容",
+    );
+}
+
+#[test]
+fn rename_of_a_missing_entry_fails_cleanly_and_redacted() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let target = entry_target(&paths, &root, "不存在.txt");
+
+    let error = engine
+        .rename(&target, "改名.txt")
+        .expect_err("missing entries fail");
+    assert!(matches!(error, OperationsError::RenameFailed { .. }));
+    assert_eq!(error.message_key(), MessageKey::OPERATIONS_RENAME_FAILED);
+    let visible = error.to_string();
+    assert!(
+        !visible.contains(dir.path().to_string_lossy().as_ref()),
+        "display output must not contain the path: {visible}",
+    );
+}
+
+#[test]
+fn rename_accepts_case_only_changes_and_treats_identical_names_as_noops() {
+    let dir = tempdir().expect("temporary directory");
+    let original = dir.path().join("notes.txt");
+    fs::write(&original, "内容").expect("file is written");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let target = entry_target(&paths, &root, "notes.txt");
+
+    let renamed = engine
+        .rename(&target, "NOTES.txt")
+        .expect("case-only rename commits");
+    assert!(dir.path().join("NOTES.txt").is_file());
+    // Windows resolves paths case-insensitively, so the old name still
+    // resolves through `exists`; assert the folder holds exactly one entry.
+    let remaining = fs::read_dir(dir.path())
+        .expect("directory is readable")
+        .count();
+    assert_eq!(remaining, 1, "case-only rename keeps a single entry");
+    let mut scope = UndoScope::new();
+    let outcome_id = renamed.entry_id().clone();
+    scope.push(renamed.into_transaction());
+    let bin = NoBin;
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template);
+    let outcome = scope.undo(&context).expect("undo runs");
+    assert_eq!(outcome.rolled_back(), &[outcome_id]);
+    assert!(original.is_file(), "case-only rename rolls back");
+
+    // Renaming to the byte-identical name is a no-op with an empty transaction.
+    let target = entry_target(&paths, &root, "NOTES.txt");
+    let renamed = engine
+        .rename(&target, "NOTES.txt")
+        .expect("identical rename is a no-op");
+    assert!(renamed.into_transaction().is_empty());
+}
+
+#[test]
+fn renaming_the_registered_root_is_rejected() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let root_target = parent_target(&paths, &root);
+
+    let error = engine
+        .rename(&root_target, "改名")
+        .expect_err("the registered root is not renameable");
+    assert!(matches!(error, OperationsError::Conflict { .. }));
+    assert!(dir.path().is_dir());
+}
+
+#[cfg(windows)]
+fn unc_alias(path: &Path) -> Option<PathBuf> {
+    let text = path.to_string_lossy();
+    let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    let mut chars = text.chars();
+    let drive = chars.next()?;
+    if !drive.is_ascii_alphabetic() || !text[1..].starts_with(":\\") {
+        return None;
+    }
+    let rest = &text[3..];
+    Some(PathBuf::from(format!(
+        r"\\localhost\{}$\{rest}",
+        drive.to_ascii_uppercase()
+    )))
+}
+
+#[cfg(windows)]
+#[test]
+fn operations_work_over_unc_paths_with_chinese_names() {
+    let dir = tempdir().expect("temporary directory");
+    let Some(unc) = unc_alias(dir.path()) else {
+        return;
+    };
+    if fs::read_dir(&unc).is_err() {
+        eprintln!("administrative drive share unavailable; skipping real UNC operations");
+        return;
+    }
+
+    let (paths, root) = engine_with_root(&unc);
+    assert!(matches!(paths.roots()[0].1.kind(), RootKind::Unc { .. }));
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+
+    engine
+        .create_folder(&parent, "网络资料")
+        .expect("UNC folder is created");
+    assert!(unc.join("网络资料").is_dir());
+
+    let target = entry_target(&paths, &root, "网络资料");
+    let renamed = engine
+        .rename(&target, "网络档案")
+        .expect("UNC rename commits");
+    assert!(!unc.join("网络资料").exists());
+    assert!(unc.join("网络档案").is_dir());
+
+    let mut scope = UndoScope::new();
+    scope.push(renamed.into_transaction());
+    let bin = NoBin;
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template);
+    let outcome = scope.undo(&context).expect("UNC undo runs");
+    assert!(outcome.skipped().is_empty());
+    assert!(unc.join("网络资料").is_dir(), "the old name is restored");
+}
+
+#[test]
+fn created_entry_outcomes_carry_the_transaction_without_paths_in_display() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+
+    let created = engine
+        .create_folder(&parent, "资料")
+        .expect("folder is created");
+    let outcome_id = created.entry_id().clone();
+    assert_eq!(created.name().as_str(), "资料");
+    let transaction = created.into_transaction();
+    assert_eq!(transaction.steps().len(), 1);
+
+    let error = engine
+        .create_folder(&parent, "CON")
+        .expect_err("reserved names are rejected");
+    let visible = error.to_string();
+    assert!(
+        !visible.contains(dir.path().to_string_lossy().as_ref()) && !visible.contains("CON"),
+        "display output must not contain the path or the rejected name: {visible}",
+    );
+    let _ = outcome_id;
+}

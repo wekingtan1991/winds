@@ -1,10 +1,23 @@
-//! File operation errors owned by this module.
+//! File operations engine and the errors it produces.
+//!
+//! Create and rename run inside `winds-core`: callers supply a logical parent
+//! or entry target plus an intent, the engine validates the entry name against
+//! the Windows naming rules, performs the filesystem work through the
+//! extended-length IO form, and returns the undo transaction to offer to the
+//! window's undo scope (ADR-0004). Copy, cut/paste, delete, and conflict
+//! handling land with the following operations tickets.
 
+use std::ffi::OsStr;
+use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::contract::{DirTarget, EntryId, EntryName, RootId};
 use crate::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey, UserFacingError};
+use crate::paths::{PathEngine, PathIntent, PathsError, extended_io_path, validate_new_entry_name};
+use crate::undo::{Transaction, UndoOperation, UndoStep};
 
 /// Errors produced by file operations.
 #[derive(Debug, Error)]
@@ -69,6 +82,27 @@ pub enum OperationsError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
+    /// The requested entry name violates the Windows naming rules.
+    #[error("entry name violates Windows naming rules")]
+    InvalidName {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
+    /// The logical target cannot be resolved to a filesystem path.
+    #[error("entry target cannot be resolved")]
+    InvalidTarget {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
+}
+
+impl From<PathsError> for OperationsError {
+    fn from(error: PathsError) -> Self {
+        let original = error.diagnostic_context();
+        let mut context = DiagnosticContext::new("resolve_target");
+        context.path = original.path.clone();
+        OperationsError::InvalidTarget { context }
+    }
 }
 
 impl UserFacingError for OperationsError {
@@ -81,6 +115,8 @@ impl UserFacingError for OperationsError {
             Self::DeleteFailed { .. } => MessageKey::OPERATIONS_DELETE_FAILED,
             Self::PermissionDenied { .. } => MessageKey::OPERATIONS_PERMISSION_DENIED,
             Self::Conflict { .. } => MessageKey::OPERATIONS_CONFLICT,
+            Self::InvalidName { .. } => MessageKey::PATHS_INVALID_ENTRY_NAME,
+            Self::InvalidTarget { .. } => MessageKey::OPERATIONS_INVALID_TARGET,
         }
     }
 }
@@ -94,7 +130,261 @@ impl DiagnosedError for OperationsError {
             | Self::MoveFailed { context, .. }
             | Self::DeleteFailed { context, .. }
             | Self::PermissionDenied { context, .. }
-            | Self::Conflict { context } => context,
+            | Self::Conflict { context }
+            | Self::InvalidName { context }
+            | Self::InvalidTarget { context } => context,
         }
     }
+}
+
+/// Result of one create operation: the new logical identity, its display name,
+/// and the undo transaction to offer to the window's undo scope.
+#[derive(Clone, Debug)]
+pub struct CreatedEntry {
+    entry_id: EntryId,
+    name: EntryName,
+    transaction: Transaction,
+}
+
+impl CreatedEntry {
+    /// Returns the logical identifier of the created entry.
+    pub fn entry_id(&self) -> &EntryId {
+        &self.entry_id
+    }
+
+    /// Returns the display name of the created entry.
+    pub fn name(&self) -> &EntryName {
+        &self.name
+    }
+
+    /// Consumes the outcome and returns the undo transaction for the scope.
+    pub fn into_transaction(self) -> Transaction {
+        self.transaction
+    }
+}
+
+/// Result of one rename operation: the logical identity at the new path, the
+/// new display name, and the undo transaction to offer to the undo scope.
+#[derive(Clone, Debug)]
+pub struct RenamedEntry {
+    entry_id: EntryId,
+    name: EntryName,
+    transaction: Transaction,
+}
+
+impl RenamedEntry {
+    /// Returns the logical identifier of the renamed entry at its new path.
+    pub fn entry_id(&self) -> &EntryId {
+        &self.entry_id
+    }
+
+    /// Returns the new display name of the entry.
+    pub fn name(&self) -> &EntryName {
+        &self.name
+    }
+
+    /// Consumes the outcome and returns the undo transaction for the scope.
+    pub fn into_transaction(self) -> Transaction {
+        self.transaction
+    }
+}
+
+/// Creates and renames entries under logical targets owned by `winds-core`.
+///
+/// The engine never overwrites an existing entry: creates fail with
+/// [`OperationsError::Conflict`] when the name is taken, and a rename onto an
+/// occupied target is rejected before the filesystem call. A rename to the
+/// identical name (including case) is a no-op that yields an empty
+/// transaction.
+pub struct FileOperationsEngine<'a> {
+    paths: &'a PathEngine,
+}
+
+struct ParentTarget {
+    root_id: RootId,
+    relative: PathBuf,
+    absolute: PathBuf,
+}
+
+impl<'a> FileOperationsEngine<'a> {
+    /// Binds the engine to the registered-root authority.
+    pub fn new(paths: &'a PathEngine) -> Self {
+        Self { paths }
+    }
+
+    /// Creates an empty folder under `parent`.
+    ///
+    /// The name must pass [`validate_new_entry_name`]; the folder is created
+    /// through the extended-length IO form and the returned transaction rolls
+    /// back by removing the folder while it stays empty.
+    pub fn create_folder(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<CreatedEntry, OperationsError> {
+        const OPERATION: &str = "create_folder";
+        let parent = self.resolve_parent(parent)?;
+        let entry_name = validated_entry_name(name, OPERATION)?;
+        let new_absolute = parent.absolute.join(entry_name.as_str());
+        fs::create_dir(extended_io_path(&new_absolute))
+            .map_err(|source| create_error(OPERATION, &new_absolute, source))?;
+        let new_relative = parent.relative.join(entry_name.as_str());
+        let entry_id = self.paths.make_entry_id(&parent.root_id, &new_relative)?;
+        let transaction = Transaction::complete(
+            UndoOperation::CreateFolder,
+            vec![UndoStep::created_folder(entry_id.clone(), new_absolute)],
+        );
+        Ok(CreatedEntry {
+            entry_id,
+            name: entry_name,
+            transaction,
+        })
+    }
+
+    /// Creates an empty file under `parent`.
+    ///
+    /// The name must pass [`validate_new_entry_name`]; the file is created
+    /// with an exclusive create so an existing entry is never replaced. The
+    /// returned transaction rolls back by removing the file while it stays
+    /// empty.
+    pub fn create_file(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<CreatedEntry, OperationsError> {
+        const OPERATION: &str = "create_file";
+        let parent = self.resolve_parent(parent)?;
+        let entry_name = validated_entry_name(name, OPERATION)?;
+        let new_absolute = parent.absolute.join(entry_name.as_str());
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(extended_io_path(&new_absolute))
+            .map_err(|source| create_error(OPERATION, &new_absolute, source))?;
+        let new_relative = parent.relative.join(entry_name.as_str());
+        let entry_id = self.paths.make_entry_id(&parent.root_id, &new_relative)?;
+        let transaction = Transaction::complete(
+            UndoOperation::CreateFile,
+            vec![UndoStep::created_file(entry_id.clone(), new_absolute)],
+        );
+        Ok(CreatedEntry {
+            entry_id,
+            name: entry_name,
+            transaction,
+        })
+    }
+
+    /// Renames an entry in place under its current parent.
+    ///
+    /// The new name must pass [`validate_new_entry_name`]; an occupied target
+    /// is rejected with [`OperationsError::Conflict`] and the entry is never
+    /// replaced. Renaming to the identical name is a no-op whose transaction
+    /// holds no step, so pushing it leaves the undo scope unchanged.
+    pub fn rename(
+        &self,
+        target: &DirTarget,
+        new_name: &str,
+    ) -> Result<RenamedEntry, OperationsError> {
+        const OPERATION: &str = "rename";
+        let resolved = self
+            .paths
+            .resolve_dir_target(target, PathIntent::ModifyEntry)?;
+        let entry_name = validated_entry_name(new_name, OPERATION)?;
+        let from_absolute = resolved.absolute().to_path_buf();
+        let parent = resolved
+            .absolute()
+            .parent()
+            .ok_or_else(|| conflict(OPERATION, resolved.absolute()))?;
+        let to_absolute = parent.join(entry_name.as_str());
+        if resolved.relative().as_os_str().is_empty() {
+            // The registered root itself is not a renameable entry.
+            return Err(conflict(OPERATION, &from_absolute));
+        }
+        if to_absolute == from_absolute {
+            let entry_id = self
+                .paths
+                .make_entry_id(resolved.root_id(), resolved.relative())?;
+            return Ok(RenamedEntry {
+                entry_id,
+                name: entry_name,
+                transaction: Transaction::complete(UndoOperation::Rename, Vec::new()),
+            });
+        }
+        // The existence pre-check must not treat the renamed entry itself as
+        // an occupant: Windows resolves paths case-insensitively, so a
+        // case-only rename (notes.txt to NOTES.txt) hits the source path.
+        let renames_within_itself = to_absolute
+            .as_os_str()
+            .eq_ignore_ascii_case(from_absolute.as_os_str());
+        if !renames_within_itself && io_entry_exists(&to_absolute) {
+            return Err(conflict(OPERATION, &to_absolute));
+        }
+        fs::rename(
+            extended_io_path(&from_absolute),
+            extended_io_path(&to_absolute),
+        )
+        .map_err(|source| rename_error(OPERATION, &to_absolute, source))?;
+        let parent_relative = resolved.relative().parent().unwrap_or(Path::new(""));
+        let new_relative = parent_relative.join(entry_name.as_str());
+        let entry_id = self.paths.make_entry_id(resolved.root_id(), new_relative)?;
+        let transaction = Transaction::complete(
+            UndoOperation::Rename,
+            vec![UndoStep::renamed(
+                entry_id.clone(),
+                from_absolute,
+                to_absolute,
+            )],
+        );
+        Ok(RenamedEntry {
+            entry_id,
+            name: entry_name,
+            transaction,
+        })
+    }
+
+    fn resolve_parent(&self, parent: &DirTarget) -> Result<ParentTarget, OperationsError> {
+        let resolved = self
+            .paths
+            .resolve_dir_target(parent, PathIntent::LocateDirectory)?;
+        Ok(ParentTarget {
+            root_id: resolved.root_id().clone(),
+            relative: resolved.relative().to_path_buf(),
+            absolute: resolved.absolute().to_path_buf(),
+        })
+    }
+}
+
+fn validated_entry_name(name: &str, operation: &'static str) -> Result<EntryName, OperationsError> {
+    let invalid = || OperationsError::InvalidName {
+        context: DiagnosticContext::with_path(operation, Path::new(name)),
+    };
+    validate_new_entry_name(OsStr::new(name)).map_err(|_| invalid())?;
+    EntryName::new(name).ok_or_else(invalid)
+}
+
+fn create_error(operation: &'static str, path: &Path, source: io::Error) -> OperationsError {
+    let context = DiagnosticContext::with_path(operation, path);
+    match source.kind() {
+        io::ErrorKind::AlreadyExists => OperationsError::Conflict { context },
+        io::ErrorKind::PermissionDenied => OperationsError::PermissionDenied { context, source },
+        _ => OperationsError::CreateFailed { context, source },
+    }
+}
+
+fn rename_error(operation: &'static str, path: &Path, source: io::Error) -> OperationsError {
+    let context = DiagnosticContext::with_path(operation, path);
+    match source.kind() {
+        io::ErrorKind::PermissionDenied => OperationsError::PermissionDenied { context, source },
+        _ => OperationsError::RenameFailed { context, source },
+    }
+}
+
+fn conflict(operation: &'static str, path: &Path) -> OperationsError {
+    OperationsError::Conflict {
+        context: DiagnosticContext::with_path(operation, path),
+    }
+}
+
+fn io_entry_exists(path: &Path) -> bool {
+    fs::symlink_metadata(extended_io_path(path)).is_ok()
 }
