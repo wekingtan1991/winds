@@ -77,6 +77,7 @@ pub fn parse_product_args(args: &[String], test_id: Option<&str>) -> Result<Prod
     while let Some(flag) = flags.next() {
         match flag {
             ACTIVE_FLAG => active = true,
+            crate::logging::DIAGNOSTIC_FLAG => {}
             EXIT_AFTER_FLAG => {
                 let value = flags
                     .next()
@@ -178,6 +179,21 @@ pub fn run_product(args: &[String]) -> i32 {
             return EXIT_INVALID;
         }
     };
+    // Logging must never block startup: a failed init keeps the product
+    // running without logs. The guard lives to the end of this function.
+    let logging_tier = crate::logging::Tier::from_args(args);
+    let _logging_guard = match crate::logging::init(&instance.dirs().logs_dir(), logging_tier) {
+        Ok(guard) => guard,
+        Err(error) => {
+            eprintln!("winds: logging init failed: {error}");
+            None
+        }
+    };
+    tracing::info!(
+        message = "app start",
+        tier = ?logging_tier,
+        isolated = instance.dirs().is_isolated(),
+    );
     let start_dir = match product_start_directory(instance.dirs()) {
         Ok(dir) => dir,
         Err(error) => {
@@ -208,7 +224,7 @@ pub fn run_product(args: &[String]) -> i32 {
         }
     };
     let focus = parsed.active || test_id.is_none();
-    run_window(WindowRuntime {
+    let code = run_window(WindowRuntime {
         palette,
         catalogs,
         focus,
@@ -222,7 +238,9 @@ pub fn run_product(args: &[String]) -> i32 {
             state: parsed.state,
         },
         announce: test_id.is_some(),
-    })
+    });
+    tracing::info!(message = "app exit", code);
+    code
 }
 
 /// Writes one frame of the window into a PNG file (test-only).
