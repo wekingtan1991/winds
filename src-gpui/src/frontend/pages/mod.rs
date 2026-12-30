@@ -3,9 +3,11 @@
 use std::rc::Rc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{PopupMenu, ShowContextMenu};
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Subscription,
-    TestSupportExt, UniformListScrollHandle, Window, div, point, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, Subscription, TestSupportExt, UniformListScrollHandle,
+    Window, div, point, prelude::*, px,
 };
 use winds_app::ports::directory::{DirectoryPort, PageObservation};
 use winds_app::usecases::directory_navigation::{DirectoryNavigation, PageLoad};
@@ -25,8 +27,9 @@ use winds_view_logic::window::{LIST_PAGE_SIZE, PageRange, PageWindow, visible_ro
 
 use super::i18n::Catalogs;
 use super::keys;
+use super::menus::{self, ContextMenuPlan, MenuCommand};
 use super::regions::{self, ColumnHeader, HeaderSortState, LIST_CHROME_H, SortHeaderLabels};
-use super::tables::{self, ListTypeLabels, RowClickHandler};
+use super::tables::{self, ListTypeLabels, RowClickHandler, RowMenuHandler};
 use super::test_control::experience::{ExperienceRecorder, PAGE_FILL, SWITCH};
 use super::theme::{Fonts, Palette};
 
@@ -80,6 +83,14 @@ pub struct ProductPage<P: DirectoryPort> {
     loaded_once: bool,
     failed: Option<MessageKey>,
     failed_range: Option<PageRange>,
+    /// Open context menu with its content plan; closed by the DismissEvent
+    /// subscription installed when it opens.
+    open_menu: Option<(Entity<PopupMenu>, ContextMenuPlan)>,
+    /// Window-local anchor position the open menu was opened at.
+    menu_position: Point<Pixels>,
+    /// Probe key of the last executed menu command; command handlers land
+    /// with their consuming tickets.
+    last_menu_command: Option<&'static str>,
     /// Wall-clock stamps of navigations and page fills; absent outside probes.
     experience: Option<Rc<ExperienceRecorder>>,
 }
@@ -151,6 +162,9 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             loaded_once: false,
             failed: None,
             failed_range: None,
+            open_menu: None,
+            menu_position: point(px(0.0), px(0.0)),
+            last_menu_command: None,
             experience: None,
         }
     }
@@ -213,6 +227,15 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 "selectAll": self.selection.is_select_all(),
             },
             "status": self.status_text(),
+            "menu": {
+                "open": self.open_menu.is_some(),
+                "commands": self
+                    .open_menu
+                    .as_ref()
+                    .map(|(_, plan)| plan.probe_keys())
+                    .unwrap_or_default(),
+                "lastCommand": self.last_menu_command,
+            },
             "lastLoad": self.navigation.last_page_observation().map(|observation| {
                 serde_json::json!({
                     "durationMs": observation.duration_ms,
@@ -946,7 +969,76 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         }
     }
 
-    fn render_body(&self, on_row_click: RowClickHandler) -> AnyElement {
+    /// The context menu plan for the current selection state.
+    fn context_menu_plan(&self) -> ContextMenuPlan {
+        ContextMenuPlan::for_selection(!self.visible_selected_rows().is_empty())
+    }
+
+    /// Opens the context menu anchored at `position` and installs the
+    /// dismiss subscription that clears it again.
+    fn open_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open_menu.is_some() {
+            return;
+        }
+        let plan = self.context_menu_plan();
+        let menu = plan.build_menu(&self.catalogs, self.focus.clone(), window, cx);
+        menu.update(cx, |menu, cx| menu.focus_handle(cx).focus(window, cx));
+        let page = cx.entity().downgrade();
+        window
+            .subscribe(&menu, cx, move |_, _: &gpui::DismissEvent, window, cx| {
+                if let Some(page) = page.upgrade() {
+                    page.update(cx, |page, cx| {
+                        page.open_menu = None;
+                        cx.notify();
+                    });
+                }
+                window.refresh();
+            })
+            .detach();
+        self.open_menu = Some((menu, plan));
+        self.menu_position = position;
+        cx.notify();
+    }
+
+    /// Right click on a row: open the menu for the current selection state.
+    fn on_row_context_menu(
+        &mut self,
+        position: &Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_context_menu(*position, window, cx);
+    }
+
+    /// Shift+F10 opens the menu of the current selection at the pointer.
+    fn on_show_context_menu(
+        &mut self,
+        _: &ShowContextMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let position = window.mouse_position();
+        self.open_context_menu(position, window, cx);
+    }
+
+    /// Menu commands dispatch into the page's action path. Executing them is
+    /// wired by the consuming tickets; the base records the command so tests
+    /// and probes observe keyboard navigation end to end.
+    fn on_menu_command(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
+        self.last_menu_command = Some(command.probe_key());
+        cx.notify();
+    }
+
+    fn render_body(
+        &self,
+        on_row_click: RowClickHandler,
+        on_row_menu: RowMenuHandler,
+    ) -> AnyElement {
         if let Some(key) = self.failed {
             let message = self.catalogs.resolve(key.as_str(), &[]);
             return regions::render_list_message(&self.palette, &self.fonts, &message, None);
@@ -968,6 +1060,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             &self.fonts,
             &self.type_labels,
             on_row_click,
+            on_row_menu,
         )
     }
 }
@@ -980,15 +1073,52 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                 this.on_row_clicked(*row, *modifiers, gpui_window, cx);
             },
         ));
-        let body = self.render_body(on_row_click);
+        let on_row_menu: RowMenuHandler = Rc::new(cx.listener(
+            |this, position: &Point<Pixels>, gpui_window, cx| {
+                this.on_row_context_menu(position, gpui_window, cx);
+            },
+        ));
+        let body = div()
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.on_row_context_menu(&event.position, window, cx);
+                }),
+            )
+            .child(self.render_body(on_row_click, on_row_menu))
+            .into_any_element();
         let address = self.render_address_region(cx);
         let status = self.status_text();
+        let menu_overlay = self
+            .open_menu
+            .as_ref()
+            .map(|(menu, _)| menus::menu_overlay(menu.clone(), self.menu_position));
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(self.palette.canvas)
             .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_show_context_menu))
+            .on_action(cx.listener(|this, _: &menus::MenuOpenEntry, _, cx| {
+                this.on_menu_command(MenuCommand::OpenEntry, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::MenuRenameEntry, _, cx| {
+                this.on_menu_command(MenuCommand::RenameEntry, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::MenuDeleteEntry, _, cx| {
+                this.on_menu_command(MenuCommand::DeleteEntry, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::MenuNewFolder, _, cx| {
+                this.on_menu_command(MenuCommand::NewFolder, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::MenuNewFile, _, cx| {
+                this.on_menu_command(MenuCommand::NewFile, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::MenuRefresh, _, cx| {
+                this.on_menu_command(MenuCommand::Refresh, cx);
+            }))
             .child(address)
             .child(regions::render_list_region(
                 &self.palette,
@@ -1009,5 +1139,6 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                 &status,
             ))
             .on_key_down(cx.listener(Self::on_key_down))
+            .children(menu_overlay)
     }
 }

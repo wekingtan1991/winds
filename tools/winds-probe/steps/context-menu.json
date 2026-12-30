@@ -1,0 +1,233 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "behavior",
+      "id": "context-menu-entry-family",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "key",
+          "key": "ctrl+a"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "menu": {
+            "open": true,
+            "commands": [
+              "open",
+              "rename",
+              "delete"
+            ],
+            "lastCommand": null
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "context-menu-escape-closes",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "key",
+          "key": "ctrl+a"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        },
+        {
+          "action": "key",
+          "key": "escape"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "menu": {
+            "open": false,
+            "commands": [],
+            "lastCommand": null
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "context-menu-enter-executes-first",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "key",
+          "key": "ctrl+a"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "menu": {
+            "open": false,
+            "commands": [],
+            "lastCommand": "open"
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "context-menu-directory-family",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "key",
+          "key": "ctrl+a"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        },
+        {
+          "action": "key",
+          "key": "escape"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "menu": {
+            "open": true,
+            "commands": [
+              "newFolder",
+              "newFile",
+              "refresh"
+            ],
+            "lastCommand": "open"
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "context-menu-arrow-to-refresh",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "key",
+          "key": "ctrl+a"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        },
+        {
+          "action": "key",
+          "key": "escape"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "menu": {
+            "open": false,
+            "commands": [],
+            "lastCommand": "refresh"
+          }
+        }
+      }
+    }
+  ]
+}
