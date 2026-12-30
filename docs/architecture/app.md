@@ -14,7 +14,7 @@
 | `UpdatePort` | 应用更新 | `UpdateError` |
 | `SettingsStore` | 设置持久化 | `SettingsError` |
 
-`DirectoryPort` 已提供分页枚举的异步 `list_page` 签名，以及同步的 `resolve_address`（接收地址栏原始输入并返回核心解析的 `AddressLocation`，失败包装为 `DirectoryError::Paths` 并映射脱敏 `MessageKey`）；其余四个端口仍是空 trait 占位，方法签名随对应用例票补齐。新增端口属于架构变化，需要同步核对[编码规范](../coding-standards.md)的“架构红线”与对应 ADR。
+`DirectoryPort` 已提供分页枚举的异步 `list_page` 签名，以及同步的 `resolve_address`（接收地址栏原始输入并返回核心解析的 `AddressLocation`，失败包装为 `DirectoryError::Paths` 并映射脱敏 `MessageKey`）与 `resolve_child_directory`（接收父目录逻辑目标与页内条目名，返回子目录的 `AddressLocation`，路径拼装留在核心侧）；其余四个端口仍是空 trait 占位，方法签名随对应用例票补齐。新增端口属于架构变化，需要同步核对[编码规范](../coding-standards.md)的“架构红线”与对应 ADR。
 
 ## 边界
 
