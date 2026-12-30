@@ -32,6 +32,26 @@
     },
     {
       "type": "behavior",
+      "id": "address-editing-behavior",
+      "actions": [
+        { "action": "key", "key": "ctrl+l" },
+        { "action": "type", "text": "relative/path" },
+        { "action": "wait", "ms": 100 }
+      ],
+      "baseline": "tools/winds-probe/baselines/address-editing.png",
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "breadcrumbs": ["此电脑", "staging"],
+          "address": "relative/path",
+          "addressError": null,
+          "editing": true,
+          "status": "项目总数：0"
+        }
+      }
+    },
+    {
+      "type": "behavior",
       "id": "address-bar-behavior",
       "actions": [
         { "action": "key", "key": "ctrl+l" },
@@ -39,6 +59,7 @@
         { "action": "key", "key": "enter" },
         { "action": "wait", "ms": 100 }
       ],
+      "baseline": "tools/winds-probe/baselines/address-bar.png",
       "expect": {
         "window": { "active": false, "visible": true },
         "page": {

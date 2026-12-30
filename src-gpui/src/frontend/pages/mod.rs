@@ -748,12 +748,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     .h_full()
                     .flex()
                     .items_center()
+                    .overflow_hidden()
                     .child(
                         Input::new(&self.address)
                             .id(regions::ADDRESS_INPUT_ID)
                             .aria_label(self.address_label.clone())
                             .appearance(false)
                             .bordered(false)
+                            .text_color(palette.fg)
                             .h_full(),
                     )
                     .into_any_element(),

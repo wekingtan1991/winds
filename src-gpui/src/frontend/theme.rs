@@ -5,7 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::{Hsla, rgb};
+use gpui_kit::{
+    App, Hsla,
+    component::{Theme, ThemeMode},
+    rgb,
+};
 use serde_json::Value;
 
 /// Design tokens source of truth: `resources/theme.json` at the repository root.
@@ -190,6 +194,22 @@ pub fn parse_palette(text: &str) -> Result<Palette, String> {
 /// Reads the theme file and parses the default theme into a [`Palette`].
 pub fn load_palette() -> Result<Palette, String> {
     load_palette_from(&theme_path())
+}
+
+/// Projects the Winds palette onto the component library's global theme.
+///
+/// `gpui-component`'s `Input` paints its text, caret and selection from
+/// `cx.theme()` on every render, so binding those tokens here is what makes
+/// the address bar's editing state use `resources/theme.json` instead of the
+/// component library's light default.
+pub fn install_component_theme(palette: &Palette, cx: &mut App) {
+    Theme::change(ThemeMode::Dark, None, cx);
+    Theme::update(cx, |theme| {
+        theme.colors.foreground = palette.fg;
+        theme.colors.muted_foreground = palette.fg_muted;
+        theme.colors.caret = palette.fg;
+        theme.colors.selection = with_alpha_factor(palette.accent, palette.selection_tint);
+    });
 }
 
 /// Parses the default theme from a theme file at `path`.
@@ -382,5 +402,30 @@ mod tests {
         let fonts = Fonts::resolve(&available, &palette);
         assert_eq!(fonts.ui.as_deref(), Some(".Microsoft YaHei UI"));
         assert_eq!(fonts.mono.as_deref(), Some("Consolas"));
+    }
+
+    #[gpui_kit::test]
+    fn component_theme_binds_input_ink_to_palette(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let palette = load_palette().expect("theme.json should be readable from the repo");
+        cx.update(|cx| super::install_component_theme(&palette, cx));
+        let (foreground, muted, caret, selection, mode) = cx.update(|cx| {
+            let theme = gpui_kit::component::Theme::global(cx);
+            (
+                theme.colors.foreground,
+                theme.colors.muted_foreground,
+                theme.colors.caret,
+                theme.colors.selection,
+                theme.mode,
+            )
+        });
+        assert!(mode.is_dark());
+        assert_rgb(foreground, 0xec, 0xe8, 0xe2);
+        assert_rgb(muted, 0xb5, 0xaf, 0xa6);
+        assert_rgb(caret, 0xec, 0xe8, 0xe2);
+        assert_eq!(
+            Rgba::from(selection),
+            Rgba::from(with_alpha_factor(palette.accent, palette.selection_tint))
+        );
     }
 }
