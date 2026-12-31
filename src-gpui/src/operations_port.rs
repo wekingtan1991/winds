@@ -5,29 +5,30 @@
 //! (ADR-0007), borrowing the shared path engine through
 //! [`ListingEngine::with_path_engine`] so the adapter can live behind an
 //! `Arc` next to the directory port. Create falls back to the smallest free
-//! suffix on an occupied name; rename and paste never replace an entry.
-//! Delete follows the medium policy (ADR-0004, ADR-0009) through the host
-//! capabilities in [`OperationCapabilities`]; the undo rollback runs the
-//! popped transaction on the background executor with the same injected
-//! capabilities and never touches the path engine.
+//! suffix on an occupied name; rename never replaces an entry. Delete follows
+//! the medium policy (ADR-0004, ADR-0009) through the host capabilities in
+//! [`OperationCapabilities`]; the undo rollback runs the popped transaction
+//! on the background executor with the same injected capabilities and never
+//! touches the path engine.
 
 use std::sync::Arc;
 
 use gpui_kit::BackgroundExecutor;
 use winds_app::cancellation::CancelToken;
 use winds_app::ports::operations::{
-    CreateEntryRequest, DeleteOutcome, DeleteRequest, EntryMutationOutcome, NewEntryKind,
-    OperationsPort, OperationsPortError, TransferOutcome, TransferRequest, UndoRecord,
-    UndoSkipRecord,
+    BatchTransferRequest, CreateEntryRequest, DeleteOutcome, DeleteRequest, EntryMutationOutcome,
+    NewEntryKind, OperationsPort, OperationsPortError, UndoRecord, UndoSkipRecord,
 };
 use winds_core::contract::DirTarget;
 use winds_core::listing::ListingEngine;
 use winds_core::operations::{
-    CreatedEntry, DeletedEntry, FileOperationsEngine, MediaProbe, OperationsError, RecycleBinSink,
-    TransferObserver, TransferProgress, TransferredEntry,
+    BatchPasteReport, CollisionDecision, ConflictInfo, CreatedEntry, DeletedEntry,
+    FileOperationsEngine, MediaProbe, OperationsError, RecycleBinSink, TransferObserver,
+    TransferProgress, TransferRun,
 };
 use winds_core::undo::{
-    ConflictNameTemplate, NoReplaceRename, RecycleBin, Transaction, UndoContext, UndoOutcome,
+    ConflictNameTemplate, NoReplaceRename, OverwriteStageSink, RecycleBin, Transaction,
+    UndoContext, UndoOutcome,
 };
 
 /// Only the test stubs classify media; the production host injects the real
@@ -49,6 +50,10 @@ pub struct OperationCapabilities {
     pub recycle_sink: Option<Arc<dyn RecycleBinSink>>,
     /// Recycle-bin restore direction used by undo rollback.
     pub recycle_restore: Arc<dyn RecycleBin>,
+    /// Session overwrite staging area (ADR-0004「覆盖暂存区」); absent means
+    /// a replace on a local destination is refused with the conservative
+    /// capability error.
+    pub overwrite_stage: Option<Arc<dyn OverwriteStageSink>>,
     /// Locale-resolved conflict-recovery name template for rollbacks.
     pub conflict_names: ConflictNameTemplate,
     /// Atomic non-replacing rename used by move, rename and restore
@@ -75,6 +80,7 @@ impl EngineOperationsPort {
                 media: None,
                 recycle_sink: None,
                 recycle_restore: no_recycle_restore(),
+                overwrite_stage: None,
                 conflict_names: ConflictNameTemplate::new(""),
                 no_replace_rename: None,
             },
@@ -153,16 +159,6 @@ fn deleted_outcome(deleted: DeletedEntry) -> DeleteOutcome {
     }
 }
 
-fn transferred_outcome(entry: TransferredEntry) -> TransferOutcome {
-    TransferOutcome {
-        entry_id: entry.entry_id().clone(),
-        name: entry.name().clone(),
-        // The ADR-0004 single-step budget lands with its own ticket (WND-33);
-        // create and paste products stay outside the budget until then.
-        undo_degraded: false,
-    }
-}
-
 async fn run_blocking<R>(
     engine: &Arc<ListingEngine>,
     capabilities: &Arc<OperationCapabilities>,
@@ -183,6 +179,9 @@ where
             if let Some(sink) = capabilities.recycle_sink.as_ref() {
                 ops = ops.with_recycle_sink(sink.as_ref());
             }
+            if let Some(stage) = capabilities.overwrite_stage.as_ref() {
+                ops = ops.with_overwrite_stage_sink(stage.as_ref());
+            }
             work(&ops)
         })
     });
@@ -190,20 +189,23 @@ where
 }
 
 impl OperationsPort for EngineOperationsPort {
-    async fn transfer<P>(
+    async fn transfer_batch<P, D>(
         &self,
-        request: TransferRequest,
+        request: BatchTransferRequest,
         cancel: CancelToken,
         on_progress: P,
-    ) -> Result<TransferOutcome, OperationsPortError>
+        decide: D,
+    ) -> Result<BatchPasteReport, OperationsPortError>
     where
         P: Fn(TransferProgress) + Send + 'static,
+        D: FnMut(&ConflictInfo) -> CollisionDecision + Send + 'static,
     {
         if cancel.is_cancelled() {
             return Err(OperationsPortError::CancelledBeforeStart);
         }
         let task_cancel = cancel.clone();
         let mut progress = Some(on_progress);
+        let mut decide = Some(decide);
         let result = run_blocking(
             &self.engine,
             &self.capabilities,
@@ -213,22 +215,26 @@ impl OperationsPort for EngineOperationsPort {
                 let observer: Option<&dyn TransferObserver> = forward
                     .as_ref()
                     .map(|wrapped| wrapped as &dyn TransferObserver);
-                ops.transfer_with(
-                    &request.source,
+                let mut decide = decide.take().expect("the conflict callback is taken once");
+                let run = TransferRun {
+                    allow_permanent_overwrite: request.allow_permanent_overwrite,
+                    observer,
+                    is_cancelled: &|| task_cancel.is_cancelled(),
+                };
+                ops.transfer_batch(
+                    &request.sources,
                     &request.dest_parent,
                     request.intent,
-                    request.collision,
-                    observer,
-                    &|| task_cancel.is_cancelled(),
+                    &run,
+                    &mut decide,
                 )
             },
         )
         .await;
-        let outcome = result.map(transferred_outcome);
-        if outcome.is_err() && cancel.is_cancelled() {
+        if result.is_err() && cancel.is_cancelled() {
             Err(OperationsPortError::CancelledBeforeStart)
         } else {
-            outcome
+            result
         }
     }
 
@@ -315,6 +321,9 @@ impl OperationsPort for EngineOperationsPort {
             if let Some(renamer) = capabilities.no_replace_rename.as_ref() {
                 context = context.with_no_replace_rename(renamer.as_ref());
             }
+            if let Some(stage) = capabilities.overwrite_stage.as_ref() {
+                context = context.with_overwrite_stage(stage.as_ref());
+            }
             winds_core::undo::roll_back_transaction(&transaction, &context)
         });
         let outcome: UndoOutcome = task.await;
@@ -392,6 +401,7 @@ mod tests {
             media: Some(Arc::new(StaticMediaProbe(kind))),
             recycle_sink: None,
             recycle_restore: no_recycle_restore(),
+            overwrite_stage: None,
             conflict_names: ConflictNameTemplate::new(""),
             no_replace_rename: None,
         }
@@ -405,11 +415,13 @@ mod tests {
             media: None,
             recycle_sink: None,
             recycle_restore: no_recycle_restore(),
+            overwrite_stage: None,
             conflict_names: ConflictNameTemplate::new(""),
             no_replace_rename: None,
         };
         assert!(caps.media.is_none());
         assert!(caps.recycle_sink.is_none());
+        assert!(caps.overwrite_stage.is_none());
         assert!(caps.no_replace_rename.is_none());
         let _ = capabilities_with(MediaKind::Removable);
     }

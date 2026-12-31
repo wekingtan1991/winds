@@ -2,6 +2,7 @@
 
 pub mod data;
 pub mod instance;
+pub mod overwrite_stage;
 pub mod recycle;
 pub mod rollback;
 pub mod watch;

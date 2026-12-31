@@ -6,6 +6,7 @@
 //! applies the conflict-recovery name when the original position is occupied,
 //! and summarizes skipped entries instead of aborting.
 
+mod budget;
 mod naming;
 mod scope;
 mod transaction;
@@ -16,12 +17,16 @@ use thiserror::Error;
 
 use crate::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey, UserFacingError};
 
+pub use budget::{StaticStepBudget, UNDO_STEP_BYTE_LIMIT, UNDO_STEP_ENTRY_LIMIT};
 pub use naming::ConflictNameTemplate;
 pub use scope::{
-    ConflictRename, NoReplaceRename, OverwriteStaging, RecordOutcome, RecycleBin, UNDO_SCOPE_DEPTH,
-    UndoContext, UndoOutcome, UndoScope, UndoSkipped, UndoStepBudget, roll_back_transaction,
+    ConflictRename, NoReplaceRename, OverwriteStageSink, OverwriteStaging, RecordOutcome,
+    RecycleBin, UNDO_SCOPE_DEPTH, UndoContext, UndoOutcome, UndoScope, UndoSkipped, UndoStepBudget,
+    roll_back_transaction,
 };
-pub use transaction::{RecycleEntry, Transaction, TransactionCompletion, UndoOperation, UndoStep};
+pub use transaction::{
+    RecycleEntry, StagedOverwrite, Transaction, TransactionCompletion, UndoOperation, UndoStep,
+};
 
 /// Errors produced while creating or rolling back an undo transaction.
 #[derive(Debug, Error)]
