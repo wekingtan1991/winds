@@ -18,7 +18,7 @@
 | `src/frontend/tables/` | 已实现基于 `winds-core` 条目行的虚拟化列表、行点击、主题色选区高亮、行内编辑挂载与探针动画 | 文件列表（`uniform_list` 与 delegate） |
 | `src/frontend/pages/` | 已实现 `ProductPage` 分页加载、导航历史、选区与排序控制、行内重命名/新建编辑器、菜单分发与测试控制 | 页面视图与用例协调 |
 | `src/frontend/menus/` | 已实现自绘上下文菜单基座：组件库 `PopupMenu`、按选区生成基础命令、键盘导航与延迟锚定弹层 | 菜单模型与自绘菜单呈现 |
-| `src/frontend/dialogs/` | 对话框视图占位模块 | 文件操作对话框视图 |
+| `src/frontend/dialogs/` | 已实现永久删除强确认：组件库 `Dialog` 自绘壳、决定回调回传页面与 headless 测试；冲突对话框、进度卡与错误汇总面板随对应票完成 | 文件操作对话框视图 |
 | `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子 |
 | `src/platform/` | 已实现数据目录布局、隔离目录清理、实例准备（`instance.rs`）与 Windows 单实例锁 | 平台适配与系统集成（叶子模块，不依赖 `frontend` 或 `host`） |
 
@@ -41,16 +41,16 @@
 
 | 主题或组件 | 源码核实行为 | 落地要求与现有代码关系 |
 | --- | --- | --- |
-| 窗口根 `Root` 与弹窗状态 | 组件库的对话框与通知通过根插件挂载窗口状态实体；未挂载时调用 `window.open_dialog` 或 `window.push_notification` 会因找不到状态实体直接 panic | 现有生产菜单用页面内 `deferred` 弹层，不触发该问题；接入库弹窗前，生产窗口必须包 `gpui_kit::base::Root` 或改用库提供的窗口打开助手 |
-| 默认 `Assets` 与图标 | 默认 `AssetSource` 为空实现；不挂载资产源时，按资源路径解析的内置 SVG 图标不绘制 | 启用库内关闭 X、下拉箭头、清除按钮等图标前，启动链加 `.with_assets(gpui_kit::assets::Assets)`；自有单色图标用 `svg().data(...)` 内嵌字节 |
+| 窗口根 `Root` 与弹窗状态 | 组件库的对话框与通知通过根插件挂载窗口状态实体；未挂载时调用 `window.open_dialog` 或 `window.push_notification` 会因找不到状态实体直接 panic | 生产窗口已用 `gpui_kit::open_window` 挂载根插件（见上文落地事实）；headless 测试与探针实例经同一包装打开页面 |
+| 默认 `Assets` 与图标 | 默认 `AssetSource` 为空实现；不挂载资产源时，按资源路径解析的内置 SVG 图标不绘制 | 启动链已挂载 `gpui_kit::assets::Assets`（对话框关闭 X 等库图标依赖它）；自有单色图标用 `svg().data(...)` 内嵌字节 |
 | 组件库主题投影 | `Theme` 除前景与光标色外，还被弹层、按钮、输入框读取背景、边框、圆角、主按钮、危险色、遮罩色与动效字段 | 扩展 `install_component_theme` 同步投影全部消费字段，并用全局主题断言测试逐字段核对 |
 | 模态 `Dialog` 默认值 | 默认开启点遮罩关闭与卡片阴影；默认入场为 250ms 下滑，不读通用动效时长 | 用 `.overlay_closable(false)`、`.shadow_none()` 与 `.entrance(DialogEntrance::Fade)` 覆写；Fade 读取主题普通动效时长与入场曲线 |
 | 通知动画与叠放层 | 库通知列表在进出场动画闭包中逐帧重设阴影，且通知层用最高延迟优先级压过对话框 | 去阴影进度卡与撤销卡不用库通知列表承载，改放页面自绘非模态覆盖层；其层级位于对话框遮罩之下 |
 
-生产窗口挂载 `Root` 的推荐路径有两种，落地时按宿主编排现状选其一：
+生产窗口已用**库窗口打开助手** `gpui_kit::open_window` 挂载根插件：`src/host.rs` 经它包装 `base::Root` 打开产品窗口，保留返回的 `ProductPage` 实体句柄供测试控制读取状态快照，启动链同时挂载 `gpui_kit::assets::Assets` 以绘制库内置图标。该路径的落地事实：
 
-- **库窗口打开助手**：优先评估 `gpui_kit::open_window(options, cx, build)`。它内部已用 `base::Root::new` 包装页面，并在异步任务完成后返回原始业务页面 `Entity<V>`；宿主需适配其 `Task` 返回形态与 `AnyWindowHandle`，同时保持测试控制钩子拿到的仍是 `ProductPage` 实体而非外层 `Root`。
-- **手动包装 `Root`**：继续使用 `cx.open_window` 时，在闭包内用 `cx.new(|cx| Root::new(page.clone(), window, cx))` 返回窗口根，并在外层保留 `Entity<ProductPage>` 或原始窗口句柄引用；若直接持有 `WindowHandle<Root>`，必须同步改测试控制、状态快照与截图回读代码，避免编译期泛型失配。
+- 助手在异步任务完成后返回 `(AnyWindowHandle, Entity<V>)`，宿主的 `wait_loaded`、状态快照与截图回读都经该句柄与页面实体访问，不触碰外层 `Root`。
+- 未挂载根插件时调用 `window.open_dialog` 会因找不到状态实体直接 panic；后续新窗口入口一律走同一助手，不手动包装 `Root`。
 
 `window.open_dialog` 的初始焦点与动效有内建约束：
 
@@ -85,6 +85,6 @@
 
 ## 测试与验证
 
-- 界面行为测试使用 gpui-kit 的 headless 测试（`#[gpui_kit::test]`，Windows 已实证可用），最小用例在 `src-gpui/src/frontend/tests.rs`，列头排序与快照游标衔接用例在 `src-gpui/src/frontend/sort_tests.rs`，选区、键盘导航与分页衔接用例在 `src-gpui/src/frontend/selection_tests.rs`；能力边界与限制见测试分层页的测试金字塔一节。headless 平台不读像素，视觉回归走窗口探针的 `behavior` 步骤（真实窗口截图回读、状态断言与像素对照）与[窗口探针](gpui/probe.md)。
+- 界面行为测试使用 gpui-kit 的 headless 测试（`#[gpui_kit::test]`，Windows 已实证可用），最小用例在 `src-gpui/src/frontend/tests.rs`，列头排序与快照游标衔接用例在 `src-gpui/src/frontend/sort_tests.rs`，选区、键盘导航与分页衔接用例在 `src-gpui/src/frontend/selection_tests.rs`，内联编辑器用例在 `src-gpui/src/frontend/pages/inline_edit_tests.rs`，强确认对话框用例在 `src-gpui/src/frontend/dialogs/confirm_tests.rs`；能力边界与限制见测试分层页的测试金字塔一节。headless 平台不读像素，视觉回归走窗口探针的 `behavior` 步骤（真实窗口截图回读、状态断言与像素对照）与[窗口探针](gpui/probe.md)。
 - 产品窗口宿主与单窗格三区骨架已接入，数据目录布局、隔离实例入口与帧计时探针步骤文件的说明见 `docs/development/gpui/`。
 - 分层与命令见[测试分层](testing.md)，按改动选择验证范围见根 `AGENTS.md`。

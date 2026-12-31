@@ -15,8 +15,8 @@
 | `src/frontend/keys.rs` | 已实现 GPUI 按键到 `KeyChord` / 命令意图的转换，使用 `winds-view-logic` 默认键表 | 宿主按键转换与页面命令分发 |
 | `src/frontend/tables/` | 已实现基于 `winds-core` 条目行的虚拟化列表、探针动画与空/加载/失败态 | 文件列表（`uniform_list` + delegate） |
 | `src/frontend/pages/` | 已实现产品窗口根页面 `ProductPage`（经 `winds-app` 导航用例翻页、解析地址栏输入并维护导航历史栈） | 页面视图 |
-| `src/frontend/dialogs/` | 占位 | 对话框 |
-| `src/frontend/menus/` | 占位 | 右键菜单与菜单 |
+| `src/frontend/dialogs/` | 已实现永久删除强确认对话框基座（组件库 `Dialog` 自绘壳，决定回调回传页面） | 对话框 |
+| `src/frontend/menus/` | 已实现自绘上下文菜单基座（组件库 `PopupMenu`，按选区生成命令） | 右键菜单与菜单 |
 | `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子与隔离实例 |
 | `src/platform/` | 已实现数据目录布局、Windows 单实例锁、实例准备（`instance.rs`）与目录监视后端（`watch.rs`） | 平台适配（叶子模块，不依赖 `frontend` 或 `host`） |
 
