@@ -21,9 +21,9 @@
 - `lib/workflow-lint.mjs`：workflow 检查纯引擎（一行两个映射、action 未固定到完整 commit SHA）；不是 YAML 解析器，规则镜像 `.github/AGENTS.md`。
 - `workflow-lint.mjs`：检查入口，无参数时检查 `.github/workflows/` 下全部文件；`verify.mjs` 把 workflow 改动映射到这里，CI 的 docs-lint job 也运行它。
 - `lib/secret-scan.mjs`：敏感信息扫描纯引擎；凭据规则覆盖常用令牌家族，隐私规则对齐 `docs/development/security.md` 的「日志与隐私」，身份值由调用方运行时传入；另有文件路径字符串扫描、提交元数据（提交说明、作者/提交者姓名与邮箱）扫描、额外身份字面量解析与 PNG `tEXt`/`iTXt`/`zTXt`/`eXIf` 元数据块检测，均无 I/O。
-- `secret-scan.mjs`：扫描入口，四种来源：无参数时扫描全部已跟踪文件与未忽略文件的文件名和内容，显式传文件时只扫这些文件，`--staged` 扫暂存区内容与路径，`--diff <范围>` 扫区间内各提交新增的行与涉及路径，`--history` 遍历所有引用可达提交（含远端与 PR 引用）的提交元数据、历史路径并按 blob 哈希去重扫描文件内容，仅供本地按需运行；额外身份字面量从 `WINDS_SECRET_SCAN_IDENTITIES` 或未跟踪配置 `.scratch/secret-scan-identities.txt`（可用 `WINDS_SECRET_SCAN_IDENTITIES_FILE` 改路径）读取，若配置文件被 Git 跟踪则直接报错。输出只含位置、规则与长度，不回显命中原文，路径命中的位置段同样替换为字符长度；`verify.mjs`、CI 的 docs-lint job 与 git 钩子调用它。
+- `secret-scan.mjs`：扫描入口，五种来源：无参数时扫描全部已跟踪文件与未忽略文件的文件名和内容，显式传文件时只扫这些文件，`--staged` 扫暂存区内容与路径，`--diff <范围>` 扫区间内各提交新增的行与涉及路径，`--history` 遍历所有引用可达提交（含远端与 PR 引用）的提交元数据、历史路径并按 blob 哈希去重扫描文件内容（仅供本地按需运行），`--message <文件>` 只扫提交说明内容且不扫路径（供 `commit-msg` 钩子）；额外身份字面量从 `WINDS_SECRET_SCAN_IDENTITIES` 或未跟踪配置 `.scratch/secret-scan-identities.txt`（可用 `WINDS_SECRET_SCAN_IDENTITIES_FILE` 改路径）读取，若配置文件被 Git 跟踪则直接报错。输出只含位置、规则与长度，不回显命中原文，路径命中的位置段同样替换为字符长度；`verify.mjs`、CI 的 docs-lint job 与 git 钩子调用它。
 - `lib/git-hooks.mjs`：git 钩子的纯逻辑（docs-only 判定、`pre-push` 输入解析、暂存脚本分组）；docs-only 的定义以 `docs/coding-standards.md`「Commit 规范」为准，改一处须同步另一处。
-- `git-hooks.mjs`：钩子入口，由 `.githooks/` 的 sh 垫片按钩子名调用；垫片只做转发，逻辑不写进垫片。`commit-msg` 在提交信息 lint 之外用 secret-scan 扫描提交说明；`pre-commit` 通过 secret-scan 拦截暂存区敏感内容与带文本元数据块的 PNG。
+- `git-hooks.mjs`：钩子入口，由 `.githooks/` 的 sh 垫片按钩子名调用；垫片只做转发，逻辑不写进垫片。`commit-msg` 在提交信息 lint 之外用 secret-scan `--message` 扫描提交说明内容；`pre-commit` 通过 secret-scan 拦截暂存区敏感内容与带文本元数据块的 PNG。
 - `selftest.mjs`：脚本自检，覆盖各 lint 引擎、文案校验引擎、secret-scan 引擎（含路径、提交元数据、额外身份与 PNG 元数据检测）、帧计时判定引擎、性能层判定引擎、像素比对引擎、git 钩子纯逻辑、worktree 助手纯逻辑、守门纯引擎与 verify 映射，并保证每条 lint 规则、文案校验规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
 - `module-cycles.mjs`：检查各 crate 顶层模块之间的依赖环，发现环时退出码 1；`verify.mjs` 把 `src-gpui/`、`crates/` 下文件及本脚本映射到该检查。
 - `dev-hold.mjs`：`on [原因] | off | status`，开关 `.scratch/dev-hold`；存在时暂停 dev-watch 重建。

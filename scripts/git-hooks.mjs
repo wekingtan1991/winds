@@ -72,8 +72,9 @@ function commitMsg(messageFile) {
   let code = run('node', [script('commit-lint.mjs'), messageFile]);
   // The message is committed metadata too: scan it for tokens and identity
   // values before it becomes history. Author email is only a warning, handled
-  // by commit-lint above.
-  if (run('node', [script('secret-scan.mjs'), messageFile])) code = code || 1;
+  // by commit-lint above. The dedicated mode reads only the message content:
+  // git may pass an absolute path under a user directory for the file.
+  if (run('node', [script('secret-scan.mjs'), '--message', messageFile])) code = code || 1;
   return code;
 }
 

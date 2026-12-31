@@ -29,6 +29,7 @@ const USAGE = `Usage:
   node scripts/secret-scan.mjs --staged
   node scripts/secret-scan.mjs --diff <commit range>
   node scripts/secret-scan.mjs --history
+  node scripts/secret-scan.mjs --message <message-file>
 No arguments: scan every tracked file plus untracked files that are not ignored,
 including file names and paths.
 --staged: scan the index content and paths of the staged files.
@@ -36,6 +37,8 @@ including file names and paths.
 --history: scan every commit reachable from any ref (including remote and pull
 refs): commit messages, author/committer metadata, all historical paths, and
 each distinct blob once. Local audit only; hooks and CI do not run it.
+--message: scan one commit message file's content only (no path scan), for the
+commit-msg hook; locations are reported as commit-message.
 Extra identity literals come from WINDS_SECRET_SCAN_IDENTITIES (comma or newline
 separated) or from lines in .scratch/secret-scan-identities.txt (override the
 path with WINDS_SECRET_SCAN_IDENTITIES_FILE); that file must stay untracked.
@@ -121,8 +124,9 @@ if (args.includes('--help')) {
   process.exit(0);
 }
 const [mode, range] = args[0]?.startsWith('--') ? args : [];
-if (mode && mode !== '--staged' && mode !== '--diff' && mode !== '--history') fail(`unknown option ${mode}\n${USAGE}`);
-if (mode === '--diff' && !range) fail(`missing range after --diff\n${USAGE}`);
+if (mode && !['--staged', '--diff', '--history', '--message'].includes(mode)) fail(`unknown option ${mode}\n${USAGE}`);
+if ((mode === '--diff' || mode === '--message') && !range) fail(`missing argument after ${mode}\n${USAGE}`);
+if (mode && mode !== '--diff' && args.length > 2) fail(`${mode} takes one argument\n${USAGE}`);
 if (mode === '--diff' && args.length > 2) fail(`${mode} takes one range argument\n${USAGE}`);
 if ((mode === '--staged' || mode === '--history') && args.length > 1) fail(`${mode} takes no file arguments\n${USAGE}`);
 const files = mode ? [] : args;
@@ -272,6 +276,16 @@ if (mode === '--staged') {
   }
 } else if (mode === '--history') {
   history();
+} else if (mode === '--message') {
+  // Only the message content is scanned: the path chosen by git can be
+  // absolute or live under a user directory and must not trip path rules.
+  let buffer;
+  try {
+    buffer = readFileSync(range);
+  } catch (error) {
+    fail(`cannot read commit message: ${error.message}`);
+  }
+  report({ file: 'commit-message', buffer });
 } else {
   const tracked =
     files.length > 0
