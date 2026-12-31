@@ -452,12 +452,21 @@ fn run_window(runtime: WindowRuntime) -> i32 {
     exit_code.get()
 }
 
-/// Lets the event loop draw at least one frame, bounded so a hidden window cannot stall.
+/// Draws a frame from the window's current state, then yields once to the
+/// event loop, bounded so a hidden window cannot stall.
+///
+/// The frame is drawn synchronously: mouse dispatch hit-tests the frame
+/// drawn last and, unlike keyboard dispatch, does not draw a dirty window
+/// first, so leaving the frame to the platform's next request keeps a window
+/// in which simulated input addresses the previous frame's elements. The
+/// bounded wait afterwards keeps the event-loop turn asynchronous work (such
+/// as a post-create page reload) gets between simulated actions.
 async fn settle_frame(window: AnyWindowHandle, cx: &mut AsyncApp) {
     let painted = Rc::new(Cell::new(false));
     let flag = Rc::clone(&painted);
-    let attached = window.update(cx, |_, window, _| {
+    let attached = window.update(cx, |_, window, cx| {
         window.refresh();
+        window.draw(cx).clear(cx);
         window.on_next_frame(move |_, _| flag.set(true));
     });
     if attached.is_err() {
