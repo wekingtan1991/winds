@@ -365,3 +365,18 @@ fn danger_button_returns_allow_and_keeps_the_selection(cx: &mut TestAppContext) 
         "the gate records the decision only; deletion wiring lands later"
     );
 }
+
+#[gpui_kit::test]
+fn close_button_is_a_safe_cancel(cx: &mut TestAppContext) {
+    let fixture = setup(cx, &["a.txt", "b.txt"]);
+    open_gate_on_first_row(cx, &fixture);
+
+    // The header close button dispatches the dialog's Cancel action, so it
+    // must record the same safe deny as Escape and the cancel button.
+    fixture.click_center(cx, "close");
+    fixture.settle(cx);
+    let state = fixture.confirm_state(cx);
+    assert!(!state["open"].as_bool().expect("open is a bool"));
+    assert_eq!(state["lastDecision"], "deny");
+    assert!(state["decision"].is_null() || state["decision"] == "deny");
+}

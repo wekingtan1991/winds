@@ -1277,6 +1277,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             preview.clone(),
             cancel_focus.clone(),
             Rc::new(move |decision: ConfirmDecision, cx: &mut gpui::App| {
+                // A failed update means the page entity is gone with the
+                // window; there is no state left to record a decision on.
                 let _ =
                     decision_page.update(cx, |page, cx| page.record_confirm_decision(decision, cx));
             }),
@@ -1310,7 +1312,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// Marks the strong confirm closed: the gate state clears and focus
     /// returns to the page, whose list is the trigger behind the gate.
     fn finish_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.take().is_some() {
+        if let Some(state) = self.confirm.take() {
+            // A close path that never dispatched a decision still denies:
+            // the gate must never leave a stale allow from an earlier
+            // opening behind for the delete wiring to consume.
+            if state.decision.is_none() {
+                self.last_confirm = Some(ConfirmDecision::Deny.probe_key());
+            }
             window.focus(&self.focus, cx);
             cx.notify();
         }
