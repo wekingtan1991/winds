@@ -316,6 +316,28 @@ fn new_folder_creates_with_fallback_name_and_opens_the_editor(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn escape_after_create_keeps_the_default_named_entry(cx: &mut TestAppContext) {
+    let fixture = setup(cx, &["alpha.txt"]);
+
+    fixture.dispatch_new_folder(cx);
+    fixture.settle(cx);
+    assert_eq!(
+        fixture.inline_edit_state(cx)["active"],
+        serde_json::json!(true)
+    );
+    fixture.press(cx, "escape");
+    fixture.settle(cx);
+    assert_eq!(
+        fixture.inline_edit_state(cx),
+        serde_json::json!({"active": false, "error": null, "lastCommit": "createFolder"})
+    );
+    assert!(
+        fixture.root.join("新建文件夹").is_dir(),
+        "cancelling the naming keeps the created entry, as Explorer does"
+    );
+}
+
+#[gpui_kit::test]
 fn editing_keys_do_not_reach_the_list_selection(cx: &mut TestAppContext) {
     let fixture = setup(cx, &["alpha.txt", "beta.txt", "gamma.txt"]);
 

@@ -512,11 +512,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.navigation.navigate(location.target().clone());
         self.address_editing = false;
         self.address_error = None;
-        self.inline_edit = None;
-        self.edit_ready = None;
-        self.staged_edit = None;
-        self.edit_busy = false;
-        self.edit_error = None;
+        self.reset_inline_edit_state();
         self.address_draft = location.display().to_owned();
         let display = location.display().to_owned();
         self.address
@@ -870,6 +866,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.sort.click(field);
         self.selection.clear();
         self.focused_row = None;
+        self.reset_inline_edit_state();
         let target = self.sort.page_target(self.window.snapshot());
         self.epoch = self.epoch.wrapping_add(1);
         self.scroll
@@ -1318,6 +1315,17 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         })
         .detach();
         window.refresh();
+    }
+
+    /// Drops every inline-editor state when the page moves to another epoch
+    /// (navigation or a sort re-request): the open editor, a pending
+    /// post-create opening, a staged outcome and the in-flight flag.
+    fn reset_inline_edit_state(&mut self) {
+        self.inline_edit = None;
+        self.edit_ready = None;
+        self.staged_edit = None;
+        self.edit_busy = false;
+        self.edit_error = None;
     }
 
     /// Leaves the editor without committing; focus returns to the list.
