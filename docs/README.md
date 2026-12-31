@@ -96,8 +96,8 @@
 
 ## 协作
 
-- [Issue tracker 约定](agents/issue-tracker.md)：Linear 与 GitHub 的分工、建票、评论与同步约定
-- [Linear 建库清单](agents/linear-setup.md)：照此建立工作区、标签、状态与 Project
+- [Issue tracker 约定](agents/issue-tracker.md)：Linear 与 GitHub 的分工、手动 triage、建票与评论约定
+- [Linear 建库清单](agents/linear-setup.md)：照此建立工作区、标签、状态、Project 与 GitHub 侧设置
 - [Triage 标签](agents/triage-labels.md)：五个 triage 角色到项目标签的映射
 - [领域文档](agents/domain.md)：工程 skill 读取词汇表与 ADR 的规则
 

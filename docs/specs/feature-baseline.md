@@ -39,4 +39,4 @@ tabs / split / keyboard / dragIn / dragOut / marquee / rename / createFolder / c
 - 开机启动：不提供应用内的开机启动设置，也不写系统启动项。
 - 官网。
 - 14 种语言国际化：不追求覆盖 14 种界面语言；文档以中文为唯一真相源，根 `README.md` 中英并列，不建 `docs-en`。
-- 开源与许可证：以私有项目起步，不开放公共仓库，不写 `LICENSE`；开源另立决策点。
+- 许可证与社区治理：以 Apache-2.0 单证开源，见 [ADR-0010](../adr/0010-open-source-license.md)；不维护行为准则、CODEOWNERS、FUNDING 与 CHANGELOG。

@@ -24,6 +24,13 @@
 - 不引入 pnpm / `node_modules`；工程脚本只用 Node 内置模块。
 - 新增依赖需要用户逐项拍板；不复制不可信的外部代码，需要 vendor 时按[第三方代码与补丁](gpui/vendor.md)处理。
 
+## 公开仓库与安全设置
+
+- 仓库以 Apache-2.0 公开，GitHub 侧开启 Secret Scanning、push protection 与 Dependabot alerts，口径见 [ADR-0010](../adr/0010-open-source-license.md)。
+- 不启用 CodeQL，也不启用 Dependabot 自动修复 PR；依赖升级仍在季度审查中手工处理，见[技术栈](../architecture/tech-stack.md)的「依赖约束」。
+- 提交作者邮箱不强制 noreply：非 noreply 邮箱只提示不拦截，本地钩子输出警告，CI 发 warning 且退出码为 0。
+- 安全漏洞不通过公开 issue 报告，按仓库根目录 `SECURITY.md` 的渠道私下报告。
+
 ## 界面与文案安全
 
 - 界面用户可见文字进 `locales/`，不在代码里硬编码文案；错误信息按文案渲染，不直接显示后端原始异常。
@@ -32,5 +39,5 @@
 
 ## 待定
 
-- 威胁模型与公开发布前的代码签名方案尚未确定；更新包验签与私钥约束见 [ADR-0005](../adr/0005-packaging-and-update.md) 与[签名](signing.md)。
+- 威胁模型与首个公开发布构建的代码签名方案尚未确定；更新包验签与私钥约束见 [ADR-0005](../adr/0005-packaging-and-update.md) 与[签名](signing.md)。
 - 敏感操作审计与操作确认的完整清单待功能实现后补充。

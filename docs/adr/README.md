@@ -15,6 +15,7 @@
 | [0007](0007-async-port-model.md) | 异步端口模型 | 端口 AFIT 全异步、泛型注入、执行器归宿主与阻塞语义 |
 | [0008](0008-theme-model.md) | 默认主题与主题扩展模型 | 默认主题石墨深色、命名主题集合、开源字体与新增主题条件 |
 | [0009](0009-windows-fs-capability-ownership.md) | Windows 专属文件系统能力归属 | 能力接口在核心层、Windows 实现在宿主注入、未注入时保守降级 |
+| [0010](0010-open-source-license.md) | 开源许可与公开仓库协作 | Apache-2.0 单证、不重写历史、手动 triage、暂不接受外部 PR 与仓库安全设置 |
 
 ## 维护规约
 

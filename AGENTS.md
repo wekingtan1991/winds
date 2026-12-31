@@ -19,6 +19,10 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 
 当前骨架已落地，大部分业务模块为占位：`cargo test --workspace`、`cargo check --workspace`、`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`node --check scripts/verify.mjs` 已实测通过。`src-gpui` 的 GPUI 接入与模块落地现状以 `docs/development/gpui.md` 为准；未实现的命令不捏造运行结果。
 
+## 公开仓库与内部流程
+
+仓库公开可见，`AGENTS.md`、`docs/` 与 `docs/agents/` 都是公开内容，只写可公开的技术事实与协作约定，不写内部账号、凭据、价格或未公开的计划。Linear 票、阶段标签、界面手动排序与合并守门属于维护者内部流程，细节只保留在本文件与 `docs/agents/`，不扩散到其他公开文档。Issues 由维护者手动 triage 进 Linear，不配自动同步；外部代码 PR 暂不接受，由维护者关闭。
+
 ## 硬性约束
 
 - **合并须用户授权**：全走 PR，CI 全绿本身不等于授权合并；用户在票会话发出开工口令（「下一票」或「做 WND-xx」）或明确要求合并即构成本票合并授权，由 `node scripts/pr-merge-gate.mjs` 核验本地一次性授权与守门闸门后执行 squash，不手工绕过。仅 docs-only 改动允许直接推到 main。

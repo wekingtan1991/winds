@@ -7,7 +7,7 @@
 先建工作区与团队，它们是所有 issue 的归属：
 
 - [x] 创建 Linear workspace，先用 Free 档：上限 250 个未归档 issue、2 个 team。
-- [x] 建 team：`Winds`，key `WND`（2026-12-19 完成）。不再新建 team：Free 档 2 个 team 配额已占满，多 team 徒增同步冲突。
+- [x] 建 team：`Winds`，key `WND`（2026-12-19 完成）。不再新建 team：Free 档 2 个 team 配额已占满，多 team 徒增管理成本。
 - [x] 接入 Linear MCP 并授权该 workspace。所有 issue 操作走 MCP，不可达时停止操作，不回退到 `gh` 静默写票。
 
 ## 配阶段与执行序
@@ -34,7 +34,7 @@
 团队的状态如下。`Triage` 由代理开启，其余为 Linear 默认状态，名称不改：
 
 - [x] `Backlog`：新票落点，不带阶段标签。
-- [x] `Triage`：外部 issue 同步进来落这里。
+- [x] `Triage`：外部 issue 手动 triage 时的落点。
 - [x] `Todo`：已明确、待开工。
 - [x] `In Progress`：正在处理。
 - [x] `Done`：普通关票不写评论；仅阶段收口真机走查留痕在关票前写结论评论（见 issue-tracker.md）。
@@ -51,7 +51,7 @@
 - [ ] wayfinder 标签：`wayfinder:map`、`wayfinder:research`、`wayfinder:prototype`、`wayfinder:grilling`、`wayfinder:task`。
 
 > [!IMPORTANT]
-> GitHub 侧标签须与 Linear 同名，否则单向同步会冲突。先统一命名，再开同步。
+> GitHub 侧标签与 Linear 保持同名，便于手动 triage 时对应；不配置自动同步。
 
 ## 确认内置能力
 
@@ -65,15 +65,14 @@
 建一个 Project 归拢全部的票：
 
 - [x] 建 Project `Winds`。`issueCreate` 会同时带 Team 与 Project。
-- [ ] 确认 Project 不参与 GitHub 同步。
 
-## 配 GitHub 单向同步
+## GitHub 侧设置
 
-由用户在 Linear 界面操作，按以下约定配单向同步：
+GitHub 只作为代码与对外 issue 入口，不配置自动同步：
 
-- [ ] GitHub 新建 issue 后单向同步为 Linear 副本，落在 Triage 或 Backlog。
-- [ ] 不开双向同步。自定义字段、详细状态、Project、Cycle、Milestone 均不同步。
-- [ ] 验证：在 GitHub 提一张测试 issue，确认 Linear 出现副本且落点正确。
+- [ ] 仓库公开后开启 Issues，用于外部缺陷报告与功能建议。
+- [ ] 不配置 GitHub 到 Linear 的自动同步；外部 issue 由维护者手动 triage 进 Linear。
+- [ ] 外部代码 PR 暂不接受，由维护者关闭。
 
 ## 收尾验证
 
