@@ -4,9 +4,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::{
-    AnyElement, App, Div, Hsla, MouseButton, MouseDownEvent, Pixels, Point, TestSupportExt,
-    UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list,
+    AnyElement, App, Div, Entity, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
+    TestSupportExt, UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list,
 };
+use gpui_kit::component::input::{Input, InputState};
 use winds_core::contract::{
     EntryAttributes, EntryIdIssuer, EntryKind, EntryName, EntryRow, FileEntry, PlaceholderState,
     RootId,
@@ -366,7 +367,7 @@ pub fn render_list(
                 let enter = animations.enter_alpha(index, now, palette.motion_enter);
                 let selection = animations.selection_alpha(index, now, palette.motion_base);
                 render_entry_row(
-                    &row, enter, selection, false, &palette, &fonts, &labels, None, None,
+                    &row, enter, selection, false, &palette, &fonts, &labels, None, None, None,
                 )
             })
             .collect::<Vec<AnyElement>>()
@@ -402,6 +403,7 @@ pub fn render_virtual_list(
     labels: &ListTypeLabels,
     on_row_click: RowClickHandler,
     on_row_menu: RowMenuHandler,
+    edit_cell: Option<(usize, Entity<InputState>)>,
 ) -> AnyElement {
     let palette = Rc::new(palette.clone());
     let fonts = Rc::new(fonts.clone());
@@ -410,17 +412,23 @@ pub fn render_virtual_list(
     uniform_list("file-list", window.total(), move |range, _, _| {
         range
             .map(|index| match window.row(index) {
-                Some(row) => render_entry_row(
-                    row,
-                    1.0,
-                    f32::from(selected_rows.contains(&index)),
-                    focused_row == Some(index),
-                    &palette,
-                    &fonts,
-                    &labels,
-                    Some((index, &on_row_click)),
-                    Some(&on_row_menu),
-                ),
+                Some(row) => {
+                    let edit_here = edit_cell
+                        .as_ref()
+                        .and_then(|(row, input)| (*row == index).then_some(input.clone()));
+                    render_entry_row(
+                        row,
+                        1.0,
+                        f32::from(selected_rows.contains(&index)),
+                        focused_row == Some(index),
+                        &palette,
+                        &fonts,
+                        &labels,
+                        Some((index, &on_row_click)),
+                        Some(&on_row_menu),
+                        edit_here,
+                    )
+                }
                 None => placeholder_row(row_height),
             })
             .collect::<Vec<AnyElement>>()
@@ -450,6 +458,7 @@ fn render_entry_row(
     labels: &ListTypeLabels,
     click: Option<(usize, &RowClickHandler)>,
     menu: Option<&RowMenuHandler>,
+    edit_here: Option<Entity<InputState>>,
 ) -> AnyElement {
     let element = match row {
         EntryRow::GroupHeader(header) => div()
@@ -464,9 +473,9 @@ fn render_entry_row(
             .line_height(px(palette.lh_sm))
             .text_color(palette.fg_muted)
             .child(header.label.clone()),
-        EntryRow::Data(entry) => {
-            render_file_row(entry, enter, selection, focused, palette, fonts, labels)
-        }
+        EntryRow::Data(entry) => render_file_row(
+            entry, enter, selection, focused, palette, fonts, labels, edit_here,
+        ),
     };
     if let Some((index, handler)) = click {
         let handler = Rc::clone(handler);
@@ -500,6 +509,7 @@ fn render_file_row(
     palette: &Palette,
     fonts: &Fonts,
     labels: &ListTypeLabels,
+    edit_here: Option<Entity<InputState>>,
 ) -> Div {
     let is_dir = entry.kind == EntryKind::Directory;
     let glyph_color = if is_dir {
@@ -555,15 +565,25 @@ fn render_file_row(
                     .border_1()
                     .border_color(glyph_color),
             )
-            .child(
-                div()
+            .child(match edit_here {
+                Some(input) => Input::new(&input)
+                    .id("inline-edit")
+                    .appearance(false)
+                    .bordered(false)
+                    .text_size(px(palette.fs_sm))
+                    .text_color(palette.fg)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .into_any_element(),
+                None => div()
                     .min_w(px(0.0))
                     .flex_1()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(entry.name.as_str().to_owned()),
-            ),
+                    .child(entry.name.as_str().to_owned())
+                    .into_any_element(),
+            }),
     )
     .child(fixed_column(
         MODIFIED_COL_W,

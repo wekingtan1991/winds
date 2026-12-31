@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "behavior",
+      "id": "entry-edit-f2-opens-editor",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "key",
+          "key": "ctrl+a"
+        },
+        {
+          "action": "key",
+          "key": "f2"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "inlineEdit": {
+            "active": true,
+            "error": null,
+            "lastCommit": null
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "entry-edit-invalid-name-stays-open",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "key",
+          "key": "ctrl+a"
+        },
+        {
+          "action": "key",
+          "key": "f2"
+        },
+        {
+          "action": "type",
+          "text": "con"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        },
+        {
+          "action": "wait",
+          "ms": 400
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "inlineEdit": {
+            "active": true,
+            "error": "文件名不符合 Windows 命名规则",
+            "lastCommit": null
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "entry-edit-new-folder",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "key",
+          "key": "escape"
+        },
+        {
+          "action": "key",
+          "key": "escape"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        },
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "wait",
+          "ms": 400
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "inlineEdit": {
+            "active": true,
+            "error": null,
+            "lastCommit": "createFolder"
+          }
+        }
+      }
+    }
+  ]
+}

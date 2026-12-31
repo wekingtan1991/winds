@@ -531,6 +531,30 @@ impl PathEngine {
         self.location_at(resolved.root_id(), root.path(), &relative)
     }
 
+    /// Creates the path-derived entry target of a child entry of `parent`.
+    ///
+    /// Snapshot-issued entry identifiers encode filesystem identity and the
+    /// path engine cannot resolve them; entry-targeting operations bridge
+    /// through this method with a logical parent target and an entry name, so
+    /// callers still never assemble paths.
+    pub fn child_entry_target(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<DirTarget, PathsError> {
+        let resolved = self.resolve_dir_target(parent, PathIntent::LocateDirectory)?;
+        let child = Path::new(name);
+        let mut components = child.components();
+        match (components.next(), components.next()) {
+            (Some(Component::Normal(segment)), None) => {
+                validate_name(segment, "child_entry_target", child)?;
+            }
+            _ => return Err(out_of_bounds("child_entry_target", child)),
+        }
+        let child_relative = resolved.relative().join(child);
+        Ok(DirTarget::new(self.make_entry_id(resolved.root_id(), &child_relative)?))
+    }
+
     /// Resolves address-bar text into a navigable location.
     ///
     /// Text inside an already registered root anchors at the longest matching

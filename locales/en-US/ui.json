@@ -30,6 +30,7 @@
   "menu.delete": "Delete",
   "menu.new_folder": "New folder",
   "menu.new_file": "New file",
+  "menu.default_file_name": "New file.txt",
   "menu.refresh": "Refresh",
   "dialog.confirm": "Confirm",
   "dialog.cancel": "Cancel",

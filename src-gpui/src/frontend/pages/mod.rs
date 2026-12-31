@@ -10,7 +10,9 @@ use gpui_kit::{
     Window, div, point, prelude::*, px,
 };
 use winds_app::ports::directory::{DirectoryPort, PageObservation};
+use winds_app::ports::operations::OperationsPortError;
 use winds_app::usecases::directory_navigation::{DirectoryNavigation, PageLoad};
+use winds_app::usecases::entry_ops::{EntryMutation, EntryOperations};
 use winds_core::contract::{
     EntryId, EntryKind, EntryRow, FilterIntent, PageRequest, SnapshotId, SortField, SortIntent,
 };
@@ -33,6 +35,8 @@ use super::tables::{self, ListTypeLabels, RowClickHandler, RowMenuHandler};
 use super::test_control::experience::{ExperienceRecorder, PAGE_FILL, SWITCH};
 use super::theme::{Fonts, Palette};
 
+use crate::operations_port::EngineOperationsPort;
+
 /// Width of the address-bar area that switches from the breadcrumb trail to
 /// text editing on click, in logical pixels.
 const ADDRESS_EDIT_ZONE_W: f32 = 44.0;
@@ -51,6 +55,58 @@ fn is_navigation_intent(intent: CommandIntent) -> bool {
             | CommandIntent::PageUp
             | CommandIntent::PageDown
     )
+}
+
+/// Which user action an inline editor belongs to; decides the recorded
+/// probe key of its commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditOrigin {
+    /// Renaming an existing entry.
+    Rename,
+    /// Naming a freshly created folder.
+    NewFolder,
+    /// Naming a freshly created file.
+    NewFile,
+}
+
+impl EditOrigin {
+    fn probe_key(self) -> &'static str {
+        match self {
+            Self::Rename => "rename",
+            Self::NewFolder => "createFolder",
+            Self::NewFile => "createFile",
+        }
+    }
+
+    fn default_name_key(self) -> &'static str {
+        match self {
+            Self::NewFolder => "menu.new_folder",
+            Self::NewFile => "menu.default_file_name",
+            Self::Rename => "menu.rename",
+        }
+    }
+}
+
+/// One active inline name editor anchored to a list row.
+///
+/// Keyboard and IME rule (WND-88): text-editing focus consumes keys before
+/// the page's global key table, so navigation keys type text while the
+/// editor is open. While an IME composition is active, Enter and Escape
+/// belong to the IME first — the platform consumes them to commit or drop
+/// the composition and the editor never sees a submit or cancel for those
+/// keys. The editor commits on the first plain Enter after the composition
+/// is delivered, and cancelling needs one further Escape.
+struct InlineEditState {
+    /// Text input holding the draft name and the editing focus.
+    input: Entity<InputState>,
+    /// Entry the editor acts on: the rename target, or the freshly created
+    /// entry whose row appears with the post-create reload.
+    target: EntryId,
+    /// The entry's name at the moment the editor opened: the rename source
+    /// name the commit addresses the entry through, or the created entry's
+    /// (possibly fallback) name.
+    row_name: String,
+    origin: EditOrigin,
 }
 
 /// Root view of the product window: address/breadcrumb region, paged list region and status bar.
@@ -91,6 +147,23 @@ pub struct ProductPage<P: DirectoryPort> {
     /// Probe key of the last executed menu command; command handlers land
     /// with their consuming tickets.
     last_menu_command: Option<&'static str>,
+    /// Entry-mutation use case the inline editor commits through.
+    ops: Rc<EntryOperations<EngineOperationsPort>>,
+    /// The active inline name editor, if any.
+    inline_edit: Option<InlineEditState>,
+    /// A finished create whose editor opens once the reload brings its row.
+    /// The entry is addressed by name: the create's outcome carries a
+    /// path-derived id while the reloaded rows keep their snapshot-issued
+    /// identifiers, so the name is the one value both sides share.
+    edit_ready: Option<(String, EditOrigin)>,
+    /// Result of an in-flight mutation staged for the next frame's window
+    /// context, where the editor state is updated.
+    staged_edit: Option<(EditOrigin, Result<EntryMutation, OperationsPortError>)>,
+    /// Redacted message key of the last rejected inline edit or create,
+    /// shown in the status bar until the next input change.
+    edit_error: Option<MessageKey>,
+    /// Probe key of the last committed inline edit.
+    last_edit_commit: Option<&'static str>,
     /// Wall-clock stamps of navigations and page fills; absent outside probes.
     experience: Option<Rc<ExperienceRecorder>>,
 }
@@ -104,6 +177,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         fonts: Fonts,
         catalogs: &Catalogs,
         navigation: Rc<DirectoryNavigation<P>>,
+        ops: Rc<EntryOperations<EngineOperationsPort>>,
         location: AddressLocation,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -165,6 +239,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             open_menu: None,
             menu_position: point(px(0.0), px(0.0)),
             last_menu_command: None,
+            ops,
+            inline_edit: None,
+            edit_ready: None,
+            staged_edit: None,
+            edit_error: None,
+            last_edit_commit: None,
             experience: None,
         }
     }
@@ -235,6 +315,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     .map(|(_, plan)| plan.probe_keys())
                     .unwrap_or_default(),
                 "lastCommand": self.last_menu_command,
+            },
+            "inlineEdit": {
+                "active": self.inline_edit.is_some(),
+                "error": self
+                    .edit_error
+                    .map(|key| self.catalogs.resolve(key.as_str(), &[])),
+                "lastCommit": self.last_edit_commit,
             },
             "lastLoad": self.navigation.last_page_observation().map(|observation| {
                 serde_json::json!({
@@ -389,10 +476,17 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     }
 
     fn status_text(&self) -> String {
-        self.catalogs.resolve(
+        let base = self.catalogs.resolve(
             "status.item_count",
             &[("count", &self.window.total().to_string())],
-        )
+        );
+        match self.edit_error {
+            Some(key) => format!(
+                "{base}    {}",
+                self.catalogs.resolve(key.as_str(), &[])
+            ),
+            None => base,
+        }
     }
 
     /// Switches to `location` and starts loading its first page.
@@ -520,6 +614,21 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let bound = keys::command_for_keystroke(&event.keystroke);
+        if self.inline_edit.is_some() {
+            // The editor's focused input consumes text keys first; the page
+            // only intercepts the chords that must not leak into the list.
+            match bound {
+                Some(CommandIntent::CancelOrClearSelection) => {
+                    self.cancel_inline_edit(window, cx);
+                    cx.stop_propagation();
+                }
+                Some(CommandIntent::FocusAddressBar | CommandIntent::Rename) => {
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.address_editing {
             match bound {
                 Some(CommandIntent::FocusAddressBar) => {
@@ -566,6 +675,10 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             }
             Some(CommandIntent::OpenSelected) => {
                 self.open_selected(window, cx);
+                cx.stop_propagation();
+            }
+            Some(CommandIntent::Rename) => {
+                self.begin_inline_rename(window, cx);
                 cx.stop_propagation();
             }
             Some(intent) if is_navigation_intent(intent) => {
@@ -1026,18 +1139,284 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.open_context_menu(position, window, cx);
     }
 
-    /// Menu commands dispatch into the page's action path. Executing them is
-    /// wired by the consuming tickets; the base records the command so tests
-    /// and probes observe keyboard navigation end to end.
-    fn on_menu_command(&mut self, command: MenuCommand, cx: &mut Context<Self>) {
+    /// Menu commands dispatch into the page's action path. Delete and
+    /// refresh stay record-only until their consuming tickets land; rename,
+    /// create and open act immediately.
+    fn on_menu_command(
+        &mut self,
+        command: MenuCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.last_menu_command = Some(command.probe_key());
+        match command {
+            MenuCommand::OpenEntry => self.open_selected(window, cx),
+            MenuCommand::RenameEntry => self.begin_inline_rename(window, cx),
+            MenuCommand::NewFolder => self.begin_create(EditOrigin::NewFolder, window, cx),
+            MenuCommand::NewFile => self.begin_create(EditOrigin::NewFile, window, cx),
+            MenuCommand::DeleteEntry | MenuCommand::Refresh => {}
+        }
         cx.notify();
+    }
+
+    /// Starts the inline rename editor on the focused or selected row.
+    fn begin_inline_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_edit.is_some() || self.edit_ready.is_some() || self.staged_edit.is_some() {
+            return;
+        }
+        let row = self
+            .focused_row
+            .or_else(|| self.visible_selected_rows().first().copied());
+        let Some(EntryRow::Data(entry)) = row.and_then(|row| self.window.row(row)) else {
+            return;
+        };
+        self.open_editor_for_entry(
+            entry.id.clone(),
+            entry.name.as_str().to_owned(),
+            EditOrigin::Rename,
+            window,
+            cx,
+        );
+    }
+
+    /// Creates a new entry with the localized default name; the editor opens
+    /// on its row once the reload brings it in.
+    fn begin_create(
+        &mut self,
+        origin: EditOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inline_edit.is_some() || self.edit_ready.is_some() || self.staged_edit.is_some() {
+            return;
+        }
+        let default_name = self.catalogs.resolve(origin.default_name_key(), &[]);
+        let parent = self.location.target().clone();
+        let ops = Rc::clone(&self.ops);
+        cx.spawn(async move |this, cx| {
+            let result = match origin {
+                EditOrigin::NewFolder => ops.create_folder(&parent, &default_name).await,
+                EditOrigin::NewFile => ops.create_file(&parent, &default_name).await,
+                EditOrigin::Rename => unreachable!("create never runs with a rename origin"),
+            };
+            let _ = this.update(cx, |page, _| {
+                page.staged_edit = Some((origin, result));
+            });
+        })
+        .detach();
+        window.refresh();
+    }
+
+    /// Builds the editor input for one entry, takes the editing focus and
+    /// installs the submit subscription.
+    fn open_editor_for_entry(
+        &mut self,
+        target: EntryId,
+        initial: String,
+        origin: EditOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |state, cx| {
+            state.set_value(initial.to_owned(), window, cx);
+            state.focus(window, cx);
+            state.select_all(window, cx);
+        });
+        let subscription =
+            cx.subscribe_in(&input, window, |_this, _state, event: &InputEvent, window, cx| {
+                let event = event.clone();
+                cx.defer_in(window, move |this, window, cx| {
+                    this.on_edit_input_event(event, window, cx);
+                });
+            });
+        self._subscriptions.push(subscription);
+        self.edit_error = None;
+        self.inline_edit = Some(InlineEditState {
+            input,
+            target,
+            row_name: initial,
+            origin,
+        });
+        cx.notify();
+    }
+
+    /// Handles the editor input's change and submit events.
+    fn on_edit_input_event(
+        &mut self,
+        event: InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                if self.edit_error.take().is_some() {
+                    cx.notify();
+                }
+            }
+            InputEvent::PressEnter {
+                secondary: false,
+                shift: false,
+            } => self.commit_inline_edit(window, cx),
+            _ => {}
+        }
+    }
+
+    /// Reads the draft name and hands the mutation to the use case; the
+    /// outcome lands in [`Self::consume_staged_edit`] on a later frame.
+    fn commit_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.inline_edit.as_ref() else {
+            return;
+        };
+        if self.staged_edit.is_some() {
+            return;
+        }
+        let name = edit.input.read(cx).value().to_owned();
+        let old_name = edit.row_name.clone();
+        let origin = edit.origin;
+        let parent = self.location.target().clone();
+        let ops = Rc::clone(&self.ops);
+        cx.spawn(async move |this, cx| {
+            let result = ops.rename_entry(&parent, &old_name, &name).await;
+            let _ = this.update(cx, |page, _| {
+                page.staged_edit = Some((origin, result));
+            });
+        })
+        .detach();
+        window.refresh();
+    }
+
+    /// Leaves the editor without committing; focus returns to the list.
+    fn cancel_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_edit.is_none() {
+            return;
+        }
+        self.inline_edit = None;
+        self.edit_error = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Defers the staged mutation result and the post-create editor opening
+    /// into window-backed callbacks, so async completions never need a
+    /// window handle of their own.
+    fn pump_deferred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.staged_edit.is_some() {
+            cx.defer_in(window, |this, window, cx| {
+                this.consume_staged_edit(window, cx);
+            });
+        }
+        // The post-create reload must have filled the rows before its entry
+        // can be found; a pending fill re-queues the opening on the next frame.
+        if self.edit_ready.is_some() && self.pending.is_none() {
+            cx.defer_in(window, |this, window, cx| {
+                this.open_ready_editor(window, cx);
+            });
+        }
+    }
+
+    /// Absolute row index carrying `target`, if the loaded page window shows it.
+    fn row_of_entry(&self, target: &EntryId) -> Option<usize> {
+        for (offset, row) in self.window.rows().iter().enumerate() {
+            if let EntryRow::Data(data) = row {
+                if &data.id == target {
+                    return Some(self.window.start() + offset);
+                }
+            }
+        }
+        None
+    }
+
+    /// Applies the staged mutation outcome: a success closes the editor and
+    /// reloads the page (a create also queues its editor for the reloaded
+    /// row), a failure keeps the editor with a status-bar message.
+    fn consume_staged_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((origin, result)) = self.staged_edit.take() else {
+            return;
+        };
+        match result {
+            Ok(mutation) => {
+                self.inline_edit = None;
+                self.edit_error = None;
+                self.last_edit_commit = Some(origin.probe_key());
+                window.focus(&self.focus, cx);
+                if origin != EditOrigin::Rename {
+                    self.edit_ready = Some((mutation.name.as_str().to_owned(), origin));
+                }
+                self.reload_current_page(window, cx);
+            }
+            Err(error) => {
+                if self.inline_edit.is_some() {
+                    self.edit_error = Some(error.message_key());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Opens the editor on the created entry once the reload shows its row.
+    fn open_ready_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((name, origin)) = self.edit_ready.take() else {
+            return;
+        };
+        if self.inline_edit.is_some() {
+            return;
+        }
+        let mut found = None;
+        for (offset, row) in self.window.rows().iter().enumerate() {
+            if let EntryRow::Data(data) = row {
+                if data.name.as_str() == name {
+                    found = Some((self.window.start() + offset, data.id.clone()));
+                    break;
+                }
+            }
+        }
+        let Some((row, entry_id)) = found else {
+            // The reload has not filled the row yet (or it sits outside the
+            // visible window); re-queue and retry on the next frame.
+            self.edit_ready = Some((name, origin));
+            return;
+        };
+        let Some(EntryRow::Data(entry)) = self.window.row(row) else {
+            return;
+        };
+        self.selection.select_one(entry_id.clone());
+        self.focused_row = Some(row);
+        self.open_editor_for_entry(entry_id, entry.name.as_str().to_owned(), origin, window, cx);
+    }
+
+    /// Re-enumerates the current location's page without navigation, so
+    /// on-disk mutations from the editor show up. The fresh request carries
+    /// no snapshot, which forces the engine past any unchanged short-cut.
+    fn reload_current_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.failed = None;
+        self.failed_range = None;
+        let total = self.window.total();
+        let range = if total == 0 {
+            PageRange {
+                start: 0,
+                page_size: LIST_PAGE_SIZE,
+            }
+        } else {
+            let viewport_height = f32::from(window.viewport_size().height);
+            let list_height = (viewport_height - LIST_CHROME_H).max(0.0);
+            let scroll_y = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
+            let visible = visible_rows(scroll_y, list_height, self.palette.row_h, total);
+            self.window
+                .request_for_visible(visible, LIST_PAGE_SIZE)
+                .unwrap_or(PageRange {
+                    start: 0,
+                    page_size: LIST_PAGE_SIZE,
+                })
+        };
+        self.request_page_with(range, None, self.sort.intent(), cx);
     }
 
     fn render_body(
         &self,
         on_row_click: RowClickHandler,
         on_row_menu: RowMenuHandler,
+        edit_cell: Option<(usize, Entity<InputState>)>,
     ) -> AnyElement {
         if let Some(key) = self.failed {
             let message = self.catalogs.resolve(key.as_str(), &[]);
@@ -1061,6 +1440,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             &self.type_labels,
             on_row_click,
             on_row_menu,
+            edit_cell,
         )
     }
 }
@@ -1068,6 +1448,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_page(window, cx);
+        self.pump_deferred(window, cx);
         let on_row_click: RowClickHandler = Rc::new(cx.listener(
             |this, (row, modifiers): &(usize, LogicalModifiers), gpui_window, cx| {
                 this.on_row_clicked(*row, *modifiers, gpui_window, cx);
@@ -1078,6 +1459,10 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                 this.on_row_context_menu(position, gpui_window, cx);
             },
         ));
+        let edit_cell = self
+            .inline_edit
+            .as_ref()
+            .and_then(|edit| self.row_of_entry(&edit.target).map(|row| (row, edit.input.clone())));
         let body = div()
             .size_full()
             .on_mouse_down(
@@ -1086,7 +1471,7 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                     this.on_row_context_menu(&event.position, window, cx);
                 }),
             )
-            .child(self.render_body(on_row_click, on_row_menu))
+            .child(self.render_body(on_row_click, on_row_menu, edit_cell))
             .into_any_element();
         let address = self.render_address_region(cx);
         let status = self.status_text();
@@ -1101,23 +1486,23 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             .bg(self.palette.canvas)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_show_context_menu))
-            .on_action(cx.listener(|this, _: &menus::MenuOpenEntry, _, cx| {
-                this.on_menu_command(MenuCommand::OpenEntry, cx);
+            .on_action(cx.listener(|this, _: &menus::MenuOpenEntry, window, cx| {
+                this.on_menu_command(MenuCommand::OpenEntry, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &menus::MenuRenameEntry, _, cx| {
-                this.on_menu_command(MenuCommand::RenameEntry, cx);
+            .on_action(cx.listener(|this, _: &menus::MenuRenameEntry, window, cx| {
+                this.on_menu_command(MenuCommand::RenameEntry, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &menus::MenuDeleteEntry, _, cx| {
-                this.on_menu_command(MenuCommand::DeleteEntry, cx);
+            .on_action(cx.listener(|this, _: &menus::MenuDeleteEntry, window, cx| {
+                this.on_menu_command(MenuCommand::DeleteEntry, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &menus::MenuNewFolder, _, cx| {
-                this.on_menu_command(MenuCommand::NewFolder, cx);
+            .on_action(cx.listener(|this, _: &menus::MenuNewFolder, window, cx| {
+                this.on_menu_command(MenuCommand::NewFolder, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &menus::MenuNewFile, _, cx| {
-                this.on_menu_command(MenuCommand::NewFile, cx);
+            .on_action(cx.listener(|this, _: &menus::MenuNewFile, window, cx| {
+                this.on_menu_command(MenuCommand::NewFile, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &menus::MenuRefresh, _, cx| {
-                this.on_menu_command(MenuCommand::Refresh, cx);
+            .on_action(cx.listener(|this, _: &menus::MenuRefresh, window, cx| {
+                this.on_menu_command(MenuCommand::Refresh, window, cx);
             }))
             .child(address)
             .child(regions::render_list_region(
@@ -1142,3 +1527,6 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             .children(menu_overlay)
     }
 }
+
+#[cfg(test)]
+mod inline_edit_tests;

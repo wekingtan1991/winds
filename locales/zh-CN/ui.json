@@ -30,6 +30,7 @@
   "menu.delete": "删除",
   "menu.new_folder": "新建文件夹",
   "menu.new_file": "新建文件",
+  "menu.default_file_name": "新建文件.txt",
   "menu.refresh": "刷新",
   "dialog.confirm": "确认",
   "dialog.cancel": "取消",

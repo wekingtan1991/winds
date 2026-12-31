@@ -21,6 +21,7 @@ use gpui_kit::{
 use serde_json::json;
 use winds_app::ports::directory::DirectoryPort;
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
+use winds_app::usecases::entry_ops::EntryOperations;
 
 use super::super::i18n::{Catalogs, SOURCE_LOCALE};
 use super::super::pages::ProductPage;
@@ -31,6 +32,7 @@ use super::experience::{
 use super::trace::{DrawRecord, Environment, Geometry, PresentRecord, VisibilitySample};
 use super::{EXIT_INVALID, EXIT_TRACE, TestAction, execute_action, write_trace};
 use crate::directory_port::EngineDirectoryPort;
+use crate::operations_port::EngineOperationsPort;
 use crate::platform::instance::{
     EnterInstance, ProductStart, enter_instance, home_directory, product_start,
 };
@@ -610,12 +612,17 @@ pub fn run_experience_probe(args: &ExperienceArgs, entered_at: Instant) -> i32 {
                 );
                 let navigation = Rc::new(DirectoryNavigation::new(port));
                 navigation.navigate(location.target().clone());
+                let operations_port = EngineOperationsPort::new(
+                    Arc::clone(&engine),
+                    cx.background_executor().clone(),
+                );
                 let page = cx.new(|cx| {
                     let mut page = ProductPage::new(
                         palette.clone(),
                         fonts.clone(),
                         &catalogs,
                         navigation,
+                        Rc::new(EntryOperations::new(operations_port)),
                         location.clone(),
                         window,
                         cx,
