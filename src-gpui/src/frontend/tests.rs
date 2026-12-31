@@ -457,10 +457,8 @@ fn product_page_loads_a_real_directory_in_bounded_pages(cx: &mut TestAppContext)
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(target.clone());
 
-    let operations_port = EngineOperationsPort::new(
-        Arc::clone(&engine),
-        cx.background_executor.clone(),
-    );
+    let operations_port =
+        EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor.clone());
     let palette = load_palette().expect("theme.json should be readable from the repo");
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);
@@ -558,10 +556,8 @@ fn product_page_address_bar_and_history_navigation_work(cx: &mut TestAppContext)
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(target.clone());
 
-    let operations_port = EngineOperationsPort::new(
-        Arc::clone(&engine),
-        cx.background_executor.clone(),
-    );
+    let operations_port =
+        EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor.clone());
     let palette = load_palette().expect("theme.json should be readable from the repo");
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);

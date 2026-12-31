@@ -3,11 +3,11 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui_kit::{
-    AnyElement, App, Div, Entity, Hsla, MouseButton, MouseDownEvent, Pixels, Point,
-    TestSupportExt, UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list,
-};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::{
+    AnyElement, App, Div, Entity, Hsla, MouseButton, MouseDownEvent, Pixels, Point, TestSupportExt,
+    UniformListScrollHandle, Window, div, point, prelude::*, px, uniform_list,
+};
 use winds_core::contract::{
     EntryAttributes, EntryIdIssuer, EntryKind, EntryName, EntryRow, FileEntry, PlaceholderState,
     RootId,
@@ -501,6 +501,7 @@ fn render_entry_row(
     element.into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_file_row(
     entry: &FileEntry,
     enter: f32,

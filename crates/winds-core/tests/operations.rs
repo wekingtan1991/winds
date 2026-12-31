@@ -1266,7 +1266,10 @@ fn create_auto_variants_still_reject_invalid_names() {
             .expect_err("invalid names are rejected without a fallback");
         assert!(matches!(error, OperationsError::InvalidName { .. }));
     }
-    assert_eq!(fs::read_dir(dir.path()).expect("root is readable").count(), 0);
+    assert_eq!(
+        fs::read_dir(dir.path()).expect("root is readable").count(),
+        0
+    );
 }
 
 #[test]

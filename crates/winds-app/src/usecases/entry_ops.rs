@@ -98,10 +98,7 @@ impl<P: OperationsPort> EntryOperations<P> {
 
     /// Pushes the outcome's transaction into the scope and strips the
     /// transaction from what the caller sees.
-    fn record(
-        &self,
-        outcome: EntryMutationOutcome,
-    ) -> Result<EntryMutation, OperationsPortError> {
+    fn record(&self, outcome: EntryMutationOutcome) -> Result<EntryMutation, OperationsPortError> {
         let EntryMutationOutcome {
             entry_id,
             name,
@@ -122,7 +119,7 @@ mod tests {
     use std::rc::Rc;
 
     use futures_lite::future::block_on;
-    use winds_core::contract::{DirTarget, EntryIdIssuer, FileIdentity, EntryName};
+    use winds_core::contract::{DirTarget, EntryIdIssuer, EntryName, FileIdentity};
     use winds_core::operations::TransferProgress;
     use winds_core::paths::RootId;
     use winds_core::undo::{Transaction, UndoOperation, UndoStep};

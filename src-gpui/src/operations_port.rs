@@ -18,7 +18,7 @@ use winds_app::ports::operations::{
 use winds_core::contract::DirTarget;
 use winds_core::listing::ListingEngine;
 use winds_core::operations::{
-    CreatedEntry, FileOperationsEngine, OperationsError, TransferProgress, TransferObserver,
+    CreatedEntry, FileOperationsEngine, OperationsError, TransferObserver, TransferProgress,
     TransferredEntry,
 };
 
@@ -84,8 +84,9 @@ where
     R: Send + 'static,
 {
     let engine = Arc::clone(engine);
-    let task =
-        executor.spawn(async move { engine.with_path_engine(|paths| work(&FileOperationsEngine::new(paths))) });
+    let task = executor.spawn(async move {
+        engine.with_path_engine(|paths| work(&FileOperationsEngine::new(paths)))
+    });
     task.await.map_err(OperationsPortError::Core)
 }
 
@@ -106,8 +107,9 @@ impl OperationsPort for EngineOperationsPort {
         let mut progress = Some(on_progress);
         let result = run_blocking(&self.engine, &self.executor, move |ops| {
             let forward = progress.take().map(ProgressForward);
-            let observer: Option<&dyn TransferObserver> =
-                forward.as_ref().map(|wrapped| wrapped as &dyn TransferObserver);
+            let observer: Option<&dyn TransferObserver> = forward
+                .as_ref()
+                .map(|wrapped| wrapped as &dyn TransferObserver);
             ops.transfer_with(
                 &request.source,
                 &request.dest_parent,

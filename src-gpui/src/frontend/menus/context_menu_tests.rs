@@ -110,10 +110,8 @@ fn setup(cx: &mut TestAppContext, files: usize) -> Fixture {
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(target);
 
-    let operations_port = EngineOperationsPort::new(
-        Arc::clone(&engine),
-        cx.background_executor.clone(),
-    );
+    let operations_port =
+        EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor.clone());
     let palette = load_palette().expect("theme.json should be readable");
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);

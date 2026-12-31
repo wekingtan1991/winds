@@ -481,10 +481,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             &[("count", &self.window.total().to_string())],
         );
         match self.edit_error {
-            Some(key) => format!(
-                "{base}    {}",
-                self.catalogs.resolve(key.as_str(), &[])
-            ),
+            Some(key) => format!("{base}    {}", self.catalogs.resolve(key.as_str(), &[])),
             None => base,
         }
     }
@@ -1181,12 +1178,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 
     /// Creates a new entry with the localized default name; the editor opens
     /// on its row once the reload brings it in.
-    fn begin_create(
-        &mut self,
-        origin: EditOrigin,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn begin_create(&mut self, origin: EditOrigin, window: &mut Window, cx: &mut Context<Self>) {
         if self.inline_edit.is_some() || self.edit_ready.is_some() || self.staged_edit.is_some() {
             return;
         }
@@ -1223,13 +1215,16 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             state.focus(window, cx);
             state.select_all(window, cx);
         });
-        let subscription =
-            cx.subscribe_in(&input, window, |_this, _state, event: &InputEvent, window, cx| {
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |_this, _state, event: &InputEvent, window, cx| {
                 let event = event.clone();
                 cx.defer_in(window, move |this, window, cx| {
                     this.on_edit_input_event(event, window, cx);
                 });
-            });
+            },
+        );
         self._subscriptions.push(subscription);
         self.edit_error = None;
         self.inline_edit = Some(InlineEditState {
@@ -1318,10 +1313,10 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// Absolute row index carrying `target`, if the loaded page window shows it.
     fn row_of_entry(&self, target: &EntryId) -> Option<usize> {
         for (offset, row) in self.window.rows().iter().enumerate() {
-            if let EntryRow::Data(data) = row {
-                if &data.id == target {
-                    return Some(self.window.start() + offset);
-                }
+            if let EntryRow::Data(data) = row
+                && &data.id == target
+            {
+                return Some(self.window.start() + offset);
             }
         }
         None
@@ -1364,11 +1359,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         }
         let mut found = None;
         for (offset, row) in self.window.rows().iter().enumerate() {
-            if let EntryRow::Data(data) = row {
-                if data.name.as_str() == name {
-                    found = Some((self.window.start() + offset, data.id.clone()));
-                    break;
-                }
+            if let EntryRow::Data(data) = row
+                && data.name.as_str() == name
+            {
+                found = Some((self.window.start() + offset, data.id.clone()));
+                break;
             }
         }
         let Some((row, entry_id)) = found else {
@@ -1459,10 +1454,10 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                 this.on_row_context_menu(position, gpui_window, cx);
             },
         ));
-        let edit_cell = self
-            .inline_edit
-            .as_ref()
-            .and_then(|edit| self.row_of_entry(&edit.target).map(|row| (row, edit.input.clone())));
+        let edit_cell = self.inline_edit.as_ref().and_then(|edit| {
+            self.row_of_entry(&edit.target)
+                .map(|row| (row, edit.input.clone()))
+        });
         let body = div()
             .size_full()
             .on_mouse_down(

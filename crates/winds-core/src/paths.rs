@@ -552,7 +552,9 @@ impl PathEngine {
             _ => return Err(out_of_bounds("child_entry_target", child)),
         }
         let child_relative = resolved.relative().join(child);
-        Ok(DirTarget::new(self.make_entry_id(resolved.root_id(), &child_relative)?))
+        Ok(DirTarget::new(
+            self.make_entry_id(resolved.root_id(), &child_relative)?,
+        ))
     }
 
     /// Resolves address-bar text into a navigable location.

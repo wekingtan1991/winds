@@ -142,10 +142,8 @@ fn setup(cx: &mut TestAppContext, occupants: &[&str]) -> Fixture {
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(target);
 
-    let operations_port = EngineOperationsPort::new(
-        Arc::clone(&engine),
-        cx.background_executor.clone(),
-    );
+    let operations_port =
+        EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor.clone());
     let palette = load_palette().expect("theme.json should be readable");
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);
@@ -305,7 +303,9 @@ fn new_folder_creates_with_fallback_name_and_opens_the_editor(cx: &mut TestAppCo
     assert!(fixture.root.join("renamed folder").is_dir());
     assert!(!fixture.root.join("新建文件夹 (2)").exists());
     assert!(
-        fixture.list_names(cx).contains(&"renamed folder".to_owned()),
+        fixture
+            .list_names(cx)
+            .contains(&"renamed folder".to_owned()),
         "the reloaded page shows the renamed folder"
     );
 }

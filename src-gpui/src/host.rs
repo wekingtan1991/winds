@@ -18,12 +18,12 @@ use winds_core::paths::AddressLocation;
 use crate::directory_port::EngineDirectoryPort;
 use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
 use crate::frontend::pages::ProductPage;
-use crate::operations_port::EngineOperationsPort;
 use crate::frontend::test_control::state::{self, write_snapshot};
 use crate::frontend::test_control::{
     EXIT_INVALID, TEST_ID_ENV, TestAction, execute_action, load_actions, validate_test_id,
 };
 use crate::frontend::theme::{Fonts, Palette, install_component_theme, load_palette};
+use crate::operations_port::EngineOperationsPort;
 use crate::platform::instance::{
     EnterInstance, ProductStart, enter_instance, home_directory, product_start,
     product_start_directory,
