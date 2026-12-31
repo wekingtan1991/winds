@@ -6,7 +6,15 @@
 // Also enforces reverse completeness: every registered lint rule must be
 // exercised by at least one assertion here. Run: node scripts/selftest.mjs
 import path from 'node:path';
-import { isMergeMessage, validateCommitMessage, validateSubject } from './lib/commit-lint.mjs';
+import {
+  authorEmailWarning,
+  extractEmail,
+  isMergeMessage,
+  isNoreplyEmail,
+  nonNoreplyEmails,
+  validateCommitMessage,
+  validateSubject,
+} from './lib/commit-lint.mjs';
 import { lintDoc, slugify, headingSlugs, RULES, CONFIG } from './lib/docs-lint.mjs';
 import {
   backoffMs,
@@ -58,7 +66,20 @@ import {
 import { findNonAscii } from './lib/ps1-lint.mjs';
 import { checkRegistry, collectRustTests, parseBaseline, parseRegistry } from './lib/scenario-registry.mjs';
 import { isDocsOnly, parsePushUpdates, syntaxCheckFiles } from './lib/git-hooks.mjs';
-import { addedLinesFromDiff, ALLOW_MARKER, RULES as SECRET_RULES, identityValues, mask, scanText } from './lib/secret-scan.mjs';
+import {
+  addedLinesFromDiff,
+  ALLOW_MARKER,
+  identityValues,
+  mask,
+  maskPath,
+  parseCommitLog,
+  parseExtraIdentities,
+  pngMetadataChunks,
+  RULES as SECRET_RULES,
+  scanCommitMetadata,
+  scanPaths,
+  scanText,
+} from './lib/secret-scan.mjs';
 import { plan } from './lib/verify.mjs';
 import { nestedMappingLines, unpinnedActions } from './lib/workflow-lint.mjs';
 import {
@@ -394,6 +415,32 @@ expectCommit('subject: plain title rejected', validateSubject, '更新一些文�
 check('merge: merge commit detected', isMergeMessage('Merge pull request #3 from a/b\n\n正文') === true);
 check('merge: normal commit not merge', isMergeMessage('feat: 正常提交') === false);
 
+const noreplyAddress = ['123+builder', 'users.noreply.github.com'].join('@');
+const privateAddress = ['zhangsan', 'example.com'].join('@');
+const warningText = authorEmailWarning([privateAddress, privateAddress, noreplyAddress]);
+check(
+  'email: only addresses outside users.noreply.github.com are non-noreply',
+  isNoreplyEmail(noreplyAddress) &&
+    isNoreplyEmail(noreplyAddress.toUpperCase()) &&
+    !isNoreplyEmail(privateAddress) &&
+    !isNoreplyEmail('') &&
+    nonNoreplyEmails([noreplyAddress, privateAddress, privateAddress]).join() === privateAddress
+);
+check(
+  'email: non-noreply warning counts distinct addresses and never echoes them',
+  authorEmailWarning([noreplyAddress]) === null &&
+    warningText !== null &&
+    warningText.includes('1 个') &&
+    !warningText.includes(privateAddress) &&
+    !warningText.includes('zhangsan')
+);
+check(
+  'email: git identity address is extracted',
+  extractEmail(`Zhang San <${privateAddress}> 1700000000 +0800`) === privateAddress &&
+    extractEmail(`Zhang San <${noreplyAddress}> 1700000000 +0800`) === noreplyAddress &&
+    extractEmail('no brackets') === ''
+);
+
 // --- ps1-ascii engine -------------------------------------------------------
 check('ps1: ascii ok', findNonAscii('param([string]$Path)\r\nWrite-Host $Path\r\n').length === 0);
 const ps1Hits = findNonAscii('# 清理临时目录\nWrite-Host "完成"\n');
@@ -471,6 +518,121 @@ check(
   JSON.stringify(identities) ===
     JSON.stringify(['12345678+zhangsan@example.com', 'Zhang San-dev', '12345678', 'zhangsan']),
   JSON.stringify(identities)
+);
+
+// Path strings, commit metadata, extra local identities and PNG metadata.
+const runtimeToken = () => cat('gh', 'p_', 'A'.repeat(36));
+const tokenFileName = `docs/${runtimeToken()}.txt`;
+const fileNameHits = scanPaths([tokenFileName, 'docs/clean-name.md'], { identities: ['zhangsan-dev'] });
+check(
+  'secret: file name with a token is hit and clean names are not',
+  fileNameHits.length === 1 &&
+    fileNameHits[0].path === tokenFileName &&
+    fileNameHits[0].rule === 'github-token' &&
+    fileNameHits[0].length === 40 &&
+    fileNameHits[0].sample === '40 字符',
+  JSON.stringify(fileNameHits)
+);
+const maskedFileName = maskPath(tokenFileName, fileNameHits);
+check(
+  'secret: masked path replaces the hit with its length only',
+  maskedFileName === 'docs/<40 字符>.txt' && !maskedFileName.includes(cat('gh', 'p_')),
+  maskedFileName
+);
+const userDirName = ['C:', '\\', 'Users', '\\', 'someone', '\\', 'notes.txt'].join('');
+const userDirPathHits = scanPaths([userDirName]);
+check(
+  'secret: file name carrying a user directory path is hit and masked',
+  userDirPathHits.some((hit) => hit.rule === 'profile-path') &&
+    !maskPath(userDirName, userDirPathHits).includes('someone'),
+  JSON.stringify(userDirPathHits)
+);
+
+const commitHits = scanCommitMetadata(
+  {
+    sha: 'a'.repeat(40),
+    authorName: 'zhangsan-dev',
+    authorEmail: cat(['138', '0013', '8000'].join(''), '@example.com'),
+    committerName: 'Winds Bot',
+    committerEmail: noreplyAddress,
+    message: `feat: add ${runtimeToken()}\n\nbody`,
+  },
+  { identities: ['zhangsan-dev'] }
+);
+check(
+  'secret: commit metadata scans message, author and committer fields',
+  commitHits.some((hit) => hit.field === 'message' && hit.rule === 'github-token' && hit.line === 1) &&
+    commitHits.some((hit) => hit.field === 'author-name' && hit.rule === 'identity-literal') &&
+    commitHits.some((hit) => hit.field === 'author-email' && hit.rule === 'phone-cn') &&
+    commitHits.every((hit) => hit.sha === 'a'.repeat(40) && hit.sample.endsWith('字符')),
+  JSON.stringify(commitHits)
+);
+const cleanCommit = {
+  sha: 'b'.repeat(40),
+  authorName: 'Winds Bot',
+  authorEmail: noreplyAddress,
+  committerName: 'Winds Bot',
+  committerEmail: noreplyAddress,
+  message: 'feat: add a scanner',
+};
+check('secret: clean commit metadata has no hit', scanCommitMetadata(cleanCommit).length === 0);
+const parsedCommits = parseCommitLog(
+  `${[
+    ['a'.repeat(40), 'Zhang San', privateAddress, 'Winds Bot', noreplyAddress, 'subject\n\nbody'].join('\x1f'),
+    ['b'.repeat(40), 'Bot', noreplyAddress, 'Bot', noreplyAddress, 'second'].join('\x1f'),
+  ].join('\0')}\0`
+);
+check(
+  'secret: git log records parse into sha, identities and full message',
+  parsedCommits.length === 2 &&
+    parsedCommits[0].sha === 'a'.repeat(40) &&
+    parsedCommits[0].authorName === 'Zhang San' &&
+    parsedCommits[0].authorEmail === privateAddress &&
+    parsedCommits[0].committerName === 'Winds Bot' &&
+    parsedCommits[0].committerEmail === noreplyAddress &&
+    parsedCommits[0].message === 'subject\n\nbody' &&
+    parsedCommits[1].message === 'second',
+  JSON.stringify(parsedCommits)
+);
+
+const extraParsed = parseExtraIdentities(`old-address@example.com\r\n\nlegacy-handle, 12345678; `);
+const extendedIdentities = identityValues({
+  extra: '12345678+legacy@example.com\nlegacy-handle',
+});
+check(
+  'secret: extra identity literals parse from env or file text and stay exact',
+  extraParsed.join() === 'old-address@example.com,legacy-handle,12345678' &&
+    extendedIdentities.includes('12345678+legacy@example.com') &&
+    extendedIdentities.includes('legacy-handle') &&
+    !extendedIdentities.includes('legacy') &&
+    !extendedIdentities.includes('12345678') &&
+    identityValues({ extra: 'root\nab' }).length === 0,
+  JSON.stringify({ extraParsed, extendedIdentities })
+);
+
+const pngChunk = (type, data = Buffer.alloc(0)) => {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  return Buffer.concat([length, Buffer.from(type, 'latin1'), data, Buffer.alloc(4)]);
+};
+const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const pngWith = (...types) =>
+  Buffer.concat([
+    pngSignature,
+    pngChunk('IHDR'),
+    ...types.map((type) => pngChunk(type, Buffer.from('payload'))),
+    pngChunk('IDAT'),
+    pngChunk('IEND'),
+  ]);
+check(
+  'png: clean PNG and non-PNG buffers report no metadata chunk',
+  pngMetadataChunks(pngWith()).length === 0 && pngMetadataChunks(Buffer.from('not a png')).length === 0
+);
+check(
+  'png: tEXt, iTXt, zTXt and eXIf chunks are each detected',
+  ['tEXt', 'iTXt', 'zTXt', 'eXIf'].every((type) => pngMetadataChunks(pngWith(type)).join() === type) &&
+    pngMetadataChunks(pngWith('eXIf', 'tEXt', 'eXIf', 'iTXt')).join() === 'eXIf,tEXt,iTXt',
+  JSON.stringify(pngMetadataChunks(pngWith('eXIf', 'tEXt', 'eXIf', 'iTXt')))
 );
 
 // Lines a commit range added: the input of `secret-scan --diff`.

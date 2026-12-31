@@ -5,6 +5,8 @@
 
 export const TYPES = Object.freeze(['feat', 'fix', 'docs', 'refactor', 'test', 'chore', 'perf']);
 
+const NOREPLY_DOMAIN = '@users.noreply.github.com';
+
 // type(scope)!: subject — the scope and the breaking marker are both optional.
 const SUBJECT_RE = /^([A-Za-z][A-Za-z0-9-]*)(\(([^()]*)\))?(!)?: (.*)$/;
 
@@ -69,4 +71,39 @@ export function validateCommitMessage(text) {
     violations.push({ rule: 'breaking', message: '存在 BREAKING CHANGE: 页脚但首行未加 !' });
   }
   return violations;
+}
+
+/** True only for GitHub noreply addresses (`<anything>@users.noreply.github.com`). */
+export function isNoreplyEmail(email) {
+  const value = String(email ?? '').trim().toLowerCase();
+  return value.length > NOREPLY_DOMAIN.length && value.endsWith(NOREPLY_DOMAIN);
+}
+
+/** Distinct non-empty addresses that are not GitHub noreply ones. */
+export function nonNoreplyEmails(emails) {
+  return [
+    ...new Set(
+      emails
+        .map((email) => String(email ?? '').trim())
+        .filter((email) => email.length > 0 && !isNoreplyEmail(email))
+    ),
+  ];
+}
+
+/** Extract the address from a git identity string such as `Name <a@b.c> 123 +0800`. */
+export function extractEmail(identity) {
+  const match = /<([^<>]+)>/.exec(String(identity ?? ''));
+  return match ? match[1].trim() : '';
+}
+
+/**
+ * Warning text for non-noreply author addresses, or null when all are fine.
+ * Never includes the addresses themselves so the warning can appear in logs.
+ * @param {string[]} emails author addresses of the checked commits
+ * @returns {string|null}
+ */
+export function authorEmailWarning(emails) {
+  const offenders = nonNoreplyEmails(emails);
+  if (offenders.length === 0) return null;
+  return `${offenders.length} 个作者邮箱不是 GitHub noreply 地址（仅警告不拦截，建议配置 <id>+<用户名>@users.noreply.github.com）。`;
 }

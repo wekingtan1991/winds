@@ -69,7 +69,12 @@ function commitMsg(messageFile) {
   if (!messageFile) fail(USAGE);
   // A merge commit carries a generated message that does not follow the convention.
   if (exists('MERGE_HEAD')) return 0;
-  return run('node', [script('commit-lint.mjs'), messageFile]);
+  let code = run('node', [script('commit-lint.mjs'), messageFile]);
+  // The message is committed metadata too: scan it for tokens and identity
+  // values before it becomes history. Author email is only a warning, handled
+  // by commit-lint above.
+  if (run('node', [script('secret-scan.mjs'), messageFile])) code = code || 1;
+  return code;
 }
 
 function preCommit() {
