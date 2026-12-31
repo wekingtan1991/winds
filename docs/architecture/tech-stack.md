@@ -20,7 +20,7 @@
 - 工程胶水不引入 pnpm 或 `node_modules`，脚本只用 Node 内置模块。
 - 新增依赖属于需要用户逐项拍板的事项。
 - 季度审查记录：上次审查——尚未审查（GPUI 依赖 2026-12-23 接入，首次审查窗口为 2027-03）；审查完成后原位更新本条并附结论指针。
-- 已接入依赖清单（季度审查盘点对象）：工具 `cargo-nextest`（版本锁在 `ci.yml`）；CI 使用的 GitHub Actions（固定到完整 commit SHA，规则见 `.github/AGENTS.md`）；dev-dependency `tempfile`（`winds-core`，FS 测试临时目录）与 `futures-lite`（`winds-app`，异步测试驱动，见 ADR-0007）；`thiserror`（`winds-core` 与 `winds-app` 的领域错误枚举，见[编码规范](../coding-standards.md)的「错误处理」）；`gpui`、`gpui-kit` 与 `serde_json`（均在 `src-gpui`）。版本以各 `Cargo.toml` 的精确锁版与各 workflow 的 SHA 注释为准，本页不复制版本号。
+- 已接入依赖清单（季度审查盘点对象）：工具 `cargo-nextest`（版本锁在 `ci.yml`）；CI 使用的 GitHub Actions（固定到完整 commit SHA，规则见 `.github/AGENTS.md`）；dev-dependency `tempfile`（`winds-core`，FS 测试临时目录）与 `futures-lite`（`winds-app`，异步测试驱动，见 ADR-0007）；`thiserror`（`winds-core` 与 `winds-app` 的领域错误枚举，见[编码规范](../coding-standards.md)的「错误处理」）；`windows`（`src-gpui` 的 Windows 平台调用绑定，0.x 精确锁版，无 Windows 目标的编译依赖）、`gpui`、`gpui-kit` 与 `serde_json`（均在 `src-gpui`）。版本以各 `Cargo.toml` 的精确锁版与各 workflow 的 SHA 注释为准，本页不复制版本号。
 
 ## 参考
 

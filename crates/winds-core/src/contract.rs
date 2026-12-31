@@ -184,7 +184,7 @@ pub enum PlaceholderState {
 /// Single file or directory display name.
 ///
 /// Separators and traversal segments are rejected so a name can never become a path.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntryName(String);
 
 impl EntryName {

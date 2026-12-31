@@ -26,7 +26,7 @@
 | quickLook | `scenario_case_quick_look_previews_text_and_markdown` | 无 | `WND-67` | 未实现 |
 | properties→openEntry | `scenario_case_properties_open_entry_resolves_alt_enter` | 无 | `WND-71` | 未实现 |
 | settings | `scenario_case_settings_change_persists_and_applies` | 无 | `WND-72` | 未实现 |
-| watch | `scenario_case_watch_merges_events_and_unregisters_on_leave` | 无 | `WND-38` | 未实现 |
+| watch | `scenario_case_watch_merges_events_and_unregisters_on_leave` | 无 | `WND-38` | 已实现 |
 | refresh | `scenario_case_refresh_updates_snapshot_preserving_entry_ids` | 无 | `WND-31, WND-38` | 已实现 |
 | notifications | `scenario_case_notifications_report_progress_and_cancel` | 无 | `WND-59` | 已实现 |
 | update | `scenario_case_update_rejects_tampered_package` | 无 | `WND-78` | 尚未实现 |
@@ -56,4 +56,4 @@
 
 ## 当前状态
 
-22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee`、`refresh`、`scroll`、`rename`、`createFolder`、`notifications`、`conflict` 与 `contextMenu` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；当前探针支持 `frame-timing`、`product-window` 与 `behavior` 步骤，各场景的探针步骤文件随对应界面落地后登记，`contextMenu` 的步骤文件已登记为 `tools/winds-probe/steps/context-menu.json`，`rename` 与 `createFolder` 的步骤文件已登记为 `tools/winds-probe/steps/entry-edit.json`。
+22 个场景的测试名已全部登记为验收分母，其中 `keyboard`、`marquee`、`refresh`、`scroll`、`rename`、`createFolder`、`watch`、`notifications`、`conflict` 与 `contextMenu` 的纯 Rust 测试已实现，其余状态仍为未实现，`update` 标注尚未实现；当前探针支持 `frame-timing`、`product-window` 与 `behavior` 步骤，各场景的探针步骤文件随对应界面落地后登记，`contextMenu` 的步骤文件已登记为 `tools/winds-probe/steps/context-menu.json`，`rename` 与 `createFolder` 的步骤文件已登记为 `tools/winds-probe/steps/entry-edit.json`。

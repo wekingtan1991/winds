@@ -15,6 +15,7 @@ use winds_app::ports::directory::{DirectoryError, DirectoryPort, PageObservation
 use winds_core::contract::{DirTarget, DirectoryEnumerator, PageRequest, PageResponse};
 use winds_core::listing::ListingEngine;
 use winds_core::paths::AddressLocation;
+use winds_core::watch::{DirectoryWatch, WatchError, WatchSink};
 
 /// Directory port backed by a shared [`ListingEngine`].
 pub struct EngineDirectoryPort {
@@ -22,17 +23,37 @@ pub struct EngineDirectoryPort {
     home: PathBuf,
     executor: BackgroundExecutor,
     last_page: Arc<Mutex<Option<PageObservation>>>,
+    watch: Option<Arc<DirectoryWatch>>,
 }
 
 impl EngineDirectoryPort {
     /// Creates a port that runs enumeration work on `executor` and expands
     /// `~` to `home`.
+    ///
+    /// Without a watch coordinator the port reports watching as unavailable.
     pub fn new(engine: Arc<ListingEngine>, home: PathBuf, executor: BackgroundExecutor) -> Self {
         Self {
             engine,
             home,
             executor,
             last_page: Arc::new(Mutex::new(None)),
+            watch: None,
+        }
+    }
+
+    /// Creates a port that also routes watch declarations to `watch`.
+    pub fn with_watch(
+        engine: Arc<ListingEngine>,
+        home: PathBuf,
+        executor: BackgroundExecutor,
+        watch: Arc<DirectoryWatch>,
+    ) -> Self {
+        Self {
+            engine,
+            home,
+            executor,
+            last_page: Arc::new(Mutex::new(None)),
+            watch: Some(watch),
         }
     }
 }
@@ -95,5 +116,22 @@ impl DirectoryPort for EngineDirectoryPort {
             .last_page
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn watch_directory(
+        &self,
+        target: &DirTarget,
+        sink: Arc<dyn WatchSink>,
+    ) -> Result<(), DirectoryError> {
+        let Some(watch) = &self.watch else {
+            return Err(DirectoryError::Watch(WatchError::Unavailable));
+        };
+        watch.declare(target, sink).map_err(DirectoryError::Watch)
+    }
+
+    fn unwatch_directory(&self, target: &DirTarget) {
+        if let Some(watch) = &self.watch {
+            watch.release(target);
+        }
     }
 }

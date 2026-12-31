@@ -8,6 +8,7 @@ pub mod listing;
 pub mod operations;
 pub mod paths;
 pub mod undo;
+pub mod watch;
 
 /// Maximum number of entries returned by one page.
 pub const MAX_PAGE_SIZE: usize = 500;

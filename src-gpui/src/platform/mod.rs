@@ -2,4 +2,5 @@
 
 pub mod data;
 pub mod instance;
+pub mod watch;
 pub mod windows;

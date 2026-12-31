@@ -14,6 +14,7 @@ use winds_app::usecases::directory_navigation::DirectoryNavigation;
 use winds_app::usecases::entry_ops::EntryOperations;
 use winds_core::listing::ListingEngine;
 use winds_core::paths::AddressLocation;
+use winds_core::watch::{DEFAULT_DEBOUNCE, DirectoryWatch};
 
 use crate::directory_port::EngineDirectoryPort;
 use crate::frontend::i18n::{Catalogs, SOURCE_LOCALE};
@@ -226,6 +227,11 @@ pub fn run_product(args: &[String]) -> i32 {
         }
     };
     let focus = parsed.active || test_id.is_none();
+    let watch = Arc::new(DirectoryWatch::new(
+        Arc::clone(&engine),
+        crate::platform::watch::default_backend(),
+        DEFAULT_DEBOUNCE,
+    ));
     let code = run_window(WindowRuntime {
         palette,
         catalogs,
@@ -233,6 +239,7 @@ pub fn run_product(args: &[String]) -> i32 {
         engine,
         home,
         location,
+        watch,
         exit_after: parsed.exit_after,
         actions,
         capture: WindowCapture {
@@ -283,6 +290,7 @@ struct WindowRuntime {
     engine: Arc<ListingEngine>,
     home: PathBuf,
     location: AddressLocation,
+    watch: Arc<DirectoryWatch>,
     exit_after: Option<Duration>,
     actions: Option<Vec<TestAction>>,
     capture: WindowCapture,
@@ -297,6 +305,7 @@ fn run_window(runtime: WindowRuntime) -> i32 {
         engine,
         home,
         location,
+        watch,
         exit_after,
         actions,
         capture,
@@ -325,10 +334,11 @@ fn run_window(runtime: WindowRuntime) -> i32 {
             ..WindowOptions::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
-            let port = EngineDirectoryPort::new(
+            let port = EngineDirectoryPort::with_watch(
                 Arc::clone(&engine),
                 home.clone(),
                 cx.background_executor().clone(),
+                Arc::clone(&watch),
             );
             let navigation = Rc::new(DirectoryNavigation::new(port));
             navigation.navigate(location.target().clone());
