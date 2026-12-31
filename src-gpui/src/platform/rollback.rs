@@ -4,19 +4,17 @@
 //! target pre-check (ADR-0004). The capability interface lives in
 //! `winds-core` and the Windows API implementation lives here (ADR-0009).
 
+use std::sync::Arc;
+
 use winds_core::undo::NoReplaceRename;
 
-/// Returns the host rollback rename capability to inject into `UndoContext`.
-///
-/// The export is kept available so the host can inject it when assembling the
-/// undo context; until then it has no in-binary caller.
-#[allow(dead_code)]
-pub fn no_replace_renamer() -> &'static dyn NoReplaceRename {
+/// Returns the host rollback rename capability to inject into the undo
+/// rollback context (ADR-0009).
+pub fn no_replace_renamer() -> Arc<dyn NoReplaceRename> {
     imp::renamer()
 }
 
 #[cfg(windows)]
-#[allow(dead_code)]
 mod imp {
     use std::ffi::c_void;
     use std::fs;
@@ -24,6 +22,7 @@ mod imp {
     use std::mem::{offset_of, size_of};
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
+    use std::sync::Arc;
 
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_NOT_SAME_DEVICE, HANDLE,
@@ -37,8 +36,8 @@ mod imp {
     use winds_core::paths::extended_io_path;
     use winds_core::undo::NoReplaceRename;
 
-    pub(super) fn renamer() -> &'static dyn NoReplaceRename {
-        &WindowsNoReplaceRename
+    pub(super) fn renamer() -> Arc<dyn NoReplaceRename> {
+        Arc::new(WindowsNoReplaceRename)
     }
 
     struct WindowsNoReplaceRename;
@@ -236,15 +235,15 @@ mod imp {
 }
 
 #[cfg(not(windows))]
-#[allow(dead_code)]
 mod imp {
     use std::io;
     use std::path::Path;
+    use std::sync::Arc;
 
     use winds_core::undo::NoReplaceRename;
 
-    pub(super) fn renamer() -> &'static dyn NoReplaceRename {
-        &UnavailableNoReplaceRename
+    pub(super) fn renamer() -> Arc<dyn NoReplaceRename> {
+        Arc::new(UnavailableNoReplaceRename)
     }
 
     struct UnavailableNoReplaceRename;

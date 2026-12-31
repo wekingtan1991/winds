@@ -26,6 +26,7 @@ actions!(
         MenuNewFolder,
         MenuNewFile,
         MenuRefresh,
+        MenuUndoEntry,
     ]
 );
 
@@ -36,7 +37,7 @@ pub enum MenuCommand {
     OpenEntry,
     /// Rename the selected entry (handler lands with the inline editor).
     RenameEntry,
-    /// Delete the selected entry (handler lands with the delete ticket).
+    /// Delete the selected entry through the medium policy (WND-141).
     DeleteEntry,
     /// Create a folder in the current directory.
     NewFolder,
@@ -44,6 +45,8 @@ pub enum MenuCommand {
     NewFile,
     /// Refresh the current directory.
     Refresh,
+    /// Roll back the newest undoable operation of this window (WND-141).
+    UndoEntry,
 }
 
 impl MenuCommand {
@@ -56,6 +59,7 @@ impl MenuCommand {
             Self::NewFolder => "menu.new_folder",
             Self::NewFile => "menu.new_file",
             Self::Refresh => "menu.refresh",
+            Self::UndoEntry => "menu.undo",
         }
     }
 
@@ -68,6 +72,7 @@ impl MenuCommand {
             Self::NewFolder => "newFolder",
             Self::NewFile => "newFile",
             Self::Refresh => "refresh",
+            Self::UndoEntry => "undo",
         }
     }
 
@@ -79,6 +84,7 @@ impl MenuCommand {
             Self::NewFolder => Box::new(MenuNewFolder),
             Self::NewFile => Box::new(MenuNewFile),
             Self::Refresh => Box::new(MenuRefresh),
+            Self::UndoEntry => Box::new(MenuUndoEntry),
         }
     }
 }
@@ -86,6 +92,7 @@ impl MenuCommand {
 /// The content of one context menu, derived from the selection state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextMenuPlan {
+    /// Commands the menu offers, in display order.
     pub commands: Vec<MenuCommand>,
 }
 
@@ -99,6 +106,7 @@ impl ContextMenuPlan {
                     MenuCommand::OpenEntry,
                     MenuCommand::RenameEntry,
                     MenuCommand::DeleteEntry,
+                    MenuCommand::UndoEntry,
                 ],
             }
         } else {
@@ -107,6 +115,7 @@ impl ContextMenuPlan {
                     MenuCommand::NewFolder,
                     MenuCommand::NewFile,
                     MenuCommand::Refresh,
+                    MenuCommand::UndoEntry,
                 ],
             }
         }

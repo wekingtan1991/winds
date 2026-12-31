@@ -1,6 +1,11 @@
 //! Headless strong-confirm tests (WND-138): the permanent-delete gate
 //! opens with focus on cancel, blocks background keys while modal, keeps
 //! Tab inside, and returns allow only from the danger button.
+//!
+//! The fixture injects a removable medium (WND-141): the plain delete of
+//! such an entry is refused by the medium policy and raises the gate, which
+//! is exactly the WND-138 flow. A fixed-medium entry recycles directly
+//! without a gate and is covered by the delete/undo wiring tests.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,9 +16,14 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, TestAppContext, Window, WindowHandle, px, size};
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
 use winds_core::listing::ListingEngine;
+use winds_core::operations::MediaKind;
+use winds_core::undo::ConflictNameTemplate;
 
 use crate::directory_port::EngineDirectoryPort;
-use crate::operations_port::EngineOperationsPort;
+use crate::operations_port::{
+    EngineOperationsPort, OperationCapabilities, PurgeOnlySink, StaticMediaProbe,
+    no_recycle_restore,
+};
 
 use super::super::i18n::{Catalogs, SOURCE_LOCALE};
 use super::super::menus;
@@ -145,8 +155,20 @@ fn setup(cx: &mut TestAppContext, files: &[&str]) -> Fixture {
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(target);
 
-    let operations_port =
-        EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor.clone());
+    let operations_port = EngineOperationsPort::with_capabilities(
+        Arc::clone(&engine),
+        cx.background_executor.clone(),
+        OperationCapabilities {
+            // Every entry classifies as removable, so a plain delete is
+            // refused as irreversible and raises the gate under test; the
+            // purge sink executes the confirmed deletion.
+            media: Some(Arc::new(StaticMediaProbe(MediaKind::Removable))),
+            recycle_sink: Some(Arc::new(PurgeOnlySink)),
+            recycle_restore: no_recycle_restore(),
+            conflict_names: ConflictNameTemplate::new(""),
+            no_replace_rename: None,
+        },
+    );
     let palette = load_palette().expect("theme.json should be readable");
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);
@@ -347,23 +369,35 @@ fn escape_and_cancel_return_deny(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn danger_button_returns_allow_and_keeps_the_selection(cx: &mut TestAppContext) {
+fn danger_allow_executes_the_confirmed_permanent_delete(cx: &mut TestAppContext) {
     let fixture = setup(cx, &["a.txt", "b.txt"]);
-    open_gate_on_first_row(cx, &fixture);
+    let name = open_gate_on_first_row(cx, &fixture);
 
     fixture.click_center(cx, "confirm-danger");
     fixture.settle(cx);
     let state = fixture.confirm_state(cx);
     assert!(!state["open"].as_bool().expect("open is a bool"));
     assert_eq!(state["lastDecision"], "allow");
-    assert_eq!(
-        fixture.probe(cx)["selection"]["rows"]
-            .as_array()
-            .expect("rows is an array")
-            .len(),
-        1,
-        "the gate records the decision only; deletion wiring lands later"
+    // The allow decision executes the pending deletion: the entry leaves
+    // the disk without an undoable transaction, and the reload reflects it.
+    assert!(
+        !fixture.root.join(&name).exists(),
+        "the confirmed entry is permanently deleted"
     );
+    let probe = fixture.probe(cx);
+    assert_eq!(probe["delete"]["last"], "permanent");
+    assert_eq!(probe["undo"]["depth"], 0, "a permanent delete never undoes");
+    let names = probe["listWindow"]["names"]
+        .as_array()
+        .expect("names is an array")
+        .iter()
+        .map(|value| value.as_str().expect("a name is a string"))
+        .collect::<Vec<_>>();
+    assert!(
+        !names.contains(&name.as_str()),
+        "the reload shows the deletion"
+    );
+    assert!(names.contains(&"b.txt"), "the untouched entry stays");
 }
 
 #[gpui_kit::test]

@@ -2,6 +2,7 @@
 
 pub mod data;
 pub mod instance;
+pub mod recycle;
 pub mod rollback;
 pub mod watch;
 pub mod windows;

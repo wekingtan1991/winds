@@ -160,8 +160,9 @@ pub enum MediaKind {
 /// An error from [`MediaProbe::classify`] is treated as
 /// [`MediaKind::Unknown`] by the engine, which routes the entry through the
 /// irreversible confirmation path; the conservative default never guesses a
-/// fixed medium.
-pub trait MediaProbe {
+/// fixed medium. The host schedules engine calls on a background executor
+/// (ADR-0007), so the probe object must be transferable across threads.
+pub trait MediaProbe: Send + Sync {
     /// Classifies the medium that backs `path`.
     fn classify(&self, path: &Path) -> Result<MediaKind, PathsError>;
 }
@@ -171,8 +172,10 @@ pub trait MediaProbe {
 ///
 /// Tokens returned by [`RecycleBinSink::recycle`] are opaque handles handed
 /// back to [`crate::undo::RecycleBin::restore`] during undo rollback; the
-/// pair of capabilities must agree on them.
-pub trait RecycleBinSink {
+/// pair of capabilities must agree on them. The host schedules engine calls
+/// on a background executor (ADR-0007), so the sink object must be
+/// transferable across threads.
+pub trait RecycleBinSink: Send + Sync {
     /// Moves the entry at `path` into the recycle bin, returning its token.
     fn recycle(&self, path: &Path) -> Result<RecycleEntry, io::Error>;
     /// Deletes the entry at `path` permanently without recycling it.

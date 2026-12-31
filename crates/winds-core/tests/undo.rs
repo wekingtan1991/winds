@@ -1191,3 +1191,46 @@ fn undo_types_debug_output_excludes_paths() {
         "outcome Debug leaks an internal error: {outcome_debug}"
     );
 }
+
+#[test]
+fn pop_undo_takes_the_newest_transaction_without_rolling_it_back() {
+    let bin_dir = tempdir().expect("create bin fixture");
+    let bin = TempRecycleBin::new(bin_dir.path());
+
+    let mut scope = UndoScope::new();
+    let oldest = Transaction::complete(
+        UndoOperation::Rename,
+        vec![UndoStep::renamed(
+            test_id(71),
+            bin_dir.path().join("from.txt"),
+            bin_dir.path().join("to.txt"),
+        )],
+    );
+    let newest = Transaction::complete(
+        UndoOperation::CreateFile,
+        vec![UndoStep::created_file(
+            test_id(72),
+            bin_dir.path().join("new.txt"),
+        )],
+    );
+    scope.push(oldest.clone());
+    scope.push(newest.clone());
+
+    // Popping hands the newest transaction to the caller and leaves nothing
+    // newer on the stack: a subsequent undo would roll back the oldest one.
+    assert_eq!(scope.pop_undo(), Some(newest.clone()));
+    assert_eq!(scope.depth(), 1);
+    assert_eq!(scope.pop_undo(), Some(oldest));
+    assert_eq!(scope.depth(), 0);
+    assert_eq!(scope.pop_undo(), None);
+
+    // An empty scope yields no rollback through the plain undo path either.
+    let template = locale_template("zh-CN");
+    assert!(scope.undo(&context(&bin, &template)).is_none());
+
+    // Pushing the popped transaction back restores it as the newest step.
+    scope.push(newest.clone());
+    assert_eq!(scope.depth(), 1);
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
+    assert_eq!(outcome.operation(), UndoOperation::CreateFile);
+}

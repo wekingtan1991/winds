@@ -306,6 +306,18 @@ impl UndoScope {
         Some(outcome)
     }
 
+    /// Removes the newest transaction from the stack without rolling it back.
+    ///
+    /// The rollback itself is blocking filesystem IO, so the host hands the
+    /// popped transaction to a port that schedules the rollback on a
+    /// background executor (ADR-0007). A transaction returned here stays the
+    /// caller's responsibility: pushing it back restores the stack in its
+    /// original position (newest), which is how the use case puts it back when
+    /// the rollback could not be scheduled.
+    pub fn pop_undo(&mut self) -> Option<Transaction> {
+        self.transactions.pop_back()
+    }
+
     fn reject_transaction(&mut self, transaction: Transaction) -> RecordOutcome {
         if let Some(staging) = &mut self.staging {
             staging.release(&transaction);
@@ -318,6 +330,15 @@ impl Default for UndoScope {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Rolls `transaction` back without an owning scope.
+///
+/// The host schedules this rollback on a background executor (ADR-0007) after
+/// the use case popped the transaction with [`UndoScope::pop_undo`]; the
+/// outcome matches what [`UndoScope::undo`] would have produced.
+pub fn roll_back_transaction(transaction: &Transaction, context: &UndoContext<'_>) -> UndoOutcome {
+    roll_back(transaction, context)
 }
 
 fn roll_back(transaction: &Transaction, context: &UndoContext<'_>) -> UndoOutcome {
