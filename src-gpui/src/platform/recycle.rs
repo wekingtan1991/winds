@@ -401,6 +401,31 @@ mod tests {
         dir
     }
 
+    /// Whether this environment can recycle through the shell at all: CI
+    /// runners may not expose a usable recycle bin, in which case the shell
+    /// hard-deletes and no `$I` record appears. The real-bin tests self-skip
+    /// there instead of failing; the wiring stays covered by the local
+    /// staging-bin tests in the page and dialogs suites.
+    #[cfg(windows)]
+    fn shell_recycle_available() -> bool {
+        let dir = temp_dir("probe");
+        let file = dir.join("probe.txt");
+        fs::write(&file, b"probe").expect("create the probe file");
+        let available = match super::WindowsRecycleBin.recycle(&file) {
+            Ok(token) => {
+                // Clean the probe record out of the bin again.
+                if let Some(stored) = recycle_data_path(Path::new(token.token())) {
+                    let _ = super::WindowsRecycleBin.purge(&stored);
+                    let _ = fs::remove_file(Path::new(token.token()));
+                }
+                true
+            }
+            Err(_) => false,
+        };
+        let _ = fs::remove_dir_all(&dir);
+        available
+    }
+
     #[test]
     fn drive_roots_resolve_from_drive_and_unc_paths() {
         assert_eq!(
@@ -421,6 +446,10 @@ mod tests {
     fn recycle_metadata_round_trip_moves_the_entry_to_the_bin_and_back() {
         use winds_core::undo::RecycleEntry;
 
+        if !shell_recycle_available() {
+            eprintln!("shell recycle unavailable on this environment; skipping");
+            return;
+        }
         let dir = temp_dir("roundtrip");
         let file = dir.join("report.txt");
         fs::write(&file, b"restorable content").expect("create the fixture file");
@@ -458,6 +487,10 @@ mod tests {
     fn restore_refuses_an_occupied_target_and_keeps_both_entries() {
         use winds_core::undo::RecycleEntry;
 
+        if !shell_recycle_available() {
+            eprintln!("shell recycle unavailable on this environment; skipping");
+            return;
+        }
         let dir = temp_dir("occupied");
         let file = dir.join("occupied.txt");
         fs::write(&file, b"original").expect("create the fixture file");

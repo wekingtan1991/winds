@@ -3,6 +3,7 @@
 //! strong confirm behind Shift+Delete, and undo rolls the newest
 //! transaction back through the real recycle capability.
 
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -205,15 +206,96 @@ fn removable_caps() -> OperationCapabilities {
     }
 }
 
-/// A fixed medium with the real Windows recycle capability: plain deletes
-/// recycle and undo restores through the same object (ADR-0009).
-#[cfg(windows)]
-fn fixed_recycle_caps(catalogs: &Catalogs) -> OperationCapabilities {
-    let recycle = Arc::new(crate::platform::recycle::WindowsRecycleBin);
+/// A fixed medium backed by a local staging bin instead of the shell recycle
+/// bin: plain deletes move entries into the bin folder and undo restores them
+/// through the same object, independent of whether the host shell can recycle
+/// (CI runners may not have a usable recycle bin; the real shell path keeps its
+/// own availability-guarded coverage in `platform/recycle.rs`).
+struct StageBin {
+    bin: std::path::PathBuf,
+}
+
+impl StageBin {
+    fn new(label: &str) -> Self {
+        let bin = std::env::temp_dir().join(format!(
+            "winds-wnd141-stagebin-{}-{:?}-{label}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&bin);
+        std::fs::create_dir_all(&bin).expect("create staging bin directory");
+        Self { bin }
+    }
+}
+
+impl RecycleBinSink for StageBin {
+    fn recycle(&self, path: &Path) -> Result<winds_core::undo::RecycleEntry, std::io::Error> {
+        let stored = self.bin.join(path.file_name().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a relative entry is expected",
+            )
+        })?);
+        std::fs::rename(path, &stored)?;
+        Ok(winds_core::undo::RecycleEntry::new(
+            stored.to_string_lossy().as_ref(),
+        ))
+    }
+
+    fn purge(&self, path: &Path) -> Result<(), std::io::Error> {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path),
+            Ok(_) => std::fs::remove_file(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl winds_core::undo::RecycleBin for StageBin {
+    fn restore(
+        &self,
+        entry: &winds_core::undo::RecycleEntry,
+        target: &Path,
+    ) -> Result<(), winds_core::undo::UndoError> {
+        let stored = std::path::PathBuf::from(entry.token());
+        if std::fs::symlink_metadata(&stored).is_err() {
+            return Err(winds_core::undo::UndoError::EntryUnavailable {
+                context: winds_core::diagnostics::DiagnosticContext::with_path(
+                    "restore_staged_entry",
+                    &stored,
+                ),
+            });
+        }
+        if std::fs::symlink_metadata(target).is_ok() {
+            return Err(winds_core::undo::UndoError::Conflict {
+                context: winds_core::diagnostics::DiagnosticContext::with_path(
+                    "restore_staged_entry",
+                    target,
+                ),
+            });
+        }
+        std::fs::rename(&stored, target).map_err(|source| {
+            winds_core::undo::UndoError::RollbackFailed {
+                context: winds_core::diagnostics::DiagnosticContext::with_path(
+                    "restore_staged_entry",
+                    target,
+                ),
+                source,
+            }
+        })
+    }
+}
+
+fn fixed_recycle_caps(catalogs: &Catalogs, bin: &StageBin) -> OperationCapabilities {
     OperationCapabilities {
         media: Some(Arc::new(StaticMediaProbe(MediaKind::Fixed))),
-        recycle_sink: Some(Arc::clone(&recycle) as Arc<dyn RecycleBinSink>),
-        recycle_restore: recycle,
+        recycle_sink: Some(Arc::new(StageBin {
+            bin: bin.bin.clone(),
+        })),
+        recycle_restore: Arc::new(StageBin {
+            bin: bin.bin.clone(),
+        }),
         conflict_names: ConflictNameTemplate::new(
             catalogs.resolve("undo.conflict_recovery_name", &[]),
         ),
@@ -280,13 +362,18 @@ fn shift_delete_allow_purges_the_entry_permanently(cx: &mut TestAppContext) {
     );
 }
 
-/// The plain delete on a fixed medium recycles through the real shell
-/// recycle bin and undo restores the entry from the same bin (ADR-0004).
-#[cfg(windows)]
+/// The plain delete on a fixed medium recycles through the injected bin and
+/// undo restores the entry from the same bin (ADR-0004).
 #[gpui_kit::test]
 fn plain_delete_recycles_on_fixed_media_and_undo_restores(cx: &mut TestAppContext) {
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
-    let fixture = setup(cx, &["a.txt", "b.txt"], fixed_recycle_caps(&catalogs));
+    let stage_bin = StageBin::new("fixed-delete");
+    let fixture = setup(
+        cx,
+        &["a.txt", "b.txt"],
+        fixed_recycle_caps(&catalogs, &stage_bin),
+    );
+    let stage_dir = stage_bin.bin.clone();
     fixture.click_row(cx, 0);
     fixture.press(cx, "delete");
     fixture.settle(cx);
@@ -316,6 +403,7 @@ fn plain_delete_recycles_on_fixed_media_and_undo_restores(cx: &mut TestAppContex
         fixture.list_names(cx).contains(&"a.txt".to_owned()),
         "the reload shows the restored entry"
     );
+    let _ = std::fs::remove_dir_all(&stage_dir);
 }
 
 /// An undo with an empty scope is a calm no-op, not an error.
