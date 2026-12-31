@@ -1026,8 +1026,11 @@ impl<'a> FileOperationsEngine<'a> {
                     return Err(cancelled_error(OPERATION, &dest.absolute));
                 }
                 Err(error) => {
+                    // The failure record carries the target's own logical id:
+                    // re-resolving a vanished source could abort the whole
+                    // batch just for bookkeeping.
                     failures.push(BatchPasteFailure {
-                        source: self.batch_source_id(source)?,
+                        source: source.entry_id().clone(),
                         reason: error.message_key(),
                     });
                 }
@@ -1100,16 +1103,6 @@ impl<'a> FileOperationsEngine<'a> {
             Some(probe) => probe.classify(path).unwrap_or(MediaKind::Unknown),
             None => MediaKind::Unknown,
         }
-    }
-
-    /// Issues the logical identifier of a batch source entry.
-    fn batch_source_id(&self, source: &DirTarget) -> Result<EntryId, OperationsError> {
-        let resolved = self
-            .paths
-            .resolve_dir_target(source, PathIntent::ModifyEntry)?;
-        Ok(self
-            .paths
-            .make_entry_id(resolved.root_id(), resolved.relative())?)
     }
 
     /// [`Self::transfer`] with a collision policy, progress reporting, and
@@ -1212,103 +1205,128 @@ impl<'a> FileOperationsEngine<'a> {
                 }
             }
         }
-        let new_relative = dest
-            .relative
-            .join(to_absolute.file_name().expect("candidate has a file name"));
-        match intent {
-            PasteIntent::Copy => {
-                let steps: Vec<UndoStep> = overwrite_step.into_iter().collect();
-                if is_directory {
-                    self.copy_tree(
-                        &from_absolute,
-                        &to_absolute,
-                        observer,
-                        is_cancelled,
-                        OPERATION,
-                    )?;
-                } else {
-                    let bytes_total = fs::symlink_metadata(extended_io_path(&from_absolute))
-                        .map(|metadata| metadata.len())
-                        .unwrap_or(0);
-                    report_progress(
-                        observer,
-                        TransferProgress {
-                            entries_total: 1,
-                            entries_done: 0,
-                            bytes_total,
-                            bytes_done: 0,
-                        },
-                    );
-                    let copied = fs::copy(
-                        extended_io_path(&from_absolute),
-                        extended_io_path(&to_absolute),
-                    )
-                    .map_err(|err| copy_error(OPERATION, &to_absolute, err))?;
-                    if (is_cancelled)() {
-                        let _ = fs::remove_file(extended_io_path(&to_absolute));
-                        return Err(cancelled_error(OPERATION, &to_absolute));
-                    }
-                    report_progress(
-                        observer,
-                        TransferProgress {
-                            entries_total: 1,
-                            entries_done: 1,
-                            bytes_total,
-                            bytes_done: copied,
-                        },
-                    );
-                }
-                let entry_id = self.paths.make_entry_id(&dest.root_id, &new_relative)?;
-                // ADR-0004: the copy product itself is never undone; only a
-                // staged overwrite makes the transaction undoable, restoring
-                // the replaced occupant while the product stays.
-                let transaction = Transaction::complete(UndoOperation::Copy, steps);
-                Ok(TransferStep::Placed(TransferredEntry {
-                    entry_id,
-                    name: final_name,
-                    transaction,
-                }))
+        // A staged occupant must return to its destination when the transfer
+        // fails or is cancelled: without the compensation the replaced file
+        // would be stranded in the session area with no transaction holding
+        // its backup (ADR-0004).
+        let staged_occupant = match &overwrite_step {
+            Some(UndoStep::Overwrote { target, staged, .. }) => {
+                Some((target.clone(), staged.clone()))
             }
-            PasteIntent::Move => {
-                if is_directory {
-                    // Folder renames within one volume commit directly; a
-                    // cross-volume folder move needs a recursive rollback and
-                    // is refused until that ticket lands.
-                    fs::rename(
-                        extended_io_path(&from_absolute),
-                        extended_io_path(&to_absolute),
-                    )
-                    .map_err(|err| {
-                        if err.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) {
-                            OperationsError::FolderCrossVolume {
-                                context: DiagnosticContext::with_path(OPERATION, &to_absolute),
-                            }
-                        } else {
-                            move_error(OPERATION, &to_absolute, err)
+            _ => None,
+        };
+        let outcome: Result<TransferStep, OperationsError> = (|| {
+            let new_relative = dest
+                .relative
+                .join(to_absolute.file_name().expect("candidate has a file name"));
+            match intent {
+                PasteIntent::Copy => {
+                    let steps: Vec<UndoStep> = overwrite_step.into_iter().collect();
+                    if is_directory {
+                        self.copy_tree(
+                            &from_absolute,
+                            &to_absolute,
+                            observer,
+                            is_cancelled,
+                            OPERATION,
+                        )?;
+                    } else {
+                        let bytes_total = fs::symlink_metadata(extended_io_path(&from_absolute))
+                            .map(|metadata| metadata.len())
+                            .unwrap_or(0);
+                        report_progress(
+                            observer,
+                            TransferProgress {
+                                entries_total: 1,
+                                entries_done: 0,
+                                bytes_total,
+                                bytes_done: 0,
+                            },
+                        );
+                        let copied = fs::copy(
+                            extended_io_path(&from_absolute),
+                            extended_io_path(&to_absolute),
+                        )
+                        .map_err(|err| copy_error(OPERATION, &to_absolute, err))?;
+                        if (is_cancelled)() {
+                            let _ = fs::remove_file(extended_io_path(&to_absolute));
+                            return Err(cancelled_error(OPERATION, &to_absolute));
                         }
-                    })?;
-                } else {
-                    rename_or_transfer(&from_absolute, &to_absolute)
-                        .map_err(|err| move_error(OPERATION, &to_absolute, err))?;
+                        report_progress(
+                            observer,
+                            TransferProgress {
+                                entries_total: 1,
+                                entries_done: 1,
+                                bytes_total,
+                                bytes_done: copied,
+                            },
+                        );
+                    }
+                    let entry_id = self.paths.make_entry_id(&dest.root_id, &new_relative)?;
+                    // ADR-0004: the copy product itself is never undone; only a
+                    // staged overwrite makes the transaction undoable, restoring
+                    // the replaced occupant while the product stays.
+                    let transaction = Transaction::complete(UndoOperation::Copy, steps);
+                    Ok(TransferStep::Placed(TransferredEntry {
+                        entry_id,
+                        name: final_name,
+                        transaction,
+                    }))
                 }
-                let entry_id = self.paths.make_entry_id(&dest.root_id, &new_relative)?;
-                // Steps in application order: the staged occupant, then the
-                // moved product. The rollback walks them in reverse, so a
-                // move-with-overwrite first frees the destination (moving the
-                // product back to the source) and then restores the staged
-                // occupant into it (ADR-0004「移动加覆盖」).
-                let mut steps: Vec<UndoStep> = overwrite_step.into_iter().collect();
-                steps.push(UndoStep::moved(
-                    entry_id.clone(),
-                    from_absolute,
-                    to_absolute,
-                ));
-                let transaction = Transaction::complete(UndoOperation::Move, steps);
-                Ok(TransferStep::Placed(TransferredEntry {
-                    entry_id,
-                    name: final_name,
-                    transaction,
-                }))
+                PasteIntent::Move => {
+                    if is_directory {
+                        // Folder renames within one volume commit directly; a
+                        // cross-volume folder move needs a recursive rollback and
+                        // is refused until that ticket lands.
+                        fs::rename(
+                            extended_io_path(&from_absolute),
+                            extended_io_path(&to_absolute),
+                        )
+                        .map_err(|err| {
+                            if err.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) {
+                                OperationsError::FolderCrossVolume {
+                                    context: DiagnosticContext::with_path(OPERATION, &to_absolute),
+                                }
+                            } else {
+                                move_error(OPERATION, &to_absolute, err)
+                            }
+                        })?;
+                    } else {
+                        rename_or_transfer(&from_absolute, &to_absolute)
+                            .map_err(|err| move_error(OPERATION, &to_absolute, err))?;
+                    }
+                    let entry_id = self.paths.make_entry_id(&dest.root_id, &new_relative)?;
+                    // Steps in application order: the staged occupant, then the
+                    // moved product. The rollback walks them in reverse, so a
+                    // move-with-overwrite first frees the destination (moving the
+                    // product back to the source) and then restores the staged
+                    // occupant into it (ADR-0004「移动加覆盖」).
+                    let mut steps: Vec<UndoStep> = overwrite_step.into_iter().collect();
+                    steps.push(UndoStep::moved(
+                        entry_id.clone(),
+                        from_absolute,
+                        to_absolute,
+                    ));
+                    let transaction = Transaction::complete(UndoOperation::Move, steps);
+                    Ok(TransferStep::Placed(TransferredEntry {
+                        entry_id,
+                        name: final_name,
+                        transaction,
+                    }))
+                }
+            }
+        })();
+        match outcome {
+            Ok(step) => Ok(step),
+            Err(error) => {
+                if let Some((target, staged)) = staged_occupant
+                    && let Some(sink) = self.overwrite_stage
+                {
+                    // Best effort: a failed restore leaves the backup in the
+                    // session area instead of destroying the occupant.
+                    let _ = sink.restore(&staged, &target);
+                }
+                Err(error)
             }
         }
     }
@@ -1318,6 +1336,10 @@ impl<'a> FileOperationsEngine<'a> {
     /// capability and yields the undoable overwrite step, while a network or
     /// unknown destination deletes the occupant behind
     /// `allow_permanent_overwrite` and yields no step (ADR-0004).
+    ///
+    /// A folder occupant is refused with a conflict on every medium:
+    /// replacing a folder has merge semantics this engine does not take on,
+    /// and a silent recursive purge would destroy the whole tree.
     fn resolve_overwrite(
         &self,
         operation: &'static str,
@@ -1326,6 +1348,11 @@ impl<'a> FileOperationsEngine<'a> {
         occupant_absolute: &Path,
         allow_permanent_overwrite: bool,
     ) -> Result<Option<UndoStep>, OperationsError> {
+        let metadata = fs::symlink_metadata(extended_io_path(occupant_absolute))
+            .map_err(|_| conflict(operation, occupant_absolute))?;
+        if metadata.is_dir() {
+            return Err(conflict(operation, occupant_absolute));
+        }
         if matches!(
             self.classify_medium(&dest.absolute),
             MediaKind::Network | MediaKind::Unknown

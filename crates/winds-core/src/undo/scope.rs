@@ -350,19 +350,29 @@ impl UndoScope {
     ///
     /// The rollback itself is blocking filesystem IO, so the host hands the
     /// popped transaction to a port that schedules the rollback on a
-    /// background executor (ADR-0007). The staged backups of the popped
-    /// transaction are released here, matching what [`Self::undo`] would do,
-    /// so a popped-and-rolled-back transaction cannot leak its backups. A
-    /// transaction returned here stays the caller's responsibility: pushing
-    /// it back restores the stack in its original position (newest) but not
-    /// its staged backups, which is how the use case puts it back when the
+    /// background executor (ADR-0007). Its staged backups are kept until the
+    /// rollback reports: releasing here would destroy the occupant backups
+    /// the rollback still needs, so the use case calls
+    /// [`Self::release_staging`] once the port returned. A transaction
+    /// returned here stays the caller's responsibility: pushing it back
+    /// restores the stack in its original position (newest) with the staged
+    /// backups intact, which is how the use case puts it back when the
     /// rollback could not be scheduled.
     pub fn pop_undo(&mut self) -> Option<Transaction> {
-        let transaction = self.transactions.pop_back()?;
+        self.transactions.pop_back()
+    }
+
+    /// Releases the staged backups of `transaction` through the installed
+    /// staging slot.
+    ///
+    /// The use case calls this after a popped transaction's rollback finished
+    /// (or after it gave up on scheduling one without pushing the transaction
+    /// back), so the session area cannot leak the backups of steps that left
+    /// the stack. A repeated release is a no-op.
+    pub fn release_staging(&mut self, transaction: &Transaction) {
         if let Some(staging) = &mut self.staging {
-            staging.release(&transaction);
+            staging.release(transaction);
         }
-        Some(transaction)
     }
 
     fn reject_transaction(&mut self, transaction: Transaction) -> RecordOutcome {

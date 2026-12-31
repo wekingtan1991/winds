@@ -143,9 +143,9 @@ pub struct UndoRecord {
 pub trait OperationsPort {
     /// Transfers several entries for one batch paste, reporting merged
     /// progress snapshots and asking `decide` on every destination-name
-    /// conflict (WND-140). The conflict callback runs on the background
-    /// thread inside the engine call; the host adapter decides how to reach
-    /// the interface thread.
+    /// conflict (WND-140). The engine calls the conflict callback on the
+    /// background thread inside the engine call, so the caller's closure
+    /// owns its own marshaling to the interface thread.
     ///
     /// The returned report merges the run into one undo transaction and
     /// counts successes, skips, failures and cancelled-unprocessed entries

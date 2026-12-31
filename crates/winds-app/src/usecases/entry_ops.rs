@@ -324,21 +324,29 @@ impl<P: OperationsPort> EntryOperations<P> {
     /// Returns `None` when the stack is empty, so the caller distinguishes
     /// "nothing to undo" from a failed rollback. If the port cannot schedule
     /// the rollback, the transaction is pushed back onto the stack in its
-    /// original (newest) position and the error is reported.
+    /// original (newest) position and the error is reported. The staged
+    /// overwrite backups are released only after the port reported the
+    /// rollback finished: releasing earlier would destroy the backups the
+    /// rollback still needs (ADR-0004「覆盖暂存区」).
     pub async fn undo_entry(&self) -> Option<Result<UndoRecord, OperationsPortError>> {
         let transaction = self
             .scope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pop_undo()?;
-        let restore = transaction.clone();
-        match self.port.undo_transaction(transaction).await {
-            Ok(record) => Some(Ok(record)),
+        match self.port.undo_transaction(transaction.clone()).await {
+            Ok(record) => {
+                self.scope
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .release_staging(&transaction);
+                Some(Ok(record))
+            }
             Err(error) => {
                 self.scope
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(restore);
+                    .push(transaction);
                 Some(Err(error))
             }
         }

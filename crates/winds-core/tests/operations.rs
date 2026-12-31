@@ -1945,3 +1945,192 @@ fn an_undone_batch_move_overwrite_restores_occupants_and_discards_the_backups() 
     assert_eq!(stage.staged_count(), 0, "the backups were discarded");
     assert_eq!(scope.depth(), 0);
 }
+
+#[test]
+fn a_popped_overwrite_keeps_its_backup_until_the_rollback_reports() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    let probe = ConstantMediumProbe(MediaKind::Fixed);
+    let sink = TempRecycleSink::new(dir.path());
+    let stage = std::sync::Arc::new(TempOverwriteStage::new(dir.path()));
+    let engine = FileOperationsEngine::new(&paths)
+        .with_media_probe(&probe)
+        .with_recycle_sink(&sink)
+        .with_overwrite_stage_sink(stage.as_ref());
+    let occupant = dir.path().join("归档").join("资料.txt");
+    fs::write(&occupant, "旧内容").expect("occupant is pre-placed");
+    let source = entry_target(&paths, &root, "资料.txt");
+    let dest = entry_target(&paths, &root, "归档");
+    let run = TransferRun {
+        allow_permanent_overwrite: false,
+        observer: None,
+        is_cancelled: &|| false,
+    };
+    let placed = match engine
+        .transfer_with(
+            &source,
+            &dest,
+            PasteIntent::Copy,
+            CollisionPolicy::Replace,
+            &run,
+        )
+        .expect("the replace commits")
+    {
+        TransferStep::Placed(entry) => entry,
+        TransferStep::Skipped(_) => unreachable!("replace never skips"),
+    };
+
+    // Production undo chain (ADR-0007): the use case pops the transaction
+    // before the port rolls it back on the background executor, so the popped
+    // backup must stay staged until the rollback has reported. Releasing at
+    // pop time would delete the backup the restore still needs.
+    let template = locale_template("zh-CN");
+    let mut scope = UndoScope::new();
+    scope.set_overwrite_staging(Box::new(StageSlot(std::sync::Arc::clone(&stage))));
+    scope.push(placed.into_transaction());
+    let popped = scope.pop_undo().expect("the transaction pops");
+    assert_eq!(
+        stage.staged_count(),
+        1,
+        "the popped transaction keeps its backup staged"
+    );
+    let context = UndoContext::new(&sink, &template)
+        .with_no_replace_rename(&TempNoReplaceRename)
+        .with_overwrite_stage(stage.as_ref());
+    let outcome = winds_core::undo::roll_back_transaction(&popped, &context);
+    assert!(outcome.skipped().is_empty(), "the occupant restores");
+    assert_eq!(outcome.conflict_renames().len(), 1);
+    assert_eq!(
+        outcome.conflict_renames()[0].name.as_str(),
+        "资料 (冲突恢复).txt"
+    );
+    assert_eq!(
+        fs::read_to_string(&occupant).expect("the copy product stays"),
+        "正文内容"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("归档").join("资料 (冲突恢复).txt"))
+            .expect("the occupant comes back under the recovery name"),
+        "旧内容"
+    );
+    scope.release_staging(&popped);
+    assert_eq!(stage.staged_count(), 0, "the release leaves no backup");
+}
+
+#[test]
+fn a_folder_occupant_is_refused_on_every_medium_even_with_the_permanent_flag() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    let probe = ConstantMediumProbe(MediaKind::Fixed);
+    let sink = TempRecycleSink::new(dir.path());
+    let stage = TempOverwriteStage::new(dir.path());
+    let engine = overwrite_engine(&paths, &probe, &sink, &stage);
+    let occupant = dir.path().join("归档").join("资料.txt");
+    fs::create_dir_all(&occupant).expect("folder occupant is created");
+    fs::write(occupant.join("内部.txt"), "内部内容").expect("nested file is written");
+    let source = entry_target(&paths, &root, "资料.txt");
+    let dest = entry_target(&paths, &root, "归档");
+    let run = TransferRun {
+        allow_permanent_overwrite: false,
+        observer: None,
+        is_cancelled: &|| false,
+    };
+
+    let error = engine
+        .transfer_with(
+            &source,
+            &dest,
+            PasteIntent::Copy,
+            CollisionPolicy::Replace,
+            &run,
+        )
+        .expect_err("a folder occupant is not replaced");
+    assert!(matches!(error, OperationsError::Conflict { .. }));
+    assert_eq!(
+        fs::read_to_string(occupant.join("内部.txt")).expect("folder occupant intact"),
+        "内部内容"
+    );
+
+    // The network medium purges behind the permanent flag, so the folder
+    // refusal must hold there too: a silent recursive purge would destroy
+    // the whole tree (ADR-0004).
+    let other = tempdir().expect("temporary directory");
+    let (network_paths, network_root) = transfer_fixture(other.path());
+    let network = ConstantMediumProbe(MediaKind::Network);
+    let network_bin = TempRecycleSink::new(other.path());
+    let network_engine = FileOperationsEngine::new(&network_paths)
+        .with_media_probe(&network)
+        .with_recycle_sink(&network_bin);
+    let network_occupant = other.path().join("归档").join("资料.txt");
+    fs::create_dir_all(&network_occupant).expect("folder occupant is created");
+    fs::write(network_occupant.join("内部.txt"), "内部内容").expect("nested file is written");
+    let network_source = entry_target(&network_paths, &network_root, "资料.txt");
+    let network_dest = entry_target(&network_paths, &network_root, "归档");
+    let confirmed = TransferRun {
+        allow_permanent_overwrite: true,
+        observer: None,
+        is_cancelled: &|| false,
+    };
+
+    let error = network_engine
+        .transfer_with(
+            &network_source,
+            &network_dest,
+            PasteIntent::Copy,
+            CollisionPolicy::Replace,
+            &confirmed,
+        )
+        .expect_err("a folder occupant is never purged");
+    assert!(matches!(error, OperationsError::Conflict { .. }));
+    assert!(
+        network_bin.purged_paths().is_empty(),
+        "the folder occupant is not purged"
+    );
+    assert!(network_occupant.is_dir());
+}
+
+#[test]
+fn a_failed_transfer_compensates_the_staged_occupant_back_to_its_destination() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = transfer_fixture(dir.path());
+    let probe = ConstantMediumProbe(MediaKind::Fixed);
+    let sink = TempRecycleSink::new(dir.path());
+    let stage = TempOverwriteStage::new(dir.path());
+    let engine = overwrite_engine(&paths, &probe, &sink, &stage);
+    let occupant = dir.path().join("归档").join("资料.txt");
+    fs::write(&occupant, "旧内容").expect("occupant is pre-placed");
+    let source = entry_target(&paths, &root, "资料.txt");
+    let dest = entry_target(&paths, &root, "归档");
+
+    // Cancel fires after the single-file copy completed: the paste fails and
+    // the product is removed, so the staged occupant must be back at its
+    // destination instead of being stranded in the session area.
+    let fired = std::cell::Cell::new(false);
+    let run = TransferRun {
+        allow_permanent_overwrite: false,
+        observer: None,
+        is_cancelled: &|| {
+            if !fired.get() {
+                fired.set(true);
+                return false;
+            }
+            true
+        },
+    };
+
+    let error = engine
+        .transfer_with(
+            &source,
+            &dest,
+            PasteIntent::Copy,
+            CollisionPolicy::Replace,
+            &run,
+        )
+        .expect_err("the cancelled paste fails");
+    assert!(matches!(error, OperationsError::Cancelled { .. }));
+    assert_eq!(
+        fs::read_to_string(&occupant).expect("the occupant is compensated back"),
+        "旧内容"
+    );
+    assert_eq!(stage.staged_count(), 0, "the backup was consumed");
+}

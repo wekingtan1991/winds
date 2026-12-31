@@ -81,6 +81,22 @@ mod tests {
     }
 
     #[test]
+    fn a_transaction_at_exactly_the_entry_limit_is_admitted() {
+        let steps = (0..UNDO_STEP_ENTRY_LIMIT)
+            .map(|n| {
+                UndoStep::deleted(
+                    entry_id(n as u128 + 1),
+                    PathBuf::from("C:/data/item.txt"),
+                    RecycleEntry::new("token"),
+                )
+            })
+            .collect();
+        let transaction =
+            super::super::transaction::Transaction::complete(UndoOperation::Delete, steps);
+        assert!(StaticStepBudget.admits(&transaction));
+    }
+
+    #[test]
     fn a_transaction_over_the_byte_limit_is_refused() {
         let long_name = "n".repeat(UNDO_STEP_BYTE_LIMIT);
         let transaction = super::super::transaction::Transaction::complete(
@@ -92,5 +108,21 @@ mod tests {
             )],
         );
         assert!(!StaticStepBudget.admits(&transaction));
+    }
+
+    #[test]
+    fn a_transaction_at_exactly_the_byte_limit_is_admitted() {
+        // Overwrote holds the target path plus the staged token; the name is
+        // shortened by the token length so the estimate equals the limit.
+        let long_name = "n".repeat(UNDO_STEP_BYTE_LIMIT - "token".len());
+        let transaction = super::super::transaction::Transaction::complete(
+            UndoOperation::Delete,
+            vec![UndoStep::overwrote(
+                entry_id(1),
+                PathBuf::from(long_name),
+                StagedOverwrite::new("token"),
+            )],
+        );
+        assert!(StaticStepBudget.admits(&transaction));
     }
 }
