@@ -109,6 +109,18 @@ struct InlineEditState {
     origin: EditOrigin,
 }
 
+/// A finished create whose editor waits for the reloaded row, with the
+/// number of frames already spent looking for it.
+struct EditReady {
+    name: String,
+    origin: EditOrigin,
+    misses: u8,
+}
+
+/// Frames to wait for a created entry's row before giving up; a created entry
+/// may sit outside the loaded page window and never show in it.
+const MAX_EDIT_READY_MISSES: u8 = 3;
+
 /// Root view of the product window: address/breadcrumb region, paged list region and status bar.
 pub struct ProductPage<P: DirectoryPort> {
     palette: Palette,
@@ -155,10 +167,13 @@ pub struct ProductPage<P: DirectoryPort> {
     /// The entry is addressed by name: the create's outcome carries a
     /// path-derived id while the reloaded rows keep their snapshot-issued
     /// identifiers, so the name is the one value both sides share.
-    edit_ready: Option<(String, EditOrigin)>,
+    edit_ready: Option<EditReady>,
     /// Result of an in-flight mutation staged for the next frame's window
     /// context, where the editor state is updated.
     staged_edit: Option<(EditOrigin, Result<EntryMutation, OperationsPortError>)>,
+    /// Whether a create or rename request is still awaiting its outcome; set
+    /// synchronously so repeated submits while one is in flight are ignored.
+    edit_busy: bool,
     /// Redacted message key of the last rejected inline edit or create,
     /// shown in the status bar until the next input change.
     edit_error: Option<MessageKey>,
@@ -243,6 +258,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             inline_edit: None,
             edit_ready: None,
             staged_edit: None,
+            edit_busy: false,
             edit_error: None,
             last_edit_commit: None,
             experience: None,
@@ -496,6 +512,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.navigation.navigate(location.target().clone());
         self.address_editing = false;
         self.address_error = None;
+        self.inline_edit = None;
+        self.edit_ready = None;
+        self.staged_edit = None;
+        self.edit_busy = false;
+        self.edit_error = None;
         self.address_draft = location.display().to_owned();
         let display = location.display().to_owned();
         self.address
@@ -1158,7 +1179,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 
     /// Starts the inline rename editor on the focused or selected row.
     fn begin_inline_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.inline_edit.is_some() || self.edit_ready.is_some() || self.staged_edit.is_some() {
+        if self.inline_edit.is_some()
+            || self.edit_ready.is_some()
+            || self.staged_edit.is_some()
+            || self.edit_busy
+        {
             return;
         }
         let row = self
@@ -1179,12 +1204,18 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// Creates a new entry with the localized default name; the editor opens
     /// on its row once the reload brings it in.
     fn begin_create(&mut self, origin: EditOrigin, window: &mut Window, cx: &mut Context<Self>) {
-        if self.inline_edit.is_some() || self.edit_ready.is_some() || self.staged_edit.is_some() {
+        if self.inline_edit.is_some()
+            || self.edit_ready.is_some()
+            || self.staged_edit.is_some()
+            || self.edit_busy
+        {
             return;
         }
         let default_name = self.catalogs.resolve(origin.default_name_key(), &[]);
         let parent = self.location.target().clone();
         let ops = Rc::clone(&self.ops);
+        let epoch = self.epoch;
+        self.edit_busy = true;
         cx.spawn(async move |this, cx| {
             let result = match origin {
                 EditOrigin::NewFolder => ops.create_folder(&parent, &default_name).await,
@@ -1192,7 +1223,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 EditOrigin::Rename => unreachable!("create never runs with a rename origin"),
             };
             let _ = this.update(cx, |page, _| {
-                page.staged_edit = Some((origin, result));
+                // A navigation while the create was in flight owns the page
+                // now; its state was already reset and the outcome is stale.
+                if page.epoch == epoch {
+                    page.staged_edit = Some((origin, result));
+                }
             });
         })
         .detach();
@@ -1263,7 +1298,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let Some(edit) = self.inline_edit.as_ref() else {
             return;
         };
-        if self.staged_edit.is_some() {
+        if self.staged_edit.is_some() || self.edit_busy {
             return;
         }
         let name = edit.input.read(cx).value().to_owned();
@@ -1271,10 +1306,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let origin = edit.origin;
         let parent = self.location.target().clone();
         let ops = Rc::clone(&self.ops);
+        let epoch = self.epoch;
+        self.edit_busy = true;
         cx.spawn(async move |this, cx| {
             let result = ops.rename_entry(&parent, &old_name, &name).await;
             let _ = this.update(cx, |page, _| {
-                page.staged_edit = Some((origin, result));
+                if page.epoch == epoch {
+                    page.staged_edit = Some((origin, result));
+                }
             });
         })
         .detach();
@@ -1329,6 +1368,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let Some((origin, result)) = self.staged_edit.take() else {
             return;
         };
+        self.edit_busy = false;
         match result {
             Ok(mutation) => {
                 self.inline_edit = None;
@@ -1336,14 +1376,18 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 self.last_edit_commit = Some(origin.probe_key());
                 window.focus(&self.focus, cx);
                 if origin != EditOrigin::Rename {
-                    self.edit_ready = Some((mutation.name.as_str().to_owned(), origin));
+                    self.edit_ready = Some(EditReady {
+                        name: mutation.name.as_str().to_owned(),
+                        origin,
+                        misses: 0,
+                    });
                 }
                 self.reload_current_page(window, cx);
             }
             Err(error) => {
-                if self.inline_edit.is_some() {
-                    self.edit_error = Some(error.message_key());
-                }
+                // A failed create has no editor to attach the message to; the
+                // status bar carries the feedback either way.
+                self.edit_error = Some(error.message_key());
             }
         }
         cx.notify();
@@ -1351,7 +1395,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 
     /// Opens the editor on the created entry once the reload shows its row.
     fn open_ready_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((name, origin)) = self.edit_ready.take() else {
+        let Some(ready) = self.edit_ready.take() else {
             return;
         };
         if self.inline_edit.is_some() {
@@ -1360,16 +1404,22 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let mut found = None;
         for (offset, row) in self.window.rows().iter().enumerate() {
             if let EntryRow::Data(data) = row
-                && data.name.as_str() == name
+                && data.name.as_str() == ready.name
             {
                 found = Some((self.window.start() + offset, data.id.clone()));
                 break;
             }
         }
         let Some((row, entry_id)) = found else {
-            // The reload has not filled the row yet (or it sits outside the
-            // visible window); re-queue and retry on the next frame.
-            self.edit_ready = Some((name, origin));
+            // The reload may not have filled the page yet; a bounded wait
+            // keeps a created entry outside the loaded window from blocking
+            // later renames and creates forever.
+            if self.failed.is_none() && ready.misses < MAX_EDIT_READY_MISSES {
+                self.edit_ready = Some(EditReady {
+                    misses: ready.misses + 1,
+                    ..ready
+                });
+            }
             return;
         };
         let Some(EntryRow::Data(entry)) = self.window.row(row) else {
@@ -1377,7 +1427,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         };
         self.selection.select_one(entry_id.clone());
         self.focused_row = Some(row);
-        self.open_editor_for_entry(entry_id, entry.name.as_str().to_owned(), origin, window, cx);
+        self.open_editor_for_entry(
+            entry_id,
+            entry.name.as_str().to_owned(),
+            ready.origin,
+            window,
+            cx,
+        );
     }
 
     /// Re-enumerates the current location's page without navigation, so

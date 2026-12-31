@@ -120,7 +120,12 @@ fn setup(cx: &mut TestAppContext, occupants: &[&str]) -> Fixture {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("create temp fixture root");
     for name in occupants {
-        std::fs::write(root.join(name), b"").expect("write temp fixture file");
+        let path = root.join(name);
+        if name.ends_with('/') {
+            std::fs::create_dir_all(path).expect("create temp fixture directory");
+        } else {
+            std::fs::write(path, b"").expect("write temp fixture file");
+        }
     }
 
     let mut engine = ListingEngine::new();
@@ -308,4 +313,61 @@ fn new_folder_creates_with_fallback_name_and_opens_the_editor(cx: &mut TestAppCo
             .contains(&"renamed folder".to_owned()),
         "the reloaded page shows the renamed folder"
     );
+}
+
+#[gpui_kit::test]
+fn editing_keys_do_not_reach_the_list_selection(cx: &mut TestAppContext) {
+    let fixture = setup(cx, &["alpha.txt", "beta.txt", "gamma.txt"]);
+
+    fixture.click_row(cx, 0);
+    fixture.press(cx, "f2");
+    fixture.press(cx, "ctrl+a");
+    fixture.press(cx, "down");
+    fixture.settle(cx);
+    let mut state = None;
+    cx.update_window(fixture.window.into(), |_, _, cx| {
+        state = Some(fixture.view.read(cx).probe_state());
+    })
+    .unwrap();
+    let state = state.expect("state snapshot was captured");
+    assert_eq!(state["inlineEdit"]["active"], serde_json::json!(true));
+    assert_eq!(
+        state["selection"]["rows"],
+        serde_json::json!([0]),
+        "select-all and arrows stay inside the editor while it is open"
+    );
+    assert_eq!(state["editing"], serde_json::json!(false));
+    fixture.press(cx, "escape");
+    fixture.settle(cx);
+}
+
+#[gpui_kit::test]
+fn create_outside_the_loaded_window_does_not_lock_later_edits(cx: &mut TestAppContext) {
+    let names: Vec<String> = (0..200).map(|index| format!("d{index:03}/")).collect();
+    let occupants: Vec<&str> = names.iter().map(String::as_str).collect();
+    let fixture = setup(cx, &occupants);
+
+    fixture.dispatch_new_folder(cx);
+    for _ in 0..4 {
+        fixture.settle(cx);
+    }
+    assert!(
+        fixture.root.join("新建文件夹").is_dir(),
+        "the folder was created on disk"
+    );
+    assert_eq!(
+        fixture.inline_edit_state(cx)["active"],
+        serde_json::json!(false),
+        "the editor does not open when the created row sits outside the loaded page"
+    );
+
+    fixture.click_row(cx, 0);
+    fixture.press(cx, "f2");
+    assert_eq!(
+        fixture.inline_edit_state(cx)["active"],
+        serde_json::json!(true),
+        "the abandoned wait does not block a later rename"
+    );
+    fixture.press(cx, "escape");
+    fixture.settle(cx);
 }
