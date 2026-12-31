@@ -515,32 +515,34 @@ fn notifications_arriving_during_the_quiet_window_extend_it_into_one_delivery() 
         .list_page(&page_request(&target, None))
         .expect("initial page");
     let backend = FakeBackend::new();
-    let watch = DirectoryWatch::new(
-        Arc::clone(&engine),
-        backend.clone(),
-        Duration::from_millis(500),
-    );
+    let debounce = Duration::from_millis(1000);
+    let watch = DirectoryWatch::new(Arc::clone(&engine), backend.clone(), debounce);
     let (recorder, sink) = RecordingSink::shared();
     watch.declare(&target, sink).expect("watch declares");
 
+    let started = Instant::now();
     backend.emit(
         0,
         WatchNotification::Changes(vec![change(WatchAction::Modified, "a.txt")]),
     );
-    std::thread::sleep(Duration::from_millis(100));
+    std::thread::sleep(Duration::from_millis(600));
     backend.emit(
         0,
         WatchNotification::Changes(vec![change(WatchAction::Modified, "b.txt")]),
     );
-    // The second notification lands well inside the first window; nothing may
-    // be delivered before the extended window elapses.
-    std::thread::sleep(Duration::from_millis(250));
+    // Past the original deadline (t0 + debounce) but before the extended one
+    // (second notification + debounce): nothing may have been delivered yet.
+    let after_original_deadline = debounce + Duration::from_millis(300);
+    if let Some(remaining) = after_original_deadline.checked_sub(started.elapsed()) {
+        std::thread::sleep(remaining);
+    }
+    assert!(started.elapsed() >= after_original_deadline);
     assert!(
         recorder.drain().is_empty(),
         "a notification inside the quiet window postpones the delivery"
     );
 
-    assert!(recorder.wait_for(1, Duration::from_secs(3)));
+    assert!(recorder.wait_for(1, Duration::from_secs(4)));
     std::thread::sleep(Duration::from_millis(200));
     let deliveries = recorder.drain();
     assert_eq!(deliveries.len(), 1, "the burst yields one merged delivery");
@@ -725,7 +727,7 @@ fn backend_termination_degrades_once_and_clears_the_declaration() {
     );
     let deliveries = recorder.drain();
     assert_eq!(deliveries.len(), 1);
-    assert_eq!(deliveries[0].cause, WatchCause::Overflow);
+    assert_eq!(deliveries[0].cause, WatchCause::Stopped);
     let report = deliveries[0].refresh.as_ref().expect("refresh succeeds");
     assert_eq!(report.total, 2);
     #[cfg(windows)]
@@ -751,4 +753,49 @@ fn backend_termination_degrades_once_and_clears_the_declaration() {
     assert!(new_recorder.wait_for(1, Duration::from_secs(3)));
     watch.release(&target);
     assert!(backend.is_closed(1));
+}
+
+#[test]
+fn termination_delivery_from_a_backend_thread_releases_without_deadlock() {
+    let dir = tempdir().expect("temporary directory");
+    fs::write(dir.path().join("a.txt"), "a").expect("write a");
+    let (engine, root) = engine_with_root(dir.path());
+    let target = engine.directory_target(&root, "").expect("root target");
+    engine
+        .list_page(&page_request(&target, None))
+        .expect("initial page");
+
+    let backend = FakeBackend::new();
+    let watch = Arc::new(DirectoryWatch::new(
+        Arc::clone(&engine),
+        backend.clone(),
+        Duration::from_millis(30),
+    ));
+    let watch_in_sink = Arc::clone(&watch);
+    let sink_target = target.clone();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let sink: Arc<dyn WatchSink> = Arc::new(move |_delivery| {
+        let _ = entered_tx.send(());
+        watch_in_sink.release(&sink_target);
+    });
+    watch.declare(&target, sink).expect("watch declares");
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let emitter_backend = Arc::clone(&backend);
+    let emitter = std::thread::spawn(move || {
+        emitter_backend.emit(0, WatchNotification::Stopped);
+        let _ = done_tx.send(());
+    });
+    entered_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("terminal delivery reaches the sink");
+    done_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the backend worker thread returns promptly");
+    emitter.join().expect("emitter thread joins");
+    assert!(!watch.is_watching(&target));
+    assert!(
+        backend.is_closed(0),
+        "the re-entrant release drops the backend subscription"
+    );
 }

@@ -121,6 +121,9 @@ pub enum WatchCause {
     Changes,
     /// The backend reported a buffer overflow; the refresh recovers lost changes.
     Overflow,
+    /// The backend terminated its read loop; the final refresh recovers any
+    /// missed changes and the declaration is dead until declared again.
+    Stopped,
 }
 
 /// Merged change batch delivered to a [`WatchSink`] after the quiet window.
@@ -244,6 +247,7 @@ impl DirectoryWatch {
                 overflow: false,
                 last_event: Instant::now(),
                 flush_scheduled: false,
+                final_pending: false,
                 delivering_thread: None,
             }),
             delivery: Mutex::new(()),
@@ -313,6 +317,7 @@ struct WatchInner {
     overflow: bool,
     last_event: Instant,
     flush_scheduled: bool,
+    final_pending: bool,
     delivering_thread: Option<std::thread::ThreadId>,
 }
 
@@ -323,14 +328,21 @@ impl WatchState {
             return;
         }
         if matches!(&notification, WatchNotification::Stopped) {
-            // The backend worker ended; deliver a final degraded refresh that
-            // recovers anything missed since the last delivery and mark the
-            // declaration dead so the registry stops claiming it is watched.
+            // The backend worker ended; mark the declaration dead and hand the
+            // final degraded refresh to a core thread so the backend worker
+            // returns immediately and can always be joined safely.
             inner.live = false;
+            inner.final_pending = true;
             let pending = std::mem::take(&mut inner.pending);
             inner.flush_scheduled = false;
             drop(inner);
-            self.flush_final(pending);
+            let worker = Arc::clone(self);
+            let spawned = std::thread::Builder::new()
+                .name("winds-watch-final".to_owned())
+                .spawn(move || worker.flush_final(pending));
+            if spawned.is_err() {
+                lock(&self.inner).final_pending = false;
+            }
             return;
         }
         match notification {
@@ -422,15 +434,23 @@ impl WatchState {
     }
 
     /// Final degraded delivery after [`WatchNotification::Stopped`]; the
-    /// declaration is already marked dead, so this bypasses the liveness gate.
+    /// declaration is already marked dead, so this bypasses the liveness gate
+    /// but still honours a release that cancelled the pending stop first.
     fn flush_final(&self, pending: Vec<WatchChange>) {
         let _sequential = lock(&self.delivery);
+        {
+            let mut inner = lock(&self.inner);
+            if !inner.final_pending {
+                return;
+            }
+            inner.final_pending = false;
+            inner.delivering_thread = Some(std::thread::current().id());
+        }
         let changes = merge_changes(pending);
         let refresh = self.engine.refresh(&self.target);
-        lock(&self.inner).delivering_thread = Some(std::thread::current().id());
         self.sink.deliver(WatchDelivery {
             target: self.target.clone(),
-            cause: WatchCause::Overflow,
+            cause: WatchCause::Stopped,
             changes,
             refresh,
         });
@@ -444,11 +464,12 @@ impl WatchState {
             inner.pending.clear();
             inner.overflow = false;
             inner.flush_scheduled = false;
+            inner.final_pending = false;
             inner.delivering_thread == Some(std::thread::current().id())
         };
         if delivering_here {
-            // A sink re-entered release from inside its own delivery; waiting
-            // on the delivery lock would self-deadlock.
+            // Defensive: a sink re-entered release from inside its delivery;
+            // waiting on the delivery lock would self-deadlock.
             return;
         }
         // A flush that already passed its liveness check holds the delivery

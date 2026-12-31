@@ -13,7 +13,7 @@
 
 - **声明**：`DirectoryWatch::declare(target, sink)` 返回后后端已就绪，返回之后发生的变更不会漏掉；对同一目标重复声明会替换旧声明、停止旧订阅，旧声明已进入送达的批次在本次调用返回前完成。
 - **注销**：`DirectoryWatch::release(target)` 停止后端订阅并置目标失效，排队中与迟到的通知一律丢弃；已交给 sink 的一次送达在注销返回前完成，返回后不再开始新的送达。`DirectoryNavigation::navigate` 切换到不同目录时对上一目标调用 `DirectoryPort::unwatch_directory`，离开即注销；重复导航到同一目录不注销当前监视。
-- **sink 约束**：`WatchSink::deliver` 在后台线程执行；实现不得在同一目标上同步调用 `DirectoryWatch::declare`（替换声明会等待旧订阅回收），需要反应时经自身事件循环派发。`DirectoryWatch::release` 若由送达回调内同一线程重入会跳过等待以避免自锁，但仍推荐异步派发。
+- **sink 约束**：`WatchSink::deliver` 在后台线程执行；实现不得在同一目标上同步调用 `DirectoryWatch::release` / `declare`，需要反应时经自身事件循环派发。核心对送达线程重入 `release` 有防自锁保护，但不作为契约，调用方仍应异步派发。
 - **当前目标声明**：`DirectoryNavigation::watch(sink)` 为活动导航目标声明监视；没有活动导航时不调用端口并返回成功。
 
 ## 去抖合并与送达
@@ -21,7 +21,7 @@
 - 后端按批次投递原始通知 `WatchNotification::Changes(Vec<WatchChange>)` 或 `WatchNotification::Overflow`。
 - `DirectoryWatch` 以静默窗口（`DEFAULT_DEBOUNCE` 为 120 ms）合并突发事件：窗口内的新通知顺延窗口，不产生提前送达；一次突发合并为一次 `WatchDelivery`，同一目标的刷新与送达串行执行。
 - 合并后的条目级差异为 `EntryChange`：同名多次变化合并为一个净变化（先增后删抵消，先删后增记为更新）；`RenamedOldName` 与 `RenamedNewName` 成对合并为 `Renamed`，未配对的旧名降级为移除、未配对的新名降级为新增，同一窗口内先新建后改名记为新增新名；输出按名称字典序与固定种类次序排序，结果确定。
-- 每次送达前调用 `ListingEngine::refresh(target)` 重枚举并替换活动快照，`WatchDelivery.refresh` 携带 `RefreshReport`（新增、移除、更新计数与新快照标识）；消费者以该快照标识分页即可读到刷新后的列表。
+- 每次送达前调用 `ListingEngine::refresh(target)` 重枚举并替换活动快照，`WatchDelivery.refresh` 携带 `RefreshReport`（新增、移除、更新计数与新快照标识）；消费者以该快照标识分页即可读到刷新后的列表。`WatchCause` 区分普通变更（`Changes`）、缓冲溢出降级（`Overflow`）与后端终止的最终送达（`Stopped`）。
 
 ## 缓冲区溢出降级
 
@@ -32,7 +32,8 @@
 ## 后端终止
 
 - 后端在就绪之后遇到不可恢复的读失败时投递终态信号 `WatchNotification::Stopped`，与可恢复的缓冲溢出区分。
-- `DirectoryWatch` 收到终止信号后以 `WatchCause::Overflow` 完成最后一次降级重枚举送达（恢复订阅失效期间可能丢失的变更），并把该声明置为失效：`is_watching` 返回 `false` 并在查询时清理失效声明，之后迟到通知不再送达；需要继续监视时重新 `declare`。
+- `DirectoryWatch` 收到终止信号后置声明失效，并把最终降级重枚举交给核心自己的线程执行（后端 worker 立即返回，避免订阅回收等待后端线程时互相阻塞）。最终送达的 `cause` 为 `WatchCause::Stopped`：恢复订阅失效期间可能丢失的变更并告知消费者声明已失效。
+- 声明失效后 `is_watching` 返回 `false` 并在查询时清理失效声明；注销或替换会取消尚未开始的最终送达并等待已开始的送达结束。需要继续监视时重新 `declare`。
 
 ## 当前实现
 
