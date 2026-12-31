@@ -257,6 +257,14 @@ fn modal_blocks_background_keys_and_keeps_tab_inside(cx: &mut TestAppContext) {
         selected_before,
         "select-all does not reach the list under the mask"
     );
+    // Direction keys stay behind the mask too.
+    fixture.press(cx, "down");
+    fixture.press(cx, "up");
+    assert_eq!(
+        fixture.probe(cx)["selection"]["rows"],
+        selected_before,
+        "arrow keys do not move the list selection under the mask"
+    );
 
     // Tab cycles inside the dialog only.
     fixture.press(cx, "tab");
