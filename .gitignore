@@ -11,6 +11,9 @@
 # 会话记忆：本地状态，不进仓库
 /.workbuddy/
 
+# 本地交接文档：不进仓库
+HANDOFF-*.md
+
 # AI 代理本地状态：.zcode 下只忽略会话计划，工作区级配置可进仓库
 /.zcode/plans/
 /.box-agent/

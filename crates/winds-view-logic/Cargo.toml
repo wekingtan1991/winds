@@ -3,6 +3,7 @@ name = "winds-view-logic"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 winds-core = { path = "../winds-core" }
