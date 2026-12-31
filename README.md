@@ -2,6 +2,9 @@
 
 Winds 是面向 Windows 的文件管理器，使用 Rust 与 GPUI Kit 原生界面，目标是在高频文件浏览与操作中保持流畅、美观。
 
+[![CI](https://github.com/wekingtan1991/winds/actions/workflows/ci.yml/badge.svg)](https://github.com/wekingtan1991/winds/actions/workflows/ci.yml) <!-- secret-scan:allow 公开仓库徽章地址 -->
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 ## 项目状态
 
 项目处于早期开发阶段：仓库骨架、核心层契约与产品窗口宿主底座已落地，其余界面模块随实现推进补齐，当前没有可用的安装包。功能范围见[功能基线](docs/specs/feature-baseline.md)，阶段规划见[路线图](docs/roadmap.md)。
@@ -20,7 +23,7 @@ cargo test --workspace
 
 ## 协作与许可证
 
-本项目以 Apache-2.0 许可证开源。外部代码 PR 暂不接受，由维护者关闭；GitHub Issues 用于缺陷报告与功能建议，由维护者手动 triage。`AGENTS.md` 与 `docs/agents/` 记录了 AI 代理协作与维护者内部流程。
+Winds 以 [Apache License 2.0](LICENSE) 开源，许可证全文见根目录 `LICENSE`。缺陷报告与功能建议通过 GitHub Issues 提交，由维护者手动 triage；外部代码 PR 暂不接受，由维护者关闭。参与前请阅读[贡献指南](CONTRIBUTING.md)与[安全策略](SECURITY.md)，`AGENTS.md` 与 `docs/agents/` 记录了 AI 代理协作与维护者内部流程。
 
 ## 文档
 
@@ -48,7 +51,7 @@ See the development guide for common commands and checks, and the build page for
 
 ### Contributing and license
 
-Winds is released under the Apache License 2.0. External code pull requests are not accepted at this time and will be closed by maintainers; GitHub Issues are open for bug reports and feature requests and are triaged manually by maintainers. `AGENTS.md` and `docs/agents/` describe AI agent collaboration and maintainer workflows.
+Winds is released under the [Apache License 2.0](LICENSE), with the full license text in the repository root `LICENSE`. Bug reports and feature requests are submitted through GitHub Issues and triaged manually by maintainers; external code pull requests are not accepted at this time and will be closed by maintainers. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidance and [SECURITY.md](SECURITY.md) for private vulnerability reporting. `AGENTS.md` and `docs/agents/` describe AI agent collaboration and maintainer workflows.
 
 ## Documentation
 

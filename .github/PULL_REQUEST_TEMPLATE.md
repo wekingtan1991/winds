@@ -1,3 +1,5 @@
+> **注意**：外部代码 PR 暂不接受，由维护者关闭。缺陷报告与功能建议通过 GitHub Issues 提交，由维护者手动 triage；安全漏洞按 `SECURITY.md` 私下报告。
+
 <!-- 一票一 PR。标题用 Conventional Commits，格式为 <type>(<scope>): <摘要>（<票号>），不带 Part k/n（commit-lint 会校验 type 与 BREAKING CHANGE 页脚）；规则见 docs/coding-standards.md。 -->
 
 ## 改动说明

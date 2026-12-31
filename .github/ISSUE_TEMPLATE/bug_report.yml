@@ -1,0 +1,62 @@
+name: 缺陷报告
+description: 报告 Winds 的功能异常或崩溃
+title: "[缺陷] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先检索已有 issue。GitHub Issues 由维护者手动 triage；外部代码 PR 暂不接受，由维护者关闭。
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 实际发生了什么，期望的行为是什么？
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 按顺序写出可以稳定复现问题的操作。
+      placeholder: |
+        1. 打开……
+        2. 执行……
+        3. 看到……
+    validations:
+      required: true
+
+  - type: input
+    id: build
+    attributes:
+      label: 版本或提交
+      description: 当前尚无正式版本与安装包；从源码构建时填写 git 提交哈希。
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 系统环境
+      description: Windows 版本、显示缩放与相关设置；不要填写用户名、计算机名等个人信息。
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志附件
+      description: 将日志粘贴在此处或直接附加日志文件。上传前请自行复核并脱敏：删除文件名与路径、用户名、凭据、URL 参数、账户名等信息，脱敏规则见 SECURITY.md。
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 已检索现有 issue，未发现重复报告
+          required: true
+        - label: 若附日志，已自行复核并脱敏，不含路径、用户名或凭据
+          required: true
