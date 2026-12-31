@@ -13,7 +13,7 @@ use crate::paths::extended_io_path;
 use super::UndoError;
 use super::naming::ConflictNameTemplate;
 use super::transaction::{
-    RecycleEntry, Transaction, TransactionCompletion, UndoOperation, UndoStep,
+    RecycleEntry, StagedOverwrite, Transaction, TransactionCompletion, UndoOperation, UndoStep,
 };
 
 /// Number of transactions one window's undo scope keeps (ADR-0004).
@@ -74,6 +74,33 @@ pub trait UndoStepBudget: Send + Sync {
     fn admits(&self, transaction: &Transaction) -> bool;
 }
 
+/// Host capability for the session overwrite staging area (ADR-0004「覆盖暂存区」).
+///
+/// When a paste replaces an occupied destination, the host moves the replaced
+/// occupant aside through [`Self::stage`] so the overwrite stays undoable for
+/// the session. The rollback restores a staged backup through [`Self::restore`]
+/// and the undo scope releases unreachable backups through the notification
+/// slot, which discards them via [`Self::discard`].
+///
+/// Windows implementations live in the host platform layer and are injected at
+/// startup (ADR-0009). Staging and rollback are real blocking I/O that the
+/// host schedules on a background executor (ADR-0007), so capability objects
+/// must be transferable and shareable across threads.
+pub trait OverwriteStageSink: Send + Sync {
+    /// Moves the occupant at `path` aside into the staging area, returning the
+    /// handle that identifies the staged backup.
+    fn stage(&self, occupant: &Path) -> Result<StagedOverwrite, io::Error>;
+
+    /// Restores the staged backup to `target` without replacing an existing
+    /// entry: return an error whose kind is [`io::ErrorKind::AlreadyExists`]
+    /// when `target` is occupied and [`io::ErrorKind::NotFound`] when the
+    /// staged backup no longer exists.
+    fn restore(&self, staged: &StagedOverwrite, target: &Path) -> Result<(), io::Error>;
+
+    /// Drops the staged backup; the session cannot restore it anymore.
+    fn discard(&self, staged: &StagedOverwrite);
+}
+
 /// Interface slot for the overwrite backup staging area (ADR-0004「覆盖暂存区」).
 ///
 /// Capacity, expiry, FIFO eviction, and restore-from-staging behavior land with
@@ -95,6 +122,7 @@ pub struct UndoContext<'a> {
     recycle_bin: &'a dyn RecycleBin,
     conflict_names: &'a ConflictNameTemplate,
     no_replace_rename: Option<&'a dyn NoReplaceRename>,
+    overwrite_stage: Option<&'a dyn OverwriteStageSink>,
 }
 
 impl<'a> UndoContext<'a> {
@@ -103,17 +131,26 @@ impl<'a> UndoContext<'a> {
     ///
     /// Without [`Self::with_no_replace_rename`], move and rename rollbacks are
     /// conservatively skipped rather than risking an overwriting rename.
+    /// Without [`Self::with_overwrite_stage`], overwrite rollbacks are
+    /// conservatively skipped as well.
     pub fn new(recycle_bin: &'a dyn RecycleBin, conflict_names: &'a ConflictNameTemplate) -> Self {
         Self {
             recycle_bin,
             conflict_names,
             no_replace_rename: None,
+            overwrite_stage: None,
         }
     }
 
     /// Attaches the host atomic no-replace rename capability (ADR-0009).
     pub fn with_no_replace_rename(mut self, renamer: &'a dyn NoReplaceRename) -> Self {
         self.no_replace_rename = Some(renamer);
+        self
+    }
+
+    /// Attaches the host overwrite staging capability (ADR-0004, ADR-0009).
+    pub fn with_overwrite_stage(mut self, sink: &'a dyn OverwriteStageSink) -> Self {
+        self.overwrite_stage = Some(sink);
         self
     }
 }
@@ -313,19 +350,29 @@ impl UndoScope {
     ///
     /// The rollback itself is blocking filesystem IO, so the host hands the
     /// popped transaction to a port that schedules the rollback on a
-    /// background executor (ADR-0007). The staged backups of the popped
-    /// transaction are released here, matching what [`Self::undo`] would do,
-    /// so a popped-and-rolled-back transaction cannot leak its backups. A
-    /// transaction returned here stays the caller's responsibility: pushing
-    /// it back restores the stack in its original position (newest) but not
-    /// its staged backups, which is how the use case puts it back when the
+    /// background executor (ADR-0007). Its staged backups are kept until the
+    /// rollback reports: releasing here would destroy the occupant backups
+    /// the rollback still needs, so the use case calls
+    /// [`Self::release_staging`] once the port returned. A transaction
+    /// returned here stays the caller's responsibility: pushing it back
+    /// restores the stack in its original position (newest) with the staged
+    /// backups intact, which is how the use case puts it back when the
     /// rollback could not be scheduled.
     pub fn pop_undo(&mut self) -> Option<Transaction> {
-        let transaction = self.transactions.pop_back()?;
+        self.transactions.pop_back()
+    }
+
+    /// Releases the staged backups of `transaction` through the installed
+    /// staging slot.
+    ///
+    /// The use case calls this after a popped transaction's rollback finished
+    /// (or after it gave up on scheduling one without pushing the transaction
+    /// back), so the session area cannot leak the backups of steps that left
+    /// the stack. A repeated release is a no-op.
+    pub fn release_staging(&mut self, transaction: &Transaction) {
         if let Some(staging) = &mut self.staging {
-            staging.release(&transaction);
+            staging.release(transaction);
         }
-        Some(transaction)
     }
 
     fn reject_transaction(&mut self, transaction: Transaction) -> RecordOutcome {
@@ -362,6 +409,9 @@ fn roll_back(transaction: &Transaction, context: &UndoContext<'_>) -> UndoOutcom
             UndoStep::Deleted {
                 original, recycle, ..
             } => restore_deleted("undo_delete", original, recycle, context),
+            UndoStep::Overwrote { target, staged, .. } => {
+                restore_staged_overwrite("undo_overwrite", target, staged, context)
+            }
         };
         match result {
             Ok(conflict_name) => builder.restored(step.entry_id(), conflict_name),
@@ -483,8 +533,56 @@ fn restore_deleted(
     recycle: &RecycleEntry,
     context: &UndoContext<'_>,
 ) -> Result<Option<EntryName>, UndoError> {
+    restore_with_conflict_recovery(operation, original, context, &|target_path| {
+        context.recycle_bin.restore(recycle, target_path)
+    })
+}
+
+/// Restores an overwrite-staged occupant to its original path (ADR-0004).
+///
+/// The overwrite product usually still occupies the desired path when the
+/// rollback reaches this step (the earlier move-back step freed it for a move
+/// overwrite; a copy overwrite leaves the product in place), so the occupant
+/// comes back under the conflict-recovery name in that case and the product
+/// stays untouched.
+fn restore_staged_overwrite(
+    operation: &'static str,
+    target: &Path,
+    staged: &StagedOverwrite,
+    context: &UndoContext<'_>,
+) -> Result<Option<EntryName>, UndoError> {
+    let sink = context
+        .overwrite_stage
+        .ok_or_else(|| conflict_error(operation, target))?;
+    restore_with_conflict_recovery(operation, target, context, &|target_path| {
+        sink.restore(staged, target_path).map_err(|source| {
+            if source.kind() == io::ErrorKind::AlreadyExists {
+                conflict_error(operation, target_path)
+            } else if source.kind() == io::ErrorKind::NotFound {
+                UndoError::EntryUnavailable {
+                    context: DiagnosticContext::with_path(operation, target_path),
+                }
+            } else {
+                UndoError::RollbackFailed {
+                    context: DiagnosticContext::with_path(operation, target_path),
+                    source,
+                }
+            }
+        })
+    })
+}
+
+/// Shared restore body for the recycle bin and the overwrite staging area:
+/// a non-replacing restore at the desired path, retried under the
+/// conflict-recovery name when an occupant lands after the pre-check.
+fn restore_with_conflict_recovery(
+    operation: &'static str,
+    original: &Path,
+    context: &UndoContext<'_>,
+    restore: &dyn Fn(&Path) -> Result<(), UndoError>,
+) -> Result<Option<EntryName>, UndoError> {
     let (target_path, conflict_name) = resolve_target(original, context.conflict_names, operation)?;
-    match context.recycle_bin.restore(recycle, &target_path) {
+    match restore(&target_path) {
         Ok(()) => Ok(conflict_name),
         Err(UndoError::Conflict { .. }) if conflict_name.is_none() => {
             // The desired path was taken after the pre-check; the restore
@@ -492,7 +590,7 @@ fn restore_deleted(
             // conflict-recovery name instead of overwriting the occupant.
             let (recovered_path, recovered_name) =
                 conflict_target(original, context.conflict_names, operation)?;
-            context.recycle_bin.restore(recycle, &recovered_path)?;
+            restore(&recovered_path)?;
             Ok(Some(recovered_name))
         }
         Err(error) => Err(error),

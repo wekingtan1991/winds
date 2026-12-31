@@ -15,7 +15,7 @@ use winds_app::usecases::entry_ops::EntryOperations;
 use winds_core::listing::ListingEngine;
 use winds_core::operations::RecycleBinSink;
 use winds_core::paths::AddressLocation;
-use winds_core::undo::ConflictNameTemplate;
+use winds_core::undo::{ConflictNameTemplate, OverwriteStageSink, OverwriteStaging};
 use winds_core::watch::{DEFAULT_DEBOUNCE, DirectoryWatch};
 
 use crate::directory_port::EngineDirectoryPort;
@@ -31,6 +31,7 @@ use crate::platform::instance::{
     EnterInstance, ProductStart, enter_instance, home_directory, product_start,
     product_start_directory,
 };
+use crate::platform::overwrite_stage::{SessionOverwriteStage, SessionOverwriteStageSlot};
 use crate::platform::recycle::{WindowsMediaProbe, WindowsRecycleBin};
 
 /// Default product window size in logical pixels (design baseline 1440×900).
@@ -215,6 +216,17 @@ pub fn run_product(args: &[String]) -> i32 {
         }
     };
     let home = home_directory();
+    // The overwrite staging area is session-only: construction clears what a
+    // previous run left behind. A failed setup only degrades the overwrite
+    // undo capability; the conservative capability error covers it.
+    let overwrite_stage =
+        match SessionOverwriteStage::new(instance.dirs().staging_dir().join("overwrite")) {
+            Ok(area) => Some(Arc::new(area)),
+            Err(error) => {
+                tracing::warn!(message = "overwrite staging unavailable", error = %error.kind());
+                None
+            }
+        };
     let palette = match load_palette() {
         Ok(palette) => palette,
         Err(error) => {
@@ -243,6 +255,7 @@ pub fn run_product(args: &[String]) -> i32 {
         home,
         location,
         watch,
+        overwrite_stage,
         exit_after: parsed.exit_after,
         actions,
         capture: WindowCapture {
@@ -294,6 +307,7 @@ struct WindowRuntime {
     home: PathBuf,
     location: AddressLocation,
     watch: Arc<DirectoryWatch>,
+    overwrite_stage: Option<Arc<SessionOverwriteStage>>,
     exit_after: Option<Duration>,
     actions: Option<Vec<TestAction>>,
     capture: WindowCapture,
@@ -309,6 +323,7 @@ fn run_window(runtime: WindowRuntime) -> i32 {
         home,
         location,
         watch,
+        overwrite_stage,
         exit_after,
         actions,
         capture,
@@ -362,11 +377,22 @@ fn run_window(runtime: WindowRuntime) -> i32 {
                         media: Some(Arc::new(WindowsMediaProbe)),
                         recycle_sink: Some(Arc::clone(&recycle) as Arc<dyn RecycleBinSink>),
                         recycle_restore: recycle,
+                        overwrite_stage: overwrite_stage
+                            .clone()
+                            .map(|stage| stage as Arc<dyn OverwriteStageSink>),
                         conflict_names: ConflictNameTemplate::new(
                             catalogs.resolve("undo.conflict_recovery_name", &[]),
                         ),
                         no_replace_rename: Some(crate::platform::rollback::no_replace_renamer()),
                     },
+                );
+                // The same staging area also releases the backups of evicted
+                // and undone transactions through the scope's slot (ADR-0004).
+                let entry_operations = EntryOperations::with_overwrite_staging(
+                    operations_port,
+                    overwrite_stage.map(|stage| {
+                        Box::new(SessionOverwriteStageSlot(stage)) as Box<dyn OverwriteStaging>
+                    }),
                 );
                 cx.new(|cx| {
                     ProductPage::new(
@@ -374,7 +400,7 @@ fn run_window(runtime: WindowRuntime) -> i32 {
                         fonts,
                         &catalogs,
                         navigation,
-                        Rc::new(EntryOperations::new(operations_port)),
+                        Rc::new(entry_operations),
                         location,
                         window,
                         cx,

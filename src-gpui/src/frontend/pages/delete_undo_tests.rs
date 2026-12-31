@@ -203,6 +203,7 @@ fn removable_caps() -> OperationCapabilities {
         media: Some(Arc::new(StaticMediaProbe(MediaKind::Removable))),
         recycle_sink: Some(Arc::new(PurgeOnlySink)),
         recycle_restore: no_recycle_restore(),
+        overwrite_stage: None,
         conflict_names: ConflictNameTemplate::new(""),
         no_replace_rename: None,
     }
@@ -298,6 +299,7 @@ fn fixed_recycle_caps(catalogs: &Catalogs, bin: &StageBin) -> OperationCapabilit
         recycle_restore: Arc::new(StageBin {
             bin: bin.bin.clone(),
         }),
+        overwrite_stage: None,
         conflict_names: ConflictNameTemplate::new(
             catalogs.resolve("undo.conflict_recovery_name", &[]),
         ),

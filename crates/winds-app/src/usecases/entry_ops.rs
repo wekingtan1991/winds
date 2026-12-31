@@ -1,25 +1,36 @@
-//! Entry-mutation use case: inline create, rename, delete and undo.
+//! Entry-mutation and batch-paste use case: inline create, rename, delete,
+//! paste and undo.
 //!
-//! The use case forwards create, rename and delete calls to the operations
-//! port and pushes each undoable returned transaction into its own
+//! The use case forwards create, rename, delete and batch-paste calls to the
+//! operations port and pushes each undoable returned transaction into its own
 //! [`UndoScope`], so every user-visible mutation stays undoable through the
-//! undo entry point. A batch delete run is one user operation: its per-entry
-//! transactions merge into a single multi-step transaction that enters the
-//! scope once (ADR-0004). Permanent deletes carry no transaction and never
-//! enter the stack. Undo pops the newest transaction and schedules its
-//! blocking rollback through the port on a background executor (ADR-0007);
-//! name validation, conflict resolution and the rollback itself live in
-//! `winds-core`; this layer only orchestrates.
+//! undo entry point. A batch delete or paste run is one user operation: its
+//! per-entry transactions merge into a single multi-step transaction that
+//! enters the scope once (ADR-0004). Permanent deletes and paste products
+//! without a staged overwrite carry no transaction and never enter the
+//! stack. The scope installs the single-step budget, so a run that exceeds
+//! the ADR-0004 limits reports `degraded` instead of undoable. Undo pops the
+//! newest transaction and schedules its blocking rollback through the port
+//! on a background executor (ADR-0007); name validation, conflict resolution
+//! and the rollback itself live in `winds-core`; this layer only
+//! orchestrates.
 
 use std::sync::Mutex;
 
 use winds_core::contract::{DirTarget, EntryId, EntryName};
-use winds_core::undo::{Transaction, UndoOperation, UndoScope};
+use winds_core::diagnostics::MessageKey;
+use winds_core::operations::TransferProgress;
+use winds_core::undo::{RecordOutcome, StaticStepBudget, Transaction, UndoOperation, UndoScope};
 
+use crate::cancellation::CancelToken;
 use crate::ports::operations::{
-    CreateEntryRequest, DeleteOutcome, DeleteRecord, DeleteRequest, EntryMutationOutcome,
-    NewEntryKind, OperationsPort, OperationsPortError, UndoRecord,
+    BatchTransferRequest, CreateEntryRequest, DeleteOutcome, DeleteRecord, DeleteRequest,
+    EntryMutationOutcome, NewEntryKind, OperationsPort, OperationsPortError, UndoRecord,
 };
+
+/// The conflict decision the paste caller answers with, re-exported so the
+/// use-case callers do not import from `winds-core` directly.
+pub use winds_core::operations::{CollisionDecision, ConflictInfo};
 
 /// One completed user-visible entry mutation.
 #[derive(Clone, Debug)]
@@ -30,6 +41,25 @@ pub struct EntryMutation {
     pub name: EntryName,
 }
 
+/// Result the use case reports for one batch paste run.
+#[derive(Clone, Debug)]
+pub struct PasteRecord {
+    /// Logical identifiers and names of the placed entries, in source order.
+    pub transferred: Vec<(EntryId, EntryName)>,
+    /// Destination names of the skipped entries, in source order.
+    pub skipped: Vec<EntryName>,
+    /// Failed sources with their redacted reasons.
+    pub failures: Vec<(EntryId, MessageKey)>,
+    /// Entries that did not run after a cancel answer; neither failures nor
+    /// skips (ADR-0004).
+    pub cancelled_unprocessed: usize,
+    /// Whether the merged transaction entered the undo scope.
+    pub undoable: bool,
+    /// Whether the single-step budget refused the merged transaction
+    /// (ADR-0004「单步上限」): the paste succeeded but is not undoable.
+    pub undo_degraded: bool,
+}
+
 /// Orchestrates create and rename against the operations port and keeps the
 /// undo scope for the mutations it performed.
 pub struct EntryOperations<P: OperationsPort> {
@@ -38,11 +68,27 @@ pub struct EntryOperations<P: OperationsPort> {
 }
 
 impl<P: OperationsPort> EntryOperations<P> {
-    /// Wraps `port` with an empty undo scope.
+    /// Wraps `port` with an undo scope guarded by the ADR-0004 single-step
+    /// budget.
     pub fn new(port: P) -> Self {
+        Self::with_overwrite_staging(port, None)
+    }
+
+    /// Wraps `port` with an undo scope that additionally releases the staged
+    /// overwrite backups of evicted and undone transactions through the
+    /// host's staging area (ADR-0004「覆盖暂存区」).
+    pub fn with_overwrite_staging(
+        port: P,
+        staging: Option<Box<dyn winds_core::undo::OverwriteStaging>>,
+    ) -> Self {
+        let mut scope = UndoScope::new();
+        scope.set_step_budget(Box::new(StaticStepBudget));
+        if let Some(staging) = staging {
+            scope.set_overwrite_staging(staging);
+        }
         Self {
             port,
-            scope: Mutex::new(UndoScope::new()),
+            scope: Mutex::new(scope),
         }
     }
 
@@ -106,7 +152,8 @@ impl<P: OperationsPort> EntryOperations<P> {
     ///
     /// A recycle-bin delete returns `undoable == true`; a permanent delete
     /// carries an empty transaction that the scope ignores, so it reports
-    /// `undoable == false` and never enters the stack (ADR-0004).
+    /// `undoable == false` and never enters the stack (ADR-0004). A
+    /// transaction the single-step budget refuses reports `degraded == true`.
     pub async fn delete_entry(
         &self,
         parent: &DirTarget,
@@ -125,14 +172,21 @@ impl<P: OperationsPort> EntryOperations<P> {
             entry_id,
             transaction,
         } = outcome;
-        let undoable = matches!(
-            self.scope
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(transaction),
-            winds_core::undo::RecordOutcome::Recorded
-        );
-        Ok(DeleteRecord { entry_id, undoable })
+        let (undoable, degraded) = match self
+            .scope
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(transaction)
+        {
+            RecordOutcome::Recorded => (true, false),
+            RecordOutcome::Degraded => (false, true),
+            RecordOutcome::Empty => (false, false),
+        };
+        Ok(DeleteRecord {
+            entry_id,
+            undoable,
+            degraded,
+        })
     }
 
     /// Deletes several entries under `parent` as one user operation (ADR-0004).
@@ -170,7 +224,14 @@ impl<P: OperationsPort> EntryOperations<P> {
                     } = outcome;
                     let undoable = !transaction.is_empty();
                     steps.extend(transaction.steps().iter().cloned());
-                    results.push((name, Ok(DeleteRecord { entry_id, undoable })));
+                    results.push((
+                        name,
+                        Ok(DeleteRecord {
+                            entry_id,
+                            undoable,
+                            degraded: false,
+                        }),
+                    ));
                 }
                 Err(error) => {
                     failed = true;
@@ -184,17 +245,17 @@ impl<P: OperationsPort> EntryOperations<P> {
             } else {
                 Transaction::complete(UndoOperation::Delete, steps)
             };
-            let recorded = matches!(
-                self.scope
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(transaction),
-                winds_core::undo::RecordOutcome::Recorded
-            );
-            if !recorded {
+            let outcome = self
+                .scope
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(transaction);
+            if !matches!(outcome, RecordOutcome::Recorded) {
+                let degraded = matches!(outcome, RecordOutcome::Degraded);
                 for (_, result) in &mut results {
                     if let Ok(record) = result {
                         record.undoable = false;
+                        record.degraded = degraded;
                     }
                 }
             }
@@ -202,26 +263,90 @@ impl<P: OperationsPort> EntryOperations<P> {
         results
     }
 
+    /// Pastes several entries into `dest_parent` as one user operation
+    /// (ADR-0004: one operation, one undo step).
+    ///
+    /// The port runs the batch on a background executor and asks `decide` on
+    /// every destination-name conflict; the merged transaction of the whole
+    /// run enters the undo scope once, and a run the single-step budget
+    /// refuses reports `undo_degraded == true` instead of undoable. Copy
+    /// products without a staged overwrite stay outside the scope (ADR-0004).
+    pub async fn paste_batch<F, D>(
+        &self,
+        request: BatchTransferRequest,
+        cancel: CancelToken,
+        on_progress: F,
+        decide: D,
+    ) -> Result<PasteRecord, OperationsPortError>
+    where
+        F: Fn(TransferProgress) + Send + 'static,
+        D: FnMut(&ConflictInfo) -> CollisionDecision + Send + 'static,
+    {
+        let report = self
+            .port
+            .transfer_batch(request, cancel, on_progress, decide)
+            .await?;
+        let transferred = report
+            .transferred()
+            .iter()
+            .map(|entry| (entry.entry_id().clone(), entry.name().clone()))
+            .collect();
+        let failures = report
+            .failures()
+            .iter()
+            .map(|failure| (failure.source.clone(), failure.reason))
+            .collect();
+        let cancelled_unprocessed = report.cancelled_unprocessed();
+        let skipped = report.skipped().to_vec();
+        let transaction = report.into_transaction();
+        let (undoable, undo_degraded) = match self
+            .scope
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(transaction)
+        {
+            RecordOutcome::Recorded => (true, false),
+            RecordOutcome::Degraded => (false, true),
+            RecordOutcome::Empty => (false, false),
+        };
+        Ok(PasteRecord {
+            transferred,
+            skipped,
+            failures,
+            cancelled_unprocessed,
+            undoable,
+            undo_degraded,
+        })
+    }
+
     /// Rolls the newest transaction back through the port.
     ///
     /// Returns `None` when the stack is empty, so the caller distinguishes
     /// "nothing to undo" from a failed rollback. If the port cannot schedule
     /// the rollback, the transaction is pushed back onto the stack in its
-    /// original (newest) position and the error is reported.
+    /// original (newest) position and the error is reported. The staged
+    /// overwrite backups are released only after the port reported the
+    /// rollback finished: releasing earlier would destroy the backups the
+    /// rollback still needs (ADR-0004「覆盖暂存区」).
     pub async fn undo_entry(&self) -> Option<Result<UndoRecord, OperationsPortError>> {
         let transaction = self
             .scope
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pop_undo()?;
-        let restore = transaction.clone();
-        match self.port.undo_transaction(transaction).await {
-            Ok(record) => Some(Ok(record)),
+        match self.port.undo_transaction(transaction.clone()).await {
+            Ok(record) => {
+                self.scope
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .release_staging(&transaction);
+                Some(Ok(record))
+            }
             Err(error) => {
                 self.scope
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(restore);
+                    .push(transaction);
                 Some(Err(error))
             }
         }
@@ -247,12 +372,14 @@ impl<P: OperationsPort> EntryOperations<P> {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::path::PathBuf;
     use std::rc::Rc;
 
     use futures_lite::future::block_on;
     use winds_core::contract::{DirTarget, EntryIdIssuer, EntryName, FileIdentity};
-    use winds_core::operations::TransferProgress;
+    use winds_core::operations::PasteIntent;
     use winds_core::paths::RootId;
+    use winds_core::undo::UNDO_STEP_BYTE_LIMIT;
     use winds_core::undo::{
         RecycleEntry, Transaction, TransactionCompletion, UndoOperation, UndoStep,
     };
@@ -260,8 +387,11 @@ mod tests {
     use super::EntryOperations;
     use crate::cancellation::CancelToken;
     use crate::ports::operations::{
-        CreateEntryRequest, DeleteOutcome, DeleteRequest, EntryMutationOutcome, OperationsPort,
-        OperationsPortError, TransferOutcome, TransferRequest, UndoRecord,
+        BatchTransferRequest, CreateEntryRequest, DeleteOutcome, DeleteRequest,
+        EntryMutationOutcome, OperationsPort, OperationsPortError, UndoRecord,
+    };
+    use winds_core::operations::{
+        BatchPasteReport, CollisionDecision, ConflictInfo, TransferProgress, TransferredEntry,
     };
 
     /// Records the calls it receives and answers with canned outcomes. The
@@ -283,6 +413,9 @@ mod tests {
         /// never failing so existing stub behavior stays unchanged.
         fail_deletes_from: Cell<usize>,
         delete_calls: Cell<usize>,
+        /// The source path canned paste transactions record, so a test can
+        /// exceed the single-step budget with a long path.
+        paste_from: RefCell<PathBuf>,
     }
 
     fn stub() -> (StubPort, Rc<RefCell<Vec<String>>>) {
@@ -295,6 +428,7 @@ mod tests {
             undo_fails: Rc::new(Cell::new(false)),
             fail_deletes_from: Cell::new(usize::MAX),
             delete_calls: Cell::new(0),
+            paste_from: RefCell::new(PathBuf::from("C:/data/源.txt")),
         };
         (port, names)
     }
@@ -327,16 +461,56 @@ mod tests {
     }
 
     impl OperationsPort for StubPort {
-        async fn transfer<P>(
+        async fn transfer_batch<P, D>(
             &self,
-            _request: TransferRequest,
+            request: BatchTransferRequest,
             _cancel: CancelToken,
             _on_progress: P,
-        ) -> Result<TransferOutcome, OperationsPortError>
+            _decide: D,
+        ) -> Result<BatchPasteReport, OperationsPortError>
         where
-            P: Fn(TransferProgress) + Send,
+            P: Fn(TransferProgress) + Send + 'static,
+            D: FnMut(&ConflictInfo) -> CollisionDecision + Send + 'static,
         {
-            Err(OperationsPortError::CancelledBeforeStart)
+            if request.sources.is_empty() {
+                return Ok(BatchPasteReport::new(
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    0,
+                    Transaction::complete(UndoOperation::Move, Vec::new()),
+                ));
+            }
+            let mut transferred = Vec::new();
+            let mut steps = Vec::new();
+            for _ in &request.sources {
+                let entry_id = EntryIdIssuer::new().issue_from_file_identity(
+                    &RootId("test".to_owned()),
+                    FileIdentity {
+                        volume_serial: 1,
+                        file_id: self.next_entry.get(),
+                    },
+                );
+                self.next_entry.set(self.next_entry.get() + 1);
+                let step = winds_core::undo::UndoStep::moved(
+                    entry_id.clone(),
+                    self.paste_from.borrow().clone(),
+                    std::path::PathBuf::from("C:/data/目标.txt"),
+                );
+                steps.push(step.clone());
+                transferred.push(TransferredEntry::new(
+                    entry_id,
+                    EntryName::new("目标.txt").expect("stub name is valid"),
+                    Transaction::complete(UndoOperation::Move, vec![step]),
+                ));
+            }
+            Ok(BatchPasteReport::new(
+                transferred,
+                Vec::new(),
+                Vec::new(),
+                0,
+                Transaction::complete(UndoOperation::Move, steps),
+            ))
         }
 
         async fn create_entry(
@@ -557,6 +731,82 @@ mod tests {
             "the merged transaction only holds the successful steps"
         );
         assert_eq!(ops.undo_depth(), 0, "one undo consumed the whole batch");
+    }
+
+    #[test]
+    fn a_batch_paste_is_one_undo_step_and_reports_the_entries() {
+        let (stub, _) = stub();
+        let ops = EntryOperations::new(stub);
+
+        let record = block_on(ops.paste_batch(
+            BatchTransferRequest {
+                sources: vec![root_target(), root_target()],
+                dest_parent: root_target(),
+                intent: PasteIntent::Move,
+                allow_permanent_overwrite: false,
+            },
+            CancelToken::new(),
+            |_| {},
+            |_: &ConflictInfo| unreachable!("the stub never conflicts"),
+        ))
+        .expect("the paste commits");
+        assert_eq!(record.transferred.len(), 2);
+        assert!(record.skipped.is_empty());
+        assert!(record.failures.is_empty());
+        assert_eq!(record.cancelled_unprocessed, 0);
+        assert!(record.undoable, "the merged transaction entered the scope");
+        assert!(!record.undo_degraded);
+        assert_eq!(ops.undo_depth(), 1, "the whole paste is one undo step");
+
+        let pasted = block_on(async {
+            ops.undo_entry()
+                .await
+                .expect("a transaction is queued")
+                .expect("the rollback runs")
+        });
+        assert_eq!(pasted.operation, UndoOperation::Move);
+        assert_eq!(ops.undo_depth(), 0, "one undo consumed the whole paste");
+    }
+
+    #[test]
+    fn a_paste_over_the_single_step_budget_reports_degraded() {
+        let (stub, _) = stub();
+        *stub.paste_from.borrow_mut() = PathBuf::from("n".repeat(UNDO_STEP_BYTE_LIMIT + 1));
+        let ops = EntryOperations::new(stub);
+
+        let record = block_on(ops.paste_batch(
+            BatchTransferRequest {
+                sources: vec![root_target()],
+                dest_parent: root_target(),
+                intent: PasteIntent::Move,
+                allow_permanent_overwrite: false,
+            },
+            CancelToken::new(),
+            |_| {},
+            |_: &ConflictInfo| unreachable!("the stub never conflicts"),
+        ))
+        .expect("the paste commits");
+        assert!(!record.undoable, "a degraded paste is not undoable");
+        assert!(record.undo_degraded, "the degradation surfaces to the app");
+        assert_eq!(
+            ops.undo_depth(),
+            0,
+            "a degraded transaction never enters the stack"
+        );
+    }
+
+    #[test]
+    fn a_delete_over_the_single_step_budget_reports_degraded() {
+        let (stub, _) = stub();
+        let ops = EntryOperations::new(stub);
+        let parent = root_target();
+        let long_name = "n".repeat(UNDO_STEP_BYTE_LIMIT + 1);
+
+        let record =
+            block_on(ops.delete_entry(&parent, &long_name, false)).expect("the delete commits");
+        assert!(!record.undoable, "a degraded delete is not undoable");
+        assert!(record.degraded, "the degradation surfaces to the app");
+        assert_eq!(ops.undo_depth(), 0);
     }
 
     #[test]

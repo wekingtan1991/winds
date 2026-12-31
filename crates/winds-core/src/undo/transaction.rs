@@ -1,7 +1,7 @@
 //! Transaction data recorded for undo: operation kind, steps, and completion.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::contract::EntryId;
 
@@ -63,6 +63,39 @@ impl RecycleEntry {
     }
 }
 
+/// Opaque handle of an entry backed up in the session overwrite staging area
+/// (ADR-0004「覆盖暂存区」).
+///
+/// Issued by the host overwrite-staging capability when an overwrite stages
+/// the replaced occupant aside, and handed back to restore the occupant
+/// during rollback or to discard it when its transaction leaves the undo
+/// stack. The token is redacted from `Debug` output so it cannot leak into
+/// logs.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct StagedOverwrite {
+    token: String,
+}
+
+impl fmt::Debug for StagedOverwrite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StagedOverwrite(..)")
+    }
+}
+
+impl StagedOverwrite {
+    /// Wraps the capability-issued token identifying the staged backup.
+    pub fn new(token: impl Into<String>) -> Self {
+        Self {
+            token: token.into(),
+        }
+    }
+
+    /// Returns the capability-issued token for the host staging implementation.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
 /// One successfully applied item and the information needed to reverse it.
 ///
 /// Paths and recycle-bin tokens are excluded from `Debug` output so a
@@ -110,6 +143,17 @@ pub enum UndoStep {
         /// Recycle-bin handle returned by the host delete capability.
         recycle: RecycleEntry,
     },
+    /// An occupant that an overwrite staged aside; rollback restores it to
+    /// `target` — under the conflict-recovery name when the overwrite product
+    /// still occupies the path (ADR-0004「覆盖暂存区」).
+    Overwrote {
+        /// Logical identifier of the staged occupant.
+        entry_id: EntryId,
+        /// Path the occupant occupied before the overwrite replaced it.
+        target: PathBuf,
+        /// Overwrite-staging handle returned by the host staging capability.
+        staged: StagedOverwrite,
+    },
 }
 
 impl UndoStep {
@@ -156,6 +200,19 @@ impl UndoStep {
         }
     }
 
+    /// Records an overwrite whose occupant was staged aside with its handle.
+    pub fn overwrote(
+        entry_id: EntryId,
+        target: impl Into<PathBuf>,
+        staged: StagedOverwrite,
+    ) -> Self {
+        Self::Overwrote {
+            entry_id,
+            target: target.into(),
+            staged,
+        }
+    }
+
     /// Returns the logical identifier of the affected entry.
     pub fn entry_id(&self) -> &EntryId {
         match self {
@@ -163,7 +220,26 @@ impl UndoStep {
             | Self::CreatedFile { entry_id, .. }
             | Self::Renamed { entry_id, .. }
             | Self::Moved { entry_id, .. }
-            | Self::Deleted { entry_id, .. } => entry_id,
+            | Self::Deleted { entry_id, .. }
+            | Self::Overwrote { entry_id, .. } => entry_id,
+        }
+    }
+
+    /// Returns the path and handle bytes the step holds, the estimate the
+    /// single-step undo budget is computed from (ADR-0004「单步上限」).
+    pub(crate) fn held_bytes(&self) -> usize {
+        fn path_bytes(path: &Path) -> usize {
+            path.as_os_str().len()
+        }
+        match self {
+            Self::CreatedFolder { path, .. } | Self::CreatedFile { path, .. } => path_bytes(path),
+            Self::Renamed { from, to, .. } | Self::Moved { from, to, .. } => {
+                path_bytes(from) + path_bytes(to)
+            }
+            Self::Deleted {
+                original, recycle, ..
+            } => path_bytes(original) + recycle.token.len(),
+            Self::Overwrote { target, staged, .. } => path_bytes(target) + staged.token.len(),
         }
     }
 }
@@ -189,6 +265,10 @@ impl fmt::Debug for UndoStep {
                 .finish_non_exhaustive(),
             Self::Deleted { entry_id, .. } => f
                 .debug_struct("UndoStep::Deleted")
+                .field("entry_id", entry_id)
+                .finish_non_exhaustive(),
+            Self::Overwrote { entry_id, .. } => f
+                .debug_struct("UndoStep::Overwrote")
                 .field("entry_id", entry_id)
                 .finish_non_exhaustive(),
         }

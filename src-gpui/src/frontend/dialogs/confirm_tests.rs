@@ -165,6 +165,7 @@ fn setup(cx: &mut TestAppContext, files: &[&str]) -> Fixture {
             media: Some(Arc::new(StaticMediaProbe(MediaKind::Removable))),
             recycle_sink: Some(Arc::new(PurgeOnlySink)),
             recycle_restore: no_recycle_restore(),
+            overwrite_stage: None,
             conflict_names: ConflictNameTemplate::new(""),
             no_replace_rename: None,
         },

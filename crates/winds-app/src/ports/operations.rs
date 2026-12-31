@@ -1,46 +1,39 @@
 //! File-operations side-effect port and its dedicated error enum.
 //!
-//! The port carries the transfer use case (paste) and the entry-mutation use
-//! case (inline create and rename): the host adapter runs the synchronous
+//! The port carries the batch paste use case and the entry-mutation use case
+//! (inline create and rename): the host adapter runs the synchronous
 //! `winds-core` engine on a background executor (ADR-0007) and forwards
-//! progress snapshots while honouring the cancel token. The `undo_degraded`
-//! field of [`TransferOutcome`] is the ADR-0004 terminal hook: it stays
-//! `false` until the single-step budget judgment lands and marks a transfer
-//! whose undo was refused as not undoable.
+//! progress snapshots while honouring the cancel token. The undo budget and
+//! the overwrite staging area (ADR-0004) judge at the undo scope, so the
+//! use case reports the real degradation (`PasteRecord::undo_degraded`,
+//! [`DeleteRecord::degraded`]) instead of a constant.
 
 use thiserror::Error;
 
 use winds_core::contract::{DirTarget, EntryId, EntryName};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
-use winds_core::operations::{CollisionPolicy, OperationsError, PasteIntent, TransferProgress};
+use winds_core::operations::{
+    BatchPasteReport, CollisionDecision, ConflictInfo, OperationsError, PasteIntent,
+    TransferProgress,
+};
 use winds_core::undo::{ConflictRename, Transaction, UndoOperation};
 
 use crate::cancellation::CancelToken;
 
-/// One paste-transfer request for [`OperationsPort::transfer`].
+/// One batch paste request for [`OperationsPort::transfer_batch`].
 #[derive(Clone, Debug)]
-pub struct TransferRequest {
-    /// Logical target of the entry to transfer.
-    pub source: DirTarget,
+pub struct BatchTransferRequest {
+    /// Logical targets of the entries to transfer.
+    pub sources: Vec<DirTarget>,
     /// Logical target of the destination folder.
     pub dest_parent: DirTarget,
-    /// Whether the paste copies or moves the entry.
+    /// Whether the paste copies or moves the entries.
     pub intent: PasteIntent,
-    /// How an occupied destination name is resolved.
-    pub collision: CollisionPolicy,
-}
-
-/// Result of one completed transfer.
-#[derive(Clone, Debug)]
-pub struct TransferOutcome {
-    /// Logical identifier of the entry at its destination.
-    pub entry_id: EntryId,
-    /// Entry name kept at the destination (possibly auto-renamed).
-    pub name: EntryName,
-    /// ADR-0004 hook: `true` marks a transfer whose undo was refused by the
-    /// single-step budget, so the interface must present it as not undoable.
-    /// Stays `false` until the budget judgment lands (WND-33 interface slot).
-    pub undo_degraded: bool,
+    /// Whether an overwrite on a network or unknown destination may delete
+    /// the occupant irreversibly (ADR-0004「网络目的地」); without it such a
+    /// replace is refused with the irreversibility error so the caller can
+    /// raise the strong confirm.
+    pub allow_permanent_overwrite: bool,
 }
 
 /// Which entry kind a create makes.
@@ -106,8 +99,13 @@ pub struct DeleteRecord {
     /// Logical identifier of the deleted entry.
     pub entry_id: EntryId,
     /// Whether the delete left an undoable transaction (`false` marks a
-    /// permanent delete, which never enters the undo stack per ADR-0004).
+    /// permanent delete, which never enters the undo stack per ADR-0004, and
+    /// a transaction the single-step budget refused).
     pub undoable: bool,
+    /// Whether the single-step undo budget refused the transaction
+    /// (ADR-0004「单步上限」): the delete succeeded but is not undoable, so
+    /// the interface must present it as degraded.
+    pub degraded: bool,
 }
 
 /// One rollback step that could not be undone, redacted to a locale key.
@@ -143,18 +141,25 @@ pub struct UndoRecord {
 /// no partial output behind (the engine removes what it created).
 #[allow(async_fn_in_trait)]
 pub trait OperationsPort {
-    /// Transfers one entry for a paste, reporting progress snapshots.
+    /// Transfers several entries for one batch paste, reporting merged
+    /// progress snapshots and asking `decide` on every destination-name
+    /// conflict (WND-140). The engine calls the conflict callback on the
+    /// background thread inside the engine call, so the caller's closure
+    /// owns its own marshaling to the interface thread.
     ///
-    /// `on_progress` is invoked from the engine's entry boundaries; the host
-    /// adapter decides how those callbacks reach the interface thread.
-    async fn transfer<P>(
+    /// The returned report merges the run into one undo transaction and
+    /// counts successes, skips, failures and cancelled-unprocessed entries
+    /// per ADR-0004.
+    async fn transfer_batch<P, D>(
         &self,
-        request: TransferRequest,
+        request: BatchTransferRequest,
         cancel: CancelToken,
         on_progress: P,
-    ) -> Result<TransferOutcome, OperationsPortError>
+        decide: D,
+    ) -> Result<BatchPasteReport, OperationsPortError>
     where
-        P: Fn(TransferProgress) + Send + 'static;
+        P: Fn(TransferProgress) + Send + 'static,
+        D: FnMut(&ConflictInfo) -> CollisionDecision + Send + 'static;
 
     /// Creates one empty entry under `parent`.
     ///
