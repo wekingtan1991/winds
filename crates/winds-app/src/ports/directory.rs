@@ -1,11 +1,14 @@
 //! Directory enumeration side-effect port and its dedicated error enum.
 
+use std::sync::Arc;
+
 use thiserror::Error;
 
 use winds_core::contract::{DirTarget, PageRequest, PageResponse};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
 use winds_core::listing::ListingError;
 use winds_core::paths::{AddressLocation, PathsError};
+use winds_core::watch::{WatchError, WatchSink};
 
 use crate::cancellation::CancelToken;
 
@@ -61,6 +64,26 @@ pub trait DirectoryPort {
     fn last_page_observation(&self) -> Option<PageObservation> {
         None
     }
+
+    /// Declares `target` as the watched directory; merged deliveries reach `sink`.
+    ///
+    /// The default reports [`WatchError::Unavailable`] so ports without a
+    /// watch backend degrade conservatively instead of pretending to watch.
+    fn watch_directory(
+        &self,
+        target: &DirTarget,
+        sink: Arc<dyn WatchSink>,
+    ) -> Result<(), DirectoryError> {
+        let _ = (target, sink);
+        Err(DirectoryError::Watch(WatchError::Unavailable))
+    }
+
+    /// Releases the watch declaration of `target`, if the port holds one.
+    ///
+    /// The default does nothing for ports without a watch backend.
+    fn unwatch_directory(&self, target: &DirTarget) {
+        let _ = target;
+    }
 }
 
 /// Errors produced by [`DirectoryPort`].
@@ -77,6 +100,9 @@ pub enum DirectoryError {
     /// The request was cancelled before a page was produced.
     #[error("directory enumeration cancelled")]
     Cancelled,
+    /// The directory watch declaration was rejected or is unavailable.
+    #[error(transparent)]
+    Watch(#[from] WatchError),
 }
 
 impl UserFacingError for DirectoryError {
@@ -85,6 +111,7 @@ impl UserFacingError for DirectoryError {
             Self::Listing(error) => error.message_key(),
             Self::Paths(error) => error.message_key(),
             Self::Cancelled => MessageKey::LISTING_CANCELLED,
+            Self::Watch(error) => error.message_key(),
         }
     }
 }
@@ -119,5 +146,8 @@ mod tests {
             address.user_summary().key(),
             MessageKey::PATHS_INVALID_ADDRESS
         );
+
+        let watch = DirectoryError::from(winds_core::watch::WatchError::Unavailable);
+        assert_eq!(watch.user_summary().key(), MessageKey::WATCH_UNAVAILABLE);
     }
 }

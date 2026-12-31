@@ -10,9 +10,9 @@
 
 ## 副作用隔离
 
-- 文件系统与路径处理经 `winds-core`；平台副作用经 `winds-app` 的 `ShellPort`、`DialogPort`、`UpdatePort`、`SettingsStore` 走端口。Windows 专属文件系统能力（占位判定、介质判定、回收站）由 `winds-core` 定义接口、`src/platform/` 实现并注入核心层（见 [ADR-0009](../adr/0009-windows-fs-capability-ownership.md)）。
+- 文件系统与路径处理经 `winds-core`；平台副作用经 `winds-app` 的 `ShellPort`、`DialogPort`、`UpdatePort`、`SettingsStore` 走端口。Windows 专属文件系统能力（占位判定、介质判定、回收站）由 `winds-core` 定义接口、`src/platform/` 实现并注入核心层（见 [ADR-0009](../adr/0009-windows-fs-capability-ownership.md)）；目录监视沿用同一归属规则，后端位于 `src/platform/watch.rs`。
 - 视图层与纯逻辑层不直接调用 Windows API，也不直接读写系统设置。
 
 ## 待定项
 
-- 单实例锁、数据目录布局与实例准备（`instance.rs`：`enter_instance`、`Instance`、`EnterInstance`、`product_start`、`ProductStart`、`home_directory`、`product_start_directory`）已在 `src/platform/` 实现；`platform` 作为叶子模块只依赖同模块内部项与 `winds-core` / 系统 API，不反向依赖 `frontend` 或 `host`。托盘与快捷键的具体范围随对应实现票拍板，当前没有实现。
+- 单实例锁、数据目录布局与实例准备（`instance.rs`：`enter_instance`、`Instance`、`EnterInstance`、`product_start`、`ProductStart`、`home_directory`、`product_start_directory`）已在 `src/platform/` 实现；目录监视的 `ReadDirectoryChangesW` 后端位于 `platform/watch.rs`，由宿主启动时注入。`platform` 作为叶子模块只依赖同模块内部项与 `winds-core` / 系统 API，不反向依赖 `frontend` 或 `host`。托盘与快捷键的具体范围随对应实现票拍板，当前没有实现。

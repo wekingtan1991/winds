@@ -66,6 +66,7 @@
 - [技术栈](architecture/tech-stack.md)：语言、界面栈、脚本工具与依赖约束
 - [winds-core](architecture/core.md)：核心层职责与主题划分
   - [分页与文件列表](architecture/core/listing.md)：单页上限、枚举、过滤与排序
+  - [目录监视](architecture/core/watch.md)：后端归属、去抖合并、溢出降级与刷新联动
   - [文件操作](architecture/core/operations.md)：文件操作与安全约束
   - [撤销语义](architecture/core/undo.md)：Transaction 与 Undo Scope
   - [路径与标识](architecture/core/paths.md)：逻辑标识与路径边界

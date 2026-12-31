@@ -8709,6 +8709,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "windows 0.62.2",
  "winds-app",
  "winds-core",
  "winds-view-logic",

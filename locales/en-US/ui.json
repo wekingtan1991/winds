@@ -39,6 +39,8 @@
   "error.listing.page_out_of_range": "The requested page is out of range",
   "error.listing.page_too_large": "The page size exceeds the limit",
   "error.listing.cancelled": "Directory enumeration cancelled",
+  "error.watch.unavailable": "Directory watching is currently unavailable",
+  "error.watch.failed": "Directory watching failed to start",
   "error.operations.create_failed": "Failed to create the item",
   "error.operations.rename_failed": "Failed to rename the item",
   "error.operations.copy_failed": "Failed to copy the item",

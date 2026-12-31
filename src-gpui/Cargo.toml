@@ -18,5 +18,14 @@ winds-view-logic = { path = "../crates/winds-view-logic" }
 [dev-dependencies]
 gpui-kit = { version = "=1.1.0", features = ["test-support"] }
 
+# Windows-only host hooks (directory watch backend); the `windows` crate is empty on other targets.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+
 [lints]
 workspace = true

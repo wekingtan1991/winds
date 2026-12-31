@@ -18,7 +18,7 @@
 | `src/frontend/dialogs/` | 占位 | 对话框 |
 | `src/frontend/menus/` | 占位 | 右键菜单与菜单 |
 | `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子与隔离实例 |
-| `src/platform/` | 已实现数据目录布局、Windows 单实例锁与实例准备（`instance.rs`） | 平台适配（叶子模块，不依赖 `frontend` 或 `host`） |
+| `src/platform/` | 已实现数据目录布局、Windows 单实例锁、实例准备（`instance.rs`）与目录监视后端（`watch.rs`） | 平台适配（叶子模块，不依赖 `frontend` 或 `host`） |
 
 ## 边界
 

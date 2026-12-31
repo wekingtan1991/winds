@@ -22,6 +22,7 @@
 ## 主题页面
 
 - [分页与文件列表](core/listing.md)：单页上限、枚举、排序口径、快照生命周期与分组投影。
+- [目录监视](core/watch.md)：后端归属、`DirTarget` 解析、去抖合并、溢出降级与刷新联动。
 - [文件操作](core/operations.md)：文件操作与安全约束。
 - [撤销语义](core/undo.md)：Transaction、Undo Scope 与默认深度。
 - [路径与标识](core/paths.md)：逻辑标识、路径拼装与边界。
@@ -29,4 +30,4 @@
 
 ## 当前实现
 
-`crates/winds-core` 已有 `MAX_PAGE_SIZE`、`contract.rs` 的分页契约与 `EntryId` 签发体系（含 `FileEntry`、`EntryRow`、游标与虚拟根标识）、`diagnostics` 的诊断上下文与脱敏摘要、`batch` 的跳过并汇总结构、`paths` 的路径引擎与地址栏输入解析/位置描述（`parse_address_text`、`describe_location`、`resolve_address`）及占位语义接口位、`listing` 的真实目录枚举与排序键快照（含刷新重枚举与 NTFS 文件身份探测）、`undo` 的撤销事务引擎（`Transaction`、`UndoScope`、按条目回滚与冲突恢复名，回收站经能力接口注入），以及 `listing`、`operations`、`undo` 各自的 `thiserror` 错误枚举；文件操作与过滤执行逻辑按对应实现补齐。
+`crates/winds-core` 已有 `MAX_PAGE_SIZE`、`contract.rs` 的分页契约与 `EntryId` 签发体系（含 `FileEntry`、`EntryRow`、游标与虚拟根标识）、`diagnostics` 的诊断上下文与脱敏摘要、`batch` 的跳过并汇总结构、`paths` 的路径引擎与地址栏输入解析/位置描述（`parse_address_text`、`describe_location`、`resolve_address`）及占位语义接口位、`listing` 的真实目录枚举与排序键快照（含刷新重枚举与 NTFS 文件身份探测）、`watch` 的目录监视能力接口与去抖合并/溢出降级/刷新联动编排、`undo` 的撤销事务引擎（`Transaction`、`UndoScope`、按条目回滚与冲突恢复名，回收站经能力接口注入），以及 `listing`、`watch`、`operations`、`undo` 各自的 `thiserror` 错误枚举；文件操作与过滤执行逻辑按对应实现补齐。

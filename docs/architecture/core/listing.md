@@ -38,14 +38,14 @@
 - **新建**：`PageRequest.snapshot` 为 `None` 时重新枚举目录，生成新的 `SnapshotId` 并替换该目录的活动快照。
 - **复用**：`snapshot` 引用有效快照且目标、排序、过滤意图一致时直接切片返回，不重新读取目录。
 - **排序重算**：`snapshot` 有效但排序意图变化时，使用快照内已记录的排序键重排，不重扫目录；生成新的 `SnapshotId`，旧快照失效。
-- **刷新**：`ListingEngine::refresh` 重新枚举目录并按 `EntryId` token 比较差异，返回新增、移除、更新计数与新快照标识；保留原快照的排序意图。
+- **刷新**：`ListingEngine::refresh` 重新枚举目录并按 `EntryId` token 比较差异，返回新增、移除、更新计数与新快照标识；保留原快照的排序意图。目录监视经去抖合并后以同一刷新入口更新快照，口径见[目录监视](watch.md)。
 - **失效响应**：请求未知、已失效或目标不匹配的快照时返回空行，游标回显请求的快照标识且 `snapshot_valid` 为 `false`，不按错误处理。
 - **标识稳定**：NTFS 使用卷序列号与 128 位 FileId 签发 `Stable` 标识，未替换条目在刷新后保持同一标识；非 NTFS、UNC 与网络路径按刷新代数重签并声明 `ReissuedOnRefresh`；目录中任一文件身份探测失败时整份快照退化为重签声明。
 
 ## 当前实现
 
 - 分页请求、响应、排序快照游标与 `RowKind` 行形态定义在 `crates/winds-core/src/contract.rs`，字段与标识语义见[数据契约](contract.md)。
-- `ListingEngine` 实现 `DirectoryEnumerator::list_page`，在 `crates/winds-core/src/listing/` 内完成真实目录读取、NTFS 文件身份探测、排序键快照、刷新重枚举与子目录目标解析。
+- `ListingEngine` 实现 `DirectoryEnumerator::list_page`，在 `crates/winds-core/src/listing/` 内完成真实目录读取、NTFS 文件身份探测、排序键快照、刷新重枚举与子目录目标解析；目录变更的监视与刷新联动位于 `src/watch.rs`（见[目录监视](watch.md)）。
 - 后台枚举仅在解析 `DirTarget` 阶段持有路径引擎锁，同时需要两把锁时保持 `store` → `paths` 顺序；目录磁盘读取在锁外执行，慢枚举不阻塞地址解析等路径操作。
 - 文件身份探测仅在 `winds-core` 的 Windows 条件编译子模块内直连 kernel32，不新增依赖；回收站、介质判定与占位文件判定的接口与语义在 `winds-core`，Windows 实现由宿主在 `src/platform/` 提供并注入（见 [ADR-0009](../../adr/0009-windows-fs-capability-ownership.md)），实现尚未落地，占位状态当前记为 `Local`。
 - 单页上限由 `PageResponse::new` 与 `PageRequest::validate` 守住；接口形状断言锁定 `DirectoryEnumerator::list_page` 为唯一枚举入口，并递归扫描源码禁止一次性返回整目录的 API。

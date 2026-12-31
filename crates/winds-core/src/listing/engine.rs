@@ -159,7 +159,7 @@ impl ListingEngine {
     /// Resolves `target` while holding the store and path locks in the
     /// established `store` then `paths` order; both guards drop before any
     /// directory IO starts so address resolution is never blocked by reads.
-    fn resolve_target(&self, target: &DirTarget) -> Result<ResolvedPath, ListingError> {
+    pub(crate) fn resolve_target(&self, target: &DirTarget) -> Result<ResolvedPath, ListingError> {
         let store = self.lock_store();
         let paths = self.lock_paths();
         resolve_target(&store.entry_paths, &paths, target)

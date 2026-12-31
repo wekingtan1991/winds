@@ -39,6 +39,8 @@
   "error.listing.page_out_of_range": "请求的页码超出范围",
   "error.listing.page_too_large": "单页条目数超出上限",
   "error.listing.cancelled": "目录枚举已取消",
+  "error.watch.unavailable": "目录监视当前不可用",
+  "error.watch.failed": "目录监视启动失败",
   "error.operations.create_failed": "新建失败",
   "error.operations.rename_failed": "重命名失败",
   "error.operations.copy_failed": "复制失败",

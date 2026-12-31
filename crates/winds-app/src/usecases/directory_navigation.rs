@@ -1,8 +1,9 @@
 //! Directory navigation and paged enumeration use case.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use winds_core::contract::{DirTarget, PageRequest, PageResponse};
+use winds_core::watch::WatchSink;
 
 use crate::cancellation::CancelToken;
 use crate::ports::directory::{DirectoryError, DirectoryPort, PageObservation};
@@ -42,16 +43,45 @@ impl<P: DirectoryPort> DirectoryNavigation<P> {
         }
     }
 
-    /// Switches to `target`, cancelling enumeration started for the previous directory.
+    /// Switches to `target`, cancelling enumeration started for the previous
+    /// directory and releasing the previous directory's watch declaration.
     pub fn navigate(&self, target: DirTarget) {
-        let mut active = self.lock_active();
-        if let Some(previous) = active.take() {
-            previous.cancel.cancel();
+        let (previous, changed) = {
+            let mut active = self.lock_active();
+            let previous = active.take();
+            if let Some(previous) = &previous {
+                previous.cancel.cancel();
+            }
+            let changed = previous
+                .as_ref()
+                .is_some_and(|previous| previous.target != target);
+            *active = Some(ActiveNavigation {
+                target,
+                cancel: CancelToken::new(),
+            });
+            (previous, changed)
+        };
+        if let Some(previous) = previous
+            && changed
+        {
+            self.port.unwatch_directory(&previous.target);
         }
-        *active = Some(ActiveNavigation {
-            target,
-            cancel: CancelToken::new(),
-        });
+    }
+
+    /// Declares a watch on the active navigation target; merged deliveries reach `sink`.
+    ///
+    /// Navigating away releases the declaration through
+    /// [`DirectoryPort::unwatch_directory`]. Returns `Ok(())` without calling
+    /// the port when no navigation is active.
+    pub fn watch(&self, sink: Arc<dyn WatchSink>) -> Result<(), DirectoryError> {
+        let target = {
+            let active = self.lock_active();
+            match active.as_ref() {
+                Some(active) => active.target.clone(),
+                None => return Ok(()),
+            }
+        };
+        self.port.watch_directory(&target, sink)
     }
 
     /// Returns the active navigation target, if any.
@@ -142,6 +172,8 @@ mod tests {
         calls: Mutex<Vec<PageRequest>>,
         tokens: Mutex<Vec<CancelToken>>,
         address_inputs: Mutex<Vec<String>>,
+        watches: Mutex<Vec<DirTarget>>,
+        unwatches: Mutex<Vec<DirTarget>>,
         pages_produced: AtomicUsize,
         pending_once: AtomicBool,
         ignore_cancel: AtomicBool,
@@ -220,6 +252,66 @@ mod tests {
             self.state.pages_produced.fetch_add(1, Ordering::SeqCst);
             Ok(page(1))
         }
+
+        fn watch_directory(
+            &self,
+            target: &DirTarget,
+            _sink: Arc<dyn winds_core::watch::WatchSink>,
+        ) -> Result<(), DirectoryError> {
+            self.state
+                .watches
+                .lock()
+                .expect("watches lock")
+                .push(target.clone());
+            Ok(())
+        }
+
+        fn unwatch_directory(&self, target: &DirTarget) {
+            self.state
+                .unwatches
+                .lock()
+                .expect("unwatches lock")
+                .push(target.clone());
+        }
+    }
+
+    struct UnwatchablePort;
+
+    impl DirectoryPort for UnwatchablePort {
+        fn resolve_address(
+            &self,
+            _input: &str,
+        ) -> Result<winds_core::paths::AddressLocation, DirectoryError> {
+            Err(DirectoryError::Paths(
+                winds_core::paths::PathsError::InvalidAddress {
+                    context: DiagnosticContext::new("test"),
+                },
+            ))
+        }
+
+        fn resolve_child_directory(
+            &self,
+            _parent: &DirTarget,
+            _name: &str,
+        ) -> Result<winds_core::paths::AddressLocation, DirectoryError> {
+            Err(DirectoryError::Paths(
+                winds_core::paths::PathsError::InvalidAddress {
+                    context: DiagnosticContext::new("test"),
+                },
+            ))
+        }
+
+        async fn list_page(
+            &self,
+            _request: PageRequest,
+            _cancel: CancelToken,
+        ) -> Result<PageResponse, DirectoryError> {
+            Err(DirectoryError::Cancelled)
+        }
+    }
+
+    fn noop_sink() -> Arc<dyn winds_core::watch::WatchSink> {
+        Arc::new(|_delivery: winds_core::watch::WatchDelivery| {})
     }
 
     fn directory_target(file_id: u128) -> DirTarget {
@@ -405,5 +497,70 @@ mod tests {
         assert_send_static::<PageResponse>();
         assert_send_static::<CancelToken>();
         assert_send_static::<DirectoryError>();
+    }
+
+    #[test]
+    fn watch_declares_the_active_target_and_navigating_away_releases_it() {
+        let state = Arc::new(FakeState::default());
+        let navigation = DirectoryNavigation::new(FakeDirectoryPort {
+            state: state.clone(),
+        });
+        let first = directory_target(1);
+        let second = directory_target(2);
+
+        navigation
+            .watch(noop_sink())
+            .expect("watch without navigation is a no-op");
+        assert!(state.watches.lock().expect("watches lock").is_empty());
+
+        navigation.navigate(first.clone());
+        assert!(state.unwatches.lock().expect("unwatches lock").is_empty());
+        navigation
+            .watch(noop_sink())
+            .expect("watch declares on the active target");
+
+        navigation.navigate(second.clone());
+        assert_eq!(
+            state.unwatches.lock().expect("unwatches lock").as_slice(),
+            std::slice::from_ref(&first)
+        );
+        navigation
+            .watch(noop_sink())
+            .expect("watch declares again after navigation");
+        assert_eq!(
+            state.watches.lock().expect("watches lock").as_slice(),
+            [first, second]
+        );
+    }
+
+    #[test]
+    fn navigating_to_the_same_target_keeps_the_watch_declaration() {
+        let state = Arc::new(FakeState::default());
+        let navigation = DirectoryNavigation::new(FakeDirectoryPort {
+            state: state.clone(),
+        });
+        let target = directory_target(1);
+        navigation.navigate(target.clone());
+        navigation.watch(noop_sink()).expect("watch declares");
+
+        navigation.navigate(target.clone());
+        assert!(
+            state.unwatches.lock().expect("unwatches lock").is_empty(),
+            "re-navigating to the same directory keeps the watch declaration"
+        );
+        assert_eq!(
+            state.watches.lock().expect("watches lock").as_slice(),
+            std::slice::from_ref(&target)
+        );
+    }
+
+    #[test]
+    fn ports_without_watch_support_report_the_unavailable_summary() {
+        let navigation = DirectoryNavigation::new(UnwatchablePort);
+        navigation.navigate(directory_target(1));
+        let error = navigation
+            .watch(noop_sink())
+            .expect_err("default watch declaration is unavailable");
+        assert_eq!(error.user_summary().key(), MessageKey::WATCH_UNAVAILABLE);
     }
 }

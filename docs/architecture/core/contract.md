@@ -19,6 +19,9 @@
 | `SortIntent`、`SortField`、`SortDirection`、`FilterIntent` | `src/contract.rs` | 排序与过滤意图，执行位置在 `winds-core` |
 | `PageRequest`、`PageResponse`、`DirectoryEnumerator` | `src/contract.rs` | 分页请求、受上限约束的响应与唯一枚举契约 |
 | `ListingEngine`、`RefreshReport`、`DEFAULT_SORT` | `src/listing.rs` | 真实目录枚举引擎、刷新摘要与默认排序意图 |
+| `DirectoryWatch`、`WatchDelivery`、`EntryChange`、`WatchCause`、`WatchSink` | `src/watch.rs` | 目录监视编排、合并后送达结果与条目级差异 |
+| `DirectoryWatchBackend`、`WatchSubscription`、`WatchNotification`、`WatchChange`、`WatchAction`、`WatchError` | `src/watch.rs` | 同步监视后端能力接口、原始通知与错误枚举 |
+| `DEFAULT_DEBOUNCE` | `src/watch.rs` | 合并突发通知的静默窗口，当前为 120 ms |
 | `MessageKey` | `src/diagnostics.rs` | 错误与汇总对应的 `locales/` 键，键位集合由双语文案校验 |
 | `DiagnosticContext` | `src/diagnostics.rs` | 内部诊断上下文，保留操作名与路径，仅供本地诊断 |
 | `UserFacingSummary` | `src/diagnostics.rs` | 跨视图边界的脱敏摘要，只携带 `MessageKey` |
@@ -28,9 +31,9 @@
 | `UndoScope`、`UNDO_SCOPE_DEPTH`、`UndoContext`、`UndoOutcome`、`ConflictRename`、`UndoSkipped`、`RecordOutcome` | `src/undo/scope.rs` | 每窗口撤销栈、回滚上下文与脱敏的回滚结果 |
 | `RecycleBin`、`UndoStepBudget`、`OverwriteStaging` | `src/undo/scope.rs` | 宿主回收站能力接口与单步预算、覆盖暂存区的接口位 |
 | `ConflictNameTemplate` | `src/undo/naming.rs` | 冲突恢复名的本地化格式模板 |
-| `PathsError` / `ListingError` / `OperationsError` / `UndoError` | 各同名模块 | 按模块自带的错误枚举，不跨模块复用 |
+| `PathsError` / `ListingError` / `WatchError` / `OperationsError` / `UndoError` | 各同名模块 | 按模块自带的错误枚举，不跨模块复用 |
 
-`paths`、`listing`、`operations` 与 `undo` 的错误枚举内部保留路径与操作名，`Debug` 输出可用于本地诊断；对外只经 `UserFacingSummary` 给出 `MessageKey`，由宿主查 `locales/` 渲染，不把路径或原始异常回传视图层。`BatchOutcome` 以逻辑标识记录条目，承载部分完成与撤销降级两种终态，字段语义见[撤销与事务语义](../../adr/0004-undo-semantics.md)。`UndoOutcome` 中供视图层消费的只有逻辑标识、冲突改名的显示名与 `UndoSkipped::reason` 的 `MessageKey`；跳过条目在 `UndoSkipped` 内保留的领域错误（操作名、路径与错误源）仅用于本地诊断，不进入界面或日志。回滚实现见[撤销语义](undo.md)。汇总结构的用户可见呈现（状态栏汇总项、可展开详情、重试与跳过及撤销降级明示）见[错误与跳过汇总](../../design/error-summary.md)。
+`paths`、`listing`、`watch`、`operations` 与 `undo` 的错误枚举内部保留路径与操作名，`Debug` 输出可用于本地诊断；对外只经 `UserFacingSummary` 给出 `MessageKey`，由宿主查 `locales/` 渲染，不把路径或原始异常回传视图层。`BatchOutcome` 以逻辑标识记录条目，承载部分完成与撤销降级两种终态，字段语义见[撤销与事务语义](../../adr/0004-undo-semantics.md)。`UndoOutcome` 中供视图层消费的只有逻辑标识、冲突改名的显示名与 `UndoSkipped::reason` 的 `MessageKey`；跳过条目在 `UndoSkipped` 内保留的领域错误（操作名、路径与错误源）仅用于本地诊断，不进入界面或日志。回滚实现见[撤销语义](undo.md)。汇总结构的用户可见呈现（状态栏汇总项、可展开详情、重试与跳过及撤销降级明示）见[错误与跳过汇总](../../design/error-summary.md)。
 
 ## EntryId 签发与稳定性
 
@@ -70,7 +73,7 @@
 
 `PageResponse` 的字段私有，只能经 `PageResponse::new` 构造，构造函数拒绝超过 `MAX_PAGE_SIZE` 的行。`DirectoryEnumerator::list_page` 是唯一目录枚举入口，接口形状断言以函数指针锁定其签名，并以递归源码形状断言禁止返回整目录 `Vec` 的 API。类型级断言同时排除请求与游标中的路径字符串，并禁止逻辑类型实现 `AsRef<Path>`。
 
-`ListingEngine` 是 `DirectoryEnumerator` 的真实实现，持有 `PathEngine` 与内部快照存储。快照新建、复用、排序重算、刷新与失效响应语义，以及排序与分组口径见[分页与文件列表](listing.md)。
+`ListingEngine` 是 `DirectoryEnumerator` 的真实实现，持有 `PathEngine` 与内部快照存储。快照新建、复用、排序重算、刷新与失效响应语义，以及排序与分组口径见[分页与文件列表](listing.md)。`DirectoryWatch` 消费注入的 `DirectoryWatchBackend`，按[目录监视](watch.md)的去抖合并与溢出降级口径产出 `WatchDelivery`。
 
 ## 待定项
 
