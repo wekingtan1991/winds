@@ -10,7 +10,7 @@
 - 脱敏是格式化层的统一出口：每条日志的时间戳、级别、目标与全部字段值都先经 `logging::redact` 过滤（识别 `\\?\`、UNC、盘符路径与 `%VAR%` 根片段，贪婪吞并相邻文本、宁可多杀不放过），调用点不做各自把关；日志里只写脱敏 `MessageKey` 摘要，不写错误对象原文。
 - 机器核验评估结论：`secret-scan.mjs` 面向提交进仓库的内容，不扫运行时产物；运行时日志由脱敏层保证，`logging.rs` 的单元测试覆盖路径形态、贪婪吞并与「格式化事件不含路径」的端到端断言，`cargo test -p winds logging` 为对应机器核验入口。
 - 提交进仓库的内容（文档、AGENTS、注释、模拟数据）不描述开发者自己的机器与使用习惯：不写用户名、用户目录、已安装软件、后台进程、真实序列号 / MAC / IP。模拟数据使用虚构值。
-- 机器检查：`node scripts/secret-scan.mjs` 查常见凭据与上条隐私红线，`verify` 每次调用、CI 的 docs-lint job 与 git 钩子（提交前扫暂存区、推送前扫区间新增行，见[开发指南](README.md#git-钩子)）自动运行。身份值运行时取自本机，不写进仓库；输出只含位置、规则与长度。
+- 机器检查：`node scripts/secret-scan.mjs` 查常见凭据与上条隐私红线，覆盖文件内容、文件名与路径、提交说明与提交元数据；`--history` 遍历所有引用可达提交（含远端与 PR 引用），按 blob 哈希去重扫描全历史内容，仅本地按需运行；额外身份字面量通过 `WINDS_SECRET_SCAN_IDENTITIES` 或未跟踪的 `.scratch/secret-scan-identities.txt`（可用 `WINDS_SECRET_SCAN_IDENTITIES_FILE` 改路径，被 Git 跟踪则拒绝加载）提供。PNG 文件含 `tEXt` / `iTXt` / `zTXt` / `eXIf` 元数据块时按 `png-metadata` 拒绝提交。`verify` 每次调用、CI 的 docs-lint job 与 git 钩子（提交前扫暂存区内容与路径，推送前扫区间新增行与涉及路径，见[开发指南](README.md#git-钩子)）自动运行。身份值运行时取自本机与本地配置，不写进仓库；输出只含位置、规则与字符长度，不回显命中原文。
 
 ## 权限与边界
 
@@ -23,12 +23,13 @@
 - 0.x 依赖必须精确锁版（`=x.y.z`），禁止 `^` / `~`；季度审查并保留退出条件（ADR-0001）。
 - 不引入 pnpm / `node_modules`；工程脚本只用 Node 内置模块。
 - 新增依赖需要用户逐项拍板；不复制不可信的外部代码，需要 vendor 时按[第三方代码与补丁](gpui/vendor.md)处理。
+- `cargo audit` 接入评估结论：暂不接入 CI，依赖安全继续由季度审查人工处理，原因是它需要额外安装并定期锁定 `cargo-audit` 版本、访问外部 advisory 数据库，与当前零外部工具链的 PR 检查口径不一致。若后续接入，优先只在 nightly 跑一个非阻塞 job，工具版本精确锁版，扫描失败开跟踪票而不就地放宽依赖约束。
 
 ## 公开仓库与安全设置
 
 - 仓库以 Apache-2.0 公开，GitHub 侧开启 Secret Scanning、push protection 与 Dependabot alerts，口径见 [ADR-0010](../adr/0010-open-source-license.md)。
 - 不启用 CodeQL，也不启用 Dependabot 自动修复 PR；依赖升级仍在季度审查中手工处理，见[技术栈](../architecture/tech-stack.md)的「依赖约束」。
-- 提交作者邮箱不强制 noreply：非 noreply 邮箱只提示不拦截，本地钩子输出警告，CI 发 warning 且退出码为 0。
+- 提交作者邮箱不强制 noreply：非 noreply 邮箱只提示不拦截，本地 `commit-msg` 钩子经 `commit-lint` 打印警告，CI 的 `commit-lint` job 输出 `::warning::` 告警且退出码保持 0。
 - 安全漏洞不通过公开 issue 报告，按仓库根目录 `SECURITY.md` 的渠道私下报告。
 
 ## 界面与文案安全

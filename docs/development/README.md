@@ -33,10 +33,10 @@
 | `node scripts/scenario-registry.mjs` | 核对 22 场景登记表、基线一致性与两类 Rust 测试漂移 |
 | `node scripts/external-links.mjs [--dry-run]` | 外链检查；只挂 nightly 报警，`--dry-run` 只收集与去重，不发网络请求 |
 | `node scripts/selftest.mjs` | 脚本自检：各 lint 引擎、文案校验引擎、secret-scan 引擎与 verify 映射 |
-| `node scripts/commit-lint.mjs <消息文件…>`、`--git-log <范围>`、`--title <文本>` | 校验提交信息符合 Conventional Commits |
+| `node scripts/commit-lint.mjs <消息文件…>`、`--git-log <范围>`、`--title <文本>` | 校验提交信息符合 Conventional Commits；作者邮箱非 GitHub noreply 时只输出警告，退出码保持 0 |
 | `node scripts/ps1-ascii.mjs <文件…>` | 校验 PowerShell 脚本为纯 ASCII |
 | `node scripts/workflow-lint.mjs [<文件…>]` | 检查 workflow 文件：不做 YAML 解析，只查推送后 GitHub 才报错的写法与未固定 SHA 的 action；无参数时检查全部 workflow |
-| `node scripts/secret-scan.mjs [<文件…>]`、`--staged`、`--diff <范围>` | 敏感信息扫描；无参数时扫描全部已跟踪文件，`--staged` 扫暂存区内容，`--diff` 扫区间内提交新增的行 |
+| `node scripts/secret-scan.mjs [<文件…>]`、`--staged`、`--diff <范围>`、`--history`、`--message <文件>` | 敏感信息扫描；无参数时扫描全部已跟踪文件与未忽略文件的文件名和内容，`--staged` 扫暂存区内容与路径，`--diff` 扫区间内提交新增的行与涉及路径，`--history` 遍历所有引用可达提交的元数据、历史路径与去重后的 blob（仅本地按需运行），`--message` 只扫提交说明内容（供 `commit-msg` 钩子）；额外身份字面量见下方说明 |
 | `node scripts/module-cycles.mjs` | 检查 crate 顶层模块之间的依赖环 |
 | `start.bat` | 启动 dev-watch 的自动重建循环 |
 | `node scripts/dev-hold.mjs on [原因]`、`off`、`status` | 暂停、恢复或查看自动重建 |
@@ -50,13 +50,15 @@
 | `node tools/perf/frame-timing.mjs <trace.json…>` | 打印已有 trace 的各口径帧计时判定 |
 | `node tools/perf/regression.mjs <generate\|check\|reset\|judge> --criterion frameWork` | 回归层滚动基线：录制、判定（未回退自动滚动）、留痕重设与重判既有 trace |
 
+敏感信息扫描的额外身份字面量（如历史私人邮箱）通过 `WINDS_SECRET_SCAN_IDENTITIES` 环境变量（换行、逗号或分号分隔）或未跟踪的 `.scratch/secret-scan-identities.txt` 逐行配置；可用 `WINDS_SECRET_SCAN_IDENTITIES_FILE` 指向其他未跟踪文件，默认配置文件若被 Git 跟踪会直接拒绝运行。配置值只做运行时匹配，不写进仓库脚本、测试或文档。
+
 ## 按改动运行检查
 
 `node scripts/verify.mjs <文件…>` 按改动文件映射最小检查集，规则定义在 `scripts/lib/verify.mjs` 内；无自动检查的改动会输出对应的手工核对提示。当前映射如下：
 
 | 改动文件 | 运行的检查 |
 | --- | --- |
-| 任意文件，每次调用的第一步 | `node scripts/secret-scan.mjs`，无参数时扫描全部已跟踪文件 |
+| 任意文件，每次调用的第一步 | `node scripts/secret-scan.mjs`，无参数时扫描全部已跟踪文件与未忽略文件的文件名和内容 |
 | `crates/` 下的 Rust 文件 | `node scripts/module-cycles.mjs` 与 `cargo test -p <crate>`，仅识别 `winds-core`、`winds-view-logic`、`winds-app` |
 | `src-gpui/` 下的文件 | `node scripts/module-cycles.mjs` 与 `cargo check -p winds` |
 | `docs/` 下的 `.md` 与根 `README.md` | `node scripts/docs-lint.mjs`，并提示手工核对项 |
@@ -83,9 +85,9 @@ git config core.hooksPath .githooks
 
 | 钩子 | 时机 | 检查内容 | 被拦下时 |
 | --- | --- | --- | --- |
-| `commit-msg` | 提交信息写入历史前 | 提交信息符合 Conventional Commits；merge 提交跳过 | 按提示改写信息后重新提交 |
-| `pre-commit` | 提交写入历史前 | 对暂存区内容运行 `node scripts/secret-scan.mjs --staged`，对暂存的 `.mjs` 做 `node --check`、`.ps1` 做 ASCII 检查；不运行 cargo | 改掉命中的内容后重新暂存 |
-| `pre-push` | 推送传输前 | 对 `<远端>..<本地>` 区间的改动文件运行 `node scripts/verify.mjs`，对区间内新增的行运行 secret-scan；直推 `main` 且含非文档改动时拒绝 | 检查红先修实现；直推被拒改为推送分支并开 PR |
+| `commit-msg` | 提交信息写入历史前 | 提交信息符合 Conventional Commits；用 `secret-scan` 扫描提交说明；作者邮箱非 GitHub noreply 时打印警告但不拦截；merge 提交跳过 | 按提示改写信息后重新提交 |
+| `pre-commit` | 提交写入历史前 | 对暂存区内容与路径运行 `node scripts/secret-scan.mjs --staged`（含拒绝带 `tEXt` / `iTXt` / `zTXt` / `eXIf` 元数据块的 PNG），对暂存的 `.mjs` 做 `node --check`、`.ps1` 做 ASCII 检查；不运行 cargo | 改掉命中的内容后重新暂存 |
+| `pre-push` | 推送传输前 | 对 `<远端>..<本地>` 区间的改动文件运行 `node scripts/verify.mjs`，对区间内新增的行与涉及路径运行 secret-scan；直推 `main` 且含非文档改动时拒绝 | 检查红先修实现；直推被拒改为推送分支并开 PR |
 
 - 钩子按暂存区与提交区间取内容，不看工作区：只暂存了一部分的文件按将要提交的内容检查。推送新分支时，区间起点取与 `origin/main` 的分叉点。
 - 垫片需要 `node` 在 `PATH` 上。从找不到 Node 的图形工具提交会明确报错，不会静默放行；此时改在配好环境的终端提交。
@@ -136,7 +138,7 @@ node scripts/dev-hold.mjs off
 以下能力尚未实现，不要在文档或脚本中当作可用命令使用：
 
 - 回归层滚动基线与架构层两档增量判定已落地（`perf-check.ps1 -Layer`、`tools/perf/regression.mjs`）；跨环境（VM、独立环境）的对照设施仍待后续票。nightly 已接入 fps 采数观测（不判红），判据判定仍用本地 `tools/perf/perf-check.ps1`。
-- `cargo audit` 外部检查工具；当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
+- `cargo audit` 外部检查工具；评估结论见[安全](security.md)的「依赖与供应链」，当前未接入 CI。当前工作流运行 fmt、clippy、nextest、commit-lint、macOS target clippy、敏感信息扫描、workflow 检查与文档检查。
 - 文件操作、右键菜单、导航窗格与多标签页等真实文件管理界面其余部分；GPUI 依赖已按 ADR-0001 接入，主题、表格动画、帧计时探针、产品窗口宿主、单窗格三区骨架、分页列表与地址栏导航已落地，其余界面随实现票完成。
 
 新增工具或命令时，同步更新本页、`package.json` 的脚本入口（如需要）与 `verify.mjs` 的映射。

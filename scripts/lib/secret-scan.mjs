@@ -7,6 +7,10 @@
 /** Inline marker that exempts its line from every rule; it stays visible in diffs. */
 export const ALLOW_MARKER = 'secret-scan:allow';
 
+/** PNG chunks that carry free-form metadata (text, timestamps, camera data). */
+export const PNG_METADATA_CHUNKS = Object.freeze(['tEXt', 'iTXt', 'zTXt', 'eXIf']);
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
 // High-entropy runs must be at least this long and average at least this many
 // bits per character. Hex hashes top out at 4 bits, so they never qualify.
 const ENTROPY_MIN_LENGTH = 32;
@@ -81,14 +85,29 @@ export function mask(sample) {
 }
 
 /**
+ * Split a local identity configuration into literals. Newlines, commas and
+ * semicolons all separate values so the same parser serves an environment
+ * variable and a one-value-per-line file.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function parseExtraIdentities(text) {
+  return String(text ?? '')
+    .split(/[\r\n,;]+/)
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+/**
  * Reduce what the machine knows about its user to the literals worth searching
  * for. Values that are too short or generic are dropped so ordinary
  * documentation does not trip the scanner.
  * @param {{names?: string[], emails?: string[], username?: string, homeDir?: string,
- *          hostname?: string}} source
+ *          hostname?: string, extra?: string|string[]}} source extra literals
+ *          (for example a historical private address) from local config
  * @returns {string[]} distinct identity literals, longest first
  */
-export function identityValues({ names = [], emails = [], username = '', homeDir = '', hostname = '' } = {}) {
+export function identityValues({ names = [], emails = [], username = '', homeDir = '', hostname = '', extra = [] } = {}) {
   const values = new Set();
   const keep = (raw) => {
     const value = String(raw ?? '').trim();
@@ -97,15 +116,20 @@ export function identityValues({ names = [], emails = [], username = '', homeDir
     if (value.length < 4 || (numericOnly && value.length < 5)) return;
     values.add(value);
   };
+  const keepEmail = (raw) => {
+    const email = String(raw ?? '').trim();
+    keep(email);
+    if (!email.includes('@')) return;
+    for (const part of email.split('@')[0].split(/[.+_-]/)) keep(part);
+  };
 
   for (const name of names) keep(name);
-  for (const email of emails) {
-    keep(email);
-    for (const part of email.split('@')[0].split(/[.+_-]/)) keep(part);
-  }
+  for (const email of emails) keepEmail(email);
   keep(username);
   keep(homeDir.split(/[\\/]/).pop());
   keep(hostname);
+  const extras = Array.isArray(extra) ? extra : parseExtraIdentities(extra);
+  for (const value of extras) keep(value);
 
   return [...values].sort((a, b) => b.length - a.length);
 }
@@ -122,7 +146,7 @@ function identityPattern(identities) {
  * Scan one text for credentials and identity values.
  * @param {string} text file content
  * @param {{identities?: string[]}} options identity literals from identityValues()
- * @returns {Array<{rule: string, line: number, column: number, sample: string}>}
+ * @returns {Array<{rule: string, line: number, column: number, length: number, sample: string}>}
  *   one hit per non-overlapping match, 1-based positions, masked sample
  */
 export function scanText(text, { identities = [] } = {}) {
@@ -147,12 +171,108 @@ export function scanText(text, { identities = [] } = {}) {
         // is also a high-entropy run).
         if (spans.some(([s, e]) => start >= s && end <= e)) continue;
         spans.push([start, end]);
-        hits.push({ rule: rule.id, line: index + 1, column: start + 1, sample: mask(value) });
+        hits.push({ rule: rule.id, line: index + 1, column: start + 1, length: value.length, sample: mask(value) });
       }
     }
   });
 
   return hits.sort((a, b) => a.line - b.line || a.column - b.column || a.rule.localeCompare(b.rule));
+}
+
+/**
+ * Scan file names and path strings themselves, not just file contents. A
+ * checked-in file name can carry a token or a profile path just as a line can.
+ * @param {string[]} paths repo-relative or display path strings
+ * @param {{identities?: string[]}} options identity literals from identityValues()
+ * @returns {Array<{path: string, rule: string, line: number, column: number, length: number, sample: string}>}
+ */
+export function scanPaths(paths, { identities = [] } = {}) {
+  return paths.flatMap((pathText) =>
+    scanText(pathText, { identities }).map((hit) => ({ path: pathText, ...hit }))
+  );
+}
+
+/**
+ * Replace every matched span of a path with its length so a reported path does
+ * not echo the offending value.
+ * @param {string} pathText
+ * @param {Array<{column: number, length: number}>} hits hits for this path
+ * @returns {string}
+ */
+export function maskPath(pathText, hits) {
+  let masked = pathText;
+  for (const hit of [...hits].sort((a, b) => b.column - a.column)) {
+    const start = hit.column - 1;
+    const end = start + hit.length;
+    if (start < 0 || hit.length <= 0 || end > masked.length) continue;
+    masked = `${masked.slice(0, start)}<${hit.length} 字符>${masked.slice(end)}`;
+  }
+  return masked;
+}
+
+const COMMIT_FIELDS = Object.freeze([
+  ['authorName', 'author-name'],
+  ['authorEmail', 'author-email'],
+  ['committerName', 'committer-name'],
+  ['committerEmail', 'committer-email'],
+  ['message', 'message'],
+]);
+
+/**
+ * Scan commit metadata: message, author/committer names and addresses.
+ * @param {{sha: string, authorName?: string, authorEmail?: string,
+ *          committerName?: string, committerEmail?: string, message?: string}} commit
+ * @param {{identities?: string[]}} options identity literals from identityValues()
+ * @returns {Array<{sha: string, field: string, rule: string, line: number, column: number, length: number, sample: string}>}
+ */
+export function scanCommitMetadata(commit, { identities = [] } = {}) {
+  const hits = [];
+  for (const [key, field] of COMMIT_FIELDS) {
+    const value = commit[key];
+    if (!value) continue;
+    for (const hit of scanText(String(value), { identities })) {
+      hits.push({ sha: commit.sha, field, ...hit });
+    }
+  }
+  return hits;
+}
+
+/**
+ * Parse `git log -z --format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B` output.
+ * @param {string} output
+ * @returns {Array<{sha: string, authorName: string, authorEmail: string,
+ *                  committerName: string, committerEmail: string, message: string}>}
+ */
+export function parseCommitLog(output) {
+  return String(output)
+    .split('\0')
+    .filter(Boolean)
+    .map((record) => {
+      const [sha, authorName, authorEmail, committerName, committerEmail, ...message] = record.split('\x1f');
+      return { sha, authorName, authorEmail, committerName, committerEmail, message: message.join('\x1f') };
+    });
+}
+
+/**
+ * Return the metadata chunks found in a PNG buffer. Only valid PNG signatures
+ * are walked; a truncated file reports chunks completed before the break.
+ * @param {Buffer} buffer
+ * @returns {string[]} distinct chunk type names in file order
+ */
+export function pngMetadataChunks(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 8 || !buffer.subarray(0, 8).equals(PNG_SIGNATURE)) return [];
+  const found = [];
+  let offset = 8;
+  while (offset + 12 <= buffer.length) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.toString('latin1', offset + 4, offset + 8);
+    if (PNG_METADATA_CHUNKS.includes(type) && !found.includes(type)) found.push(type);
+    if (type === 'IEND') break;
+    const next = offset + 12 + length;
+    if (next <= offset || next > buffer.length) break;
+    offset = next;
+  }
+  return found;
 }
 
 const DIFF_HEADER = /^diff --git /;
