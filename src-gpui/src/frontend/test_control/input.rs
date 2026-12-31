@@ -460,12 +460,33 @@ fn dispatch_up(
     );
 }
 
+/// Whether the action travels through the window's mouse pipeline, which
+/// hit-tests the frame drawn last instead of drawing a dirty window first.
+fn is_mouse_action(action: &TestAction) -> bool {
+    matches!(
+        action,
+        TestAction::Move { .. }
+            | TestAction::Click { .. }
+            | TestAction::Down { .. }
+            | TestAction::Up { .. }
+            | TestAction::Drag { .. }
+            | TestAction::Scroll { .. }
+    )
+}
+
 /// Dispatches one action into the window without touching OS focus or the pointer.
 pub fn execute_action(
     window: &mut Window,
     cx: &mut App,
     action: &TestAction,
 ) -> Result<(), String> {
+    if is_mouse_action(action) {
+        // Keyboard dispatch draws a dirty window before routing keys, but
+        // mouse dispatch hit-tests the frame drawn last. Draw pending state
+        // changes here, or a click right after one would address the
+        // previous frame's elements.
+        window.draw(cx).clear(cx);
+    }
     match action {
         TestAction::Move { x, y } => {
             let modifiers = window.modifiers();
