@@ -79,9 +79,12 @@ pub trait UndoStepBudget: Send + Sync {
 /// Capacity, expiry, FIFO eviction, and restore-from-staging behavior land with
 /// the overwrite ticket. The scope notifies the slot when a transaction's
 /// backups become unreachable: when its step is evicted from the stack, when
-/// the step is undone, or when the budget rejects the transaction before it
-/// ever enters the stack. The slot object must be transferable across threads
-/// because the scope may live on the host's background executor (ADR-0007).
+/// the step is undone or popped for a caller-scheduled rollback, or when the
+/// budget rejects the transaction before it ever enters the stack. A
+/// transaction popped and pushed back can be released again on its later undo,
+/// so a repeated release must be a no-op. The slot object must be transferable
+/// across threads because the scope may live on the host's background executor
+/// (ADR-0007).
 pub trait OverwriteStaging: Send + Sync {
     /// Releases the backups staged for `transaction`.
     fn release(&mut self, transaction: &Transaction);
@@ -310,12 +313,19 @@ impl UndoScope {
     ///
     /// The rollback itself is blocking filesystem IO, so the host hands the
     /// popped transaction to a port that schedules the rollback on a
-    /// background executor (ADR-0007). A transaction returned here stays the
-    /// caller's responsibility: pushing it back restores the stack in its
-    /// original position (newest), which is how the use case puts it back when
-    /// the rollback could not be scheduled.
+    /// background executor (ADR-0007). The staged backups of the popped
+    /// transaction are released here, matching what [`Self::undo`] would do,
+    /// so a popped-and-rolled-back transaction cannot leak its backups. A
+    /// transaction returned here stays the caller's responsibility: pushing
+    /// it back restores the stack in its original position (newest) but not
+    /// its staged backups, which is how the use case puts it back when the
+    /// rollback could not be scheduled.
     pub fn pop_undo(&mut self) -> Option<Transaction> {
-        self.transactions.pop_back()
+        let transaction = self.transactions.pop_back()?;
+        if let Some(staging) = &mut self.staging {
+            staging.release(&transaction);
+        }
+        Some(transaction)
     }
 
     fn reject_transaction(&mut self, transaction: Transaction) -> RecordOutcome {

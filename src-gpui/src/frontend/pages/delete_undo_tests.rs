@@ -1,7 +1,9 @@
 //! Headless delete and undo wiring tests (WND-141): the medium policy
 //! routes a plain delete to the recycle bin, a refused medium raises the
-//! strong confirm behind Shift+Delete, and undo rolls the newest
-//! transaction back through the real recycle capability.
+//! strong confirm behind Shift+Delete, and one undo rolls the whole delete
+//! run back through the injected recycle capability (the fixed-medium wiring
+//! uses a local staging bin; the real shell path keeps its own
+//! availability-guarded coverage in `platform/recycle.rs`).
 
 use std::path::Path;
 use std::rc::Rc;

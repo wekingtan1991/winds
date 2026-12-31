@@ -3,8 +3,10 @@
 //! The use case forwards create, rename and delete calls to the operations
 //! port and pushes each undoable returned transaction into its own
 //! [`UndoScope`], so every user-visible mutation stays undoable through the
-//! undo entry point. Permanent deletes carry no transaction and never enter
-//! the stack (ADR-0004). Undo pops the newest transaction and schedules its
+//! undo entry point. A batch delete run is one user operation: its per-entry
+//! transactions merge into a single multi-step transaction that enters the
+//! scope once (ADR-0004). Permanent deletes carry no transaction and never
+//! enter the stack. Undo pops the newest transaction and schedules its
 //! blocking rollback through the port on a background executor (ADR-0007);
 //! name validation, conflict resolution and the rollback itself live in
 //! `winds-core`; this layer only orchestrates.
@@ -12,7 +14,7 @@
 use std::sync::Mutex;
 
 use winds_core::contract::{DirTarget, EntryId, EntryName};
-use winds_core::undo::UndoScope;
+use winds_core::undo::{Transaction, UndoOperation, UndoScope};
 
 use crate::ports::operations::{
     CreateEntryRequest, DeleteOutcome, DeleteRecord, DeleteRequest, EntryMutationOutcome,
@@ -133,6 +135,73 @@ impl<P: OperationsPort> EntryOperations<P> {
         Ok(DeleteRecord { entry_id, undoable })
     }
 
+    /// Deletes several entries under `parent` as one user operation (ADR-0004).
+    ///
+    /// Each entry still goes through the port one by one, but the per-entry
+    /// transactions merge into a single multi-step transaction that enters the
+    /// undo scope once, so one undo rolls the whole run back and a partially
+    /// completed batch stays a single undo step. Entries whose port call fails
+    /// contribute nothing; the successful part still rolls back as one unit.
+    /// The returned pairs keep the input order, each carrying the entry name
+    /// so callers can map outcomes back to their targets.
+    pub async fn delete_entries(
+        &self,
+        parent: &DirTarget,
+        names: Vec<String>,
+        allow_permanent: bool,
+    ) -> Vec<(String, Result<DeleteRecord, OperationsPortError>)> {
+        let mut results = Vec::with_capacity(names.len());
+        let mut steps = Vec::new();
+        let mut failed = false;
+        for name in names {
+            match self
+                .port
+                .delete_entry(DeleteRequest {
+                    parent: parent.clone(),
+                    name: name.clone(),
+                    allow_permanent,
+                })
+                .await
+            {
+                Ok(outcome) => {
+                    let DeleteOutcome {
+                        entry_id,
+                        transaction,
+                    } = outcome;
+                    let undoable = !transaction.is_empty();
+                    steps.extend(transaction.steps().iter().cloned());
+                    results.push((name, Ok(DeleteRecord { entry_id, undoable })));
+                }
+                Err(error) => {
+                    failed = true;
+                    results.push((name, Err(error)));
+                }
+            }
+        }
+        if !steps.is_empty() {
+            let transaction = if failed {
+                Transaction::partial(UndoOperation::Delete, steps)
+            } else {
+                Transaction::complete(UndoOperation::Delete, steps)
+            };
+            let recorded = matches!(
+                self.scope
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(transaction),
+                winds_core::undo::RecordOutcome::Recorded
+            );
+            if !recorded {
+                for (_, result) in &mut results {
+                    if let Ok(record) = result {
+                        record.undoable = false;
+                    }
+                }
+            }
+        }
+        results
+    }
+
     /// Rolls the newest transaction back through the port.
     ///
     /// Returns `None` when the stack is empty, so the caller distinguishes
@@ -184,7 +253,9 @@ mod tests {
     use winds_core::contract::{DirTarget, EntryIdIssuer, EntryName, FileIdentity};
     use winds_core::operations::TransferProgress;
     use winds_core::paths::RootId;
-    use winds_core::undo::{RecycleEntry, Transaction, UndoOperation, UndoStep};
+    use winds_core::undo::{
+        RecycleEntry, Transaction, TransactionCompletion, UndoOperation, UndoStep,
+    };
 
     use super::EntryOperations;
     use crate::cancellation::CancelToken;
@@ -201,10 +272,17 @@ mod tests {
         next_entry: Cell<u128>,
         /// Operations of the transactions the undo entry handed over.
         undo_calls: Rc<RefCell<Vec<UndoOperation>>>,
+        /// Step counts and completions of the transactions the undo entry
+        /// handed over, so tests can assert on the merged batch transaction.
+        undo_details: Rc<RefCell<Vec<(usize, TransactionCompletion)>>>,
         /// When set, the undo rollback fails and the transaction must be
         /// restored onto the scope. Shared with the test through an `Rc` so
         /// the flag can flip after the port moved into the use case.
         undo_fails: Rc<Cell<bool>>,
+        /// Port deletes from this 0-based call index on fail; defaults to
+        /// never failing so existing stub behavior stays unchanged.
+        fail_deletes_from: Cell<usize>,
+        delete_calls: Cell<usize>,
     }
 
     fn stub() -> (StubPort, Rc<RefCell<Vec<String>>>) {
@@ -213,7 +291,10 @@ mod tests {
             names: Rc::clone(&names),
             next_entry: Cell::new(1),
             undo_calls: Rc::new(RefCell::new(Vec::new())),
+            undo_details: Rc::new(RefCell::new(Vec::new())),
             undo_fails: Rc::new(Cell::new(false)),
+            fail_deletes_from: Cell::new(usize::MAX),
+            delete_calls: Cell::new(0),
         };
         (port, names)
     }
@@ -282,6 +363,11 @@ mod tests {
             &self,
             request: DeleteRequest,
         ) -> Result<DeleteOutcome, OperationsPortError> {
+            let call = self.delete_calls.get();
+            self.delete_calls.set(call + 1);
+            if call >= self.fail_deletes_from.get() {
+                return Err(OperationsPortError::CancelledBeforeStart);
+            }
             let entry_id = EntryIdIssuer::new().issue_from_file_identity(
                 &RootId("test".to_owned()),
                 FileIdentity {
@@ -316,6 +402,9 @@ mod tests {
             transaction: Transaction,
         ) -> Result<UndoRecord, OperationsPortError> {
             self.undo_calls.borrow_mut().push(transaction.operation());
+            self.undo_details
+                .borrow_mut()
+                .push((transaction.steps().len(), transaction.completion()));
             if self.undo_fails.get() {
                 return Err(OperationsPortError::CancelledBeforeStart);
             }
@@ -383,6 +472,91 @@ mod tests {
         );
         assert_eq!(names.borrow().as_slice(), ["报告.txt", "报告.txt"]);
         assert_eq!(ops.undo_depth(), 1, "only the recycle delete is undoable");
+    }
+
+    #[test]
+    fn a_batch_delete_merges_into_one_undo_step() {
+        let (stub, names) = stub();
+        let details = Rc::clone(&stub.undo_details);
+        let ops = EntryOperations::new(stub);
+        let parent = root_target();
+
+        let results = block_on(ops.delete_entries(
+            &parent,
+            vec!["一.txt".to_owned(), "二.txt".to_owned()],
+            false,
+        ));
+        assert!(
+            results.iter().all(|(name, result)| result
+                .as_ref()
+                .expect("the delete succeeds")
+                .undoable
+                && (name == "一.txt" || name == "二.txt")),
+            "every entry of the batch reports undoable"
+        );
+        assert_eq!(names.borrow().as_slice(), ["一.txt", "二.txt"]);
+        assert_eq!(ops.undo_depth(), 1, "the whole batch is a single undo step");
+
+        let record = block_on(async {
+            ops.undo_entry()
+                .await
+                .expect("a transaction is queued")
+                .expect("the rollback runs")
+        });
+        assert_eq!(record.operation, UndoOperation::Delete);
+        assert_eq!(
+            details.borrow().as_slice(),
+            &[(2, TransactionCompletion::Complete)],
+            "one undo carries every step of the batch"
+        );
+        assert_eq!(ops.undo_depth(), 0, "one undo consumed the whole batch");
+    }
+
+    #[test]
+    fn a_batch_with_failures_keeps_the_survivors_as_one_partial_step() {
+        let (stub, _) = stub();
+        stub.fail_deletes_from.set(1);
+        let details = Rc::clone(&stub.undo_details);
+        let ops = EntryOperations::new(stub);
+        let parent = root_target();
+
+        let results = block_on(ops.delete_entries(
+            &parent,
+            vec![
+                "一.txt".to_owned(),
+                "二.txt".to_owned(),
+                "三.txt".to_owned(),
+            ],
+            false,
+        ));
+        assert!(
+            results[0]
+                .1
+                .as_ref()
+                .expect("the first delete succeeds")
+                .undoable
+        );
+        assert!(results[1].1.is_err(), "the second entry fails");
+        assert!(results[2].1.is_err(), "the third entry fails");
+        assert_eq!(
+            ops.undo_depth(),
+            1,
+            "the survivors of a failed batch stay one undo step"
+        );
+
+        let record = block_on(async {
+            ops.undo_entry()
+                .await
+                .expect("a transaction is queued")
+                .expect("the rollback runs")
+        });
+        assert_eq!(record.operation, UndoOperation::Delete);
+        assert_eq!(
+            details.borrow().as_slice(),
+            &[(1, TransactionCompletion::Partial)],
+            "the merged transaction only holds the successful steps"
+        );
+        assert_eq!(ops.undo_depth(), 0, "one undo consumed the whole batch");
     }
 
     #[test]

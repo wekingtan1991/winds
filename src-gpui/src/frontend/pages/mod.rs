@@ -1367,8 +1367,9 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 
     /// Runs one delete pass on the background executor (ADR-0007).
     ///
-    /// Each target is deleted through the use case, which records undoable
-    /// transactions in the window's undo scope; permanent deletes carry no
+    /// The run is one user operation: the use case deletes every target and
+    /// merges the per-entry transactions into a single multi-step transaction
+    /// in the window's undo scope (ADR-0004); permanent deletes carry no
     /// transaction and never enter the stack. The batch lands in
     /// [`Self::staged_delete`] for the next frame's window context.
     fn spawn_delete_run(
@@ -1383,13 +1384,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let ops = Rc::clone(&self.ops);
         let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
-            let mut results = Vec::new();
-            for target in targets {
-                let result = ops
-                    .delete_entry(&parent, &target.name, allow_permanent)
-                    .await;
-                results.push((target, result));
-            }
+            let names: Vec<String> = targets.iter().map(|target| target.name.clone()).collect();
+            let outcomes = ops.delete_entries(&parent, names, allow_permanent).await;
+            let results: Vec<_> = targets
+                .into_iter()
+                .zip(outcomes)
+                .map(|(target, (_, result))| (target, result))
+                .collect();
             let _ = this.update(cx, |page, cx| {
                 // A navigation while the run was in flight owns the page
                 // now; its state was already reset and the outcomes stale.
@@ -1438,16 +1439,18 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 }
             }
         }
+        // Entries the run actually deleted stay reflected on the page even
+        // when other entries raised the gate or failed, and a failure keeps
+        // its redacted reason: the gate only handles the refused entries.
+        if deleted {
+            self.reload_current_page(window, cx);
+        }
+        if let Some(key) = failure {
+            self.op_error = Some(key);
+        }
         if !irreversible.is_empty() {
             self.last_delete = Some("gate");
             self.open_delete_confirm(irreversible, window, cx);
-        } else {
-            if deleted {
-                self.reload_current_page(window, cx);
-            }
-            if let Some(key) = failure {
-                self.op_error = Some(key);
-            }
         }
         cx.notify();
     }
@@ -1553,7 +1556,10 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// The rollback runs on the background executor (ADR-0007); the outcome
     /// lands in [`Self::staged_undo`] for the next frame's window context.
     fn begin_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.undo_busy || self.delete_busy {
+        // While the strong confirm is open an undo must not race the pending
+        // decision: a rollback under an open gate could resurrect an entry
+        // the confirm is about to purge permanently.
+        if self.undo_busy || self.delete_busy || self.confirm.is_some() {
             return;
         }
         self.op_error = None;
