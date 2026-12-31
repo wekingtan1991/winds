@@ -1,6 +1,7 @@
 //! Per-window undo scope, rollback execution, and host capability contracts.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,11 +24,34 @@ pub const UNDO_SCOPE_DEPTH: usize = 20;
 /// Windows implementations live in the host platform layer and are injected at
 /// startup (ADR-0009). The engine only calls it while rolling back a delete.
 pub trait RecycleBin {
-    /// Restores `entry` from the recycle bin to `target`.
+    /// Restores `entry` from the recycle bin to `target` without replacing an
+    /// existing entry.
     ///
-    /// Returns [`UndoError::EntryUnavailable`] when the recycle-bin item no
-    /// longer exists and [`UndoError::RollbackFailed`] for other restore errors.
+    /// The restore must be non-replacing so an occupant that landed after the
+    /// engine's target pre-check is never overwritten: return
+    /// [`UndoError::Conflict`] when `target` is occupied,
+    /// [`UndoError::EntryUnavailable`] when the recycle-bin item no longer
+    /// exists, and [`UndoError::RollbackFailed`] for other restore errors.
     fn restore(&self, entry: &RecycleEntry, target: &Path) -> Result<(), UndoError>;
+}
+
+/// Host capability for atomic, non-replacing moves during undo rollback.
+///
+/// Windows implements this with `SetFileInformationByHandle(FileRenameInfoEx)`
+/// and flags that omit `FILE_RENAME_FLAG_REPLACE_IF_EXISTS`, so an occupant
+/// that lands after the engine's target pre-check yields
+/// [`io::ErrorKind::AlreadyExists`] instead of being overwritten. A
+/// cross-volume move degrades to copy plus delete with an exclusive create,
+/// never replacing a late occupant. The interface lives in core while the
+/// Windows implementation lives in the host platform layer (ADR-0009).
+pub trait NoReplaceRename {
+    /// Moves `from` to `to` only while `to` stays free.
+    ///
+    /// Returns [`io::ErrorKind::AlreadyExists`] when `to` is occupied. On
+    /// Windows, paths that differ only by case resolve to the same entry, so
+    /// a case-only rename of `from` onto itself must be allowed rather than
+    /// treated as an occupant conflict.
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()>;
 }
 
 /// Interface slot for the per-step undo budget (ADR-0004「单步上限」).
@@ -57,16 +81,27 @@ pub trait OverwriteStaging {
 pub struct UndoContext<'a> {
     recycle_bin: &'a dyn RecycleBin,
     conflict_names: &'a ConflictNameTemplate,
+    no_replace_rename: Option<&'a dyn NoReplaceRename>,
 }
 
 impl<'a> UndoContext<'a> {
     /// Creates a rollback context from the recycle-bin capability and the
     /// locale-resolved conflict-recovery name template.
+    ///
+    /// Without [`Self::with_no_replace_rename`], move and rename rollbacks are
+    /// conservatively skipped rather than risking an overwriting rename.
     pub fn new(recycle_bin: &'a dyn RecycleBin, conflict_names: &'a ConflictNameTemplate) -> Self {
         Self {
             recycle_bin,
             conflict_names,
+            no_replace_rename: None,
         }
+    }
+
+    /// Attaches the host atomic no-replace rename capability (ADR-0009).
+    pub fn with_no_replace_rename(mut self, renamer: &'a dyn NoReplaceRename) -> Self {
+        self.no_replace_rename = Some(renamer);
+        self
     }
 }
 
@@ -93,12 +128,21 @@ pub struct ConflictRename {
 /// An entry that could not be rolled back and was skipped.
 ///
 /// The domain error keeps the operation, path, and source for local diagnosis;
-/// only [`reason`](Self::reason) is safe to show to users.
-#[derive(Debug)]
+/// only [`reason`](Self::reason) is safe to show to users. `Debug` omits that
+/// domain error so paths cannot leak through diagnostic dumps.
 pub struct UndoSkipped {
     /// Logical identifier of the skipped entry.
     pub entry_id: EntryId,
     error: UndoError,
+}
+
+impl fmt::Debug for UndoSkipped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UndoSkipped")
+            .field("entry_id", &self.entry_id)
+            .field("reason", &self.reason())
+            .finish_non_exhaustive()
+    }
 }
 
 impl UndoSkipped {
@@ -119,8 +163,7 @@ impl UndoSkipped {
 /// [`conflict_renames`](Self::conflict_renames) and the redacted
 /// [`UndoSkipped::reason`] keys are meant for the view layer. Skipped entries
 /// keep their domain error, including the internal path, for local diagnosis
-/// only.
-#[derive(Debug)]
+/// only; `Debug` renders only the redacted fields.
 pub struct UndoOutcome {
     operation: UndoOperation,
     source_completion: TransactionCompletion,
@@ -154,6 +197,18 @@ impl UndoOutcome {
     /// [`UndoSkipped::reason`].
     pub fn skipped(&self) -> &[UndoSkipped] {
         &self.skipped
+    }
+}
+
+impl fmt::Debug for UndoOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UndoOutcome")
+            .field("operation", &self.operation)
+            .field("source_completion", &self.source_completion)
+            .field("rolled_back", &self.rolled_back)
+            .field("conflict_renames", &self.conflict_renames)
+            .field("skipped", &self.skipped)
+            .finish()
     }
 }
 
@@ -285,16 +340,12 @@ fn conflict_error(operation: &'static str, path: &Path) -> UndoError {
     }
 }
 
-/// Resolves where a restored entry lands: the desired path when it is free,
-/// otherwise the conflict-recovery name in the same parent directory.
-fn resolve_target(
+/// Computes the conflict-recovery path next to `desired`.
+fn conflict_target(
     desired: &Path,
     template: &ConflictNameTemplate,
     operation: &'static str,
-) -> Result<(PathBuf, Option<EntryName>), UndoError> {
-    if !path_exists(desired) {
-        return Ok((desired.to_path_buf(), None));
-    }
+) -> Result<(PathBuf, EntryName), UndoError> {
     let parent = desired
         .parent()
         .ok_or_else(|| conflict_error(operation, desired))?;
@@ -306,11 +357,37 @@ fn resolve_target(
     let recovered = template
         .recover_name(&original_name)
         .ok_or_else(|| conflict_error(operation, desired))?;
-    let conflict_path = parent.join(recovered.as_str());
+    Ok((parent.join(recovered.as_str()), recovered))
+}
+
+/// Hints where a restored entry lands: the desired path when it looks free,
+/// otherwise the conflict-recovery name in the same parent directory. This
+/// pre-check is only a hint; the underlying move or restore must be
+/// non-replacing so an occupant landing afterwards is never overwritten.
+fn resolve_target(
+    desired: &Path,
+    template: &ConflictNameTemplate,
+    operation: &'static str,
+) -> Result<(PathBuf, Option<EntryName>), UndoError> {
+    if !path_exists(desired) {
+        return Ok((desired.to_path_buf(), None));
+    }
+    let (conflict_path, recovered) = conflict_target(desired, template, operation)?;
     if path_exists(&conflict_path) {
         return Err(conflict_error(operation, &conflict_path));
     }
     Ok((conflict_path, Some(recovered)))
+}
+
+fn rename_rollback_error(operation: &'static str, target: &Path, source: io::Error) -> UndoError {
+    if source.kind() == io::ErrorKind::AlreadyExists {
+        conflict_error(operation, target)
+    } else {
+        UndoError::RollbackFailed {
+            context: DiagnosticContext::with_path(operation, target),
+            source,
+        }
+    }
 }
 
 fn move_back(
@@ -324,29 +401,39 @@ fn move_back(
             context: DiagnosticContext::with_path(operation, to),
         });
     }
+    let renamer = context
+        .no_replace_rename
+        .ok_or_else(|| conflict_error(operation, from))?;
     // A case-only rename undoes onto the same entry: Windows resolves paths
     // case-insensitively, so the desired target always "exists" as the entry
     // itself and conflict recovery would invent a spurious recovery name.
     if to.as_os_str().eq_ignore_ascii_case(from.as_os_str()) {
-        fs::rename(extended_io_path(to), extended_io_path(from)).map_err(|source| {
-            UndoError::RollbackFailed {
-                context: DiagnosticContext::with_path(operation, from),
-                source,
-            }
-        })?;
+        renamer
+            .rename_no_replace(to, from)
+            .map_err(|source| rename_rollback_error(operation, from, source))?;
         return Ok(None);
     }
     let (target_path, conflict_name) = resolve_target(from, context.conflict_names, operation)?;
-    // A cross-volume move rolled back degrades to copy plus delete the same
-    // way the forward move did (ADR-0004); files only, since forward folder
-    // moves across volumes are refused.
-    crate::operations::rename_or_transfer(to, &target_path).map_err(|source| {
-        UndoError::RollbackFailed {
+    match renamer.rename_no_replace(to, &target_path) {
+        Ok(()) => Ok(conflict_name),
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists && conflict_name.is_none() => {
+            // The desired path was taken after the pre-check; fall back to the
+            // conflict-recovery name without ever replacing the late occupant.
+            let (recovered_path, recovered_name) =
+                conflict_target(from, context.conflict_names, operation)?;
+            renamer
+                .rename_no_replace(to, &recovered_path)
+                .map_err(|source| rename_rollback_error(operation, &recovered_path, source))?;
+            Ok(Some(recovered_name))
+        }
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+            Err(conflict_error(operation, &target_path))
+        }
+        Err(source) => Err(UndoError::RollbackFailed {
             context: DiagnosticContext::with_path(operation, &target_path),
             source,
-        }
-    })?;
-    Ok(conflict_name)
+        }),
+    }
 }
 
 fn restore_deleted(
@@ -356,8 +443,19 @@ fn restore_deleted(
     context: &UndoContext<'_>,
 ) -> Result<Option<EntryName>, UndoError> {
     let (target_path, conflict_name) = resolve_target(original, context.conflict_names, operation)?;
-    context.recycle_bin.restore(recycle, &target_path)?;
-    Ok(conflict_name)
+    match context.recycle_bin.restore(recycle, &target_path) {
+        Ok(()) => Ok(conflict_name),
+        Err(UndoError::Conflict { .. }) if conflict_name.is_none() => {
+            // The desired path was taken after the pre-check; the restore
+            // capability is contractually non-replacing, so retry under the
+            // conflict-recovery name instead of overwriting the occupant.
+            let (recovered_path, recovered_name) =
+                conflict_target(original, context.conflict_names, operation)?;
+            context.recycle_bin.restore(recycle, &recovered_path)?;
+            Ok(Some(recovered_name))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn remove_created_folder(path: &Path) -> Result<Option<EntryName>, UndoError> {

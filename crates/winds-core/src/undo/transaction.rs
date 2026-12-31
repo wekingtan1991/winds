@@ -64,7 +64,10 @@ impl RecycleEntry {
 }
 
 /// One successfully applied item and the information needed to reverse it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Paths and recycle-bin tokens are excluded from `Debug` output so a
+/// diagnostic dump cannot leak them into logs or telemetry.
+#[derive(Clone, PartialEq, Eq)]
 pub enum UndoStep {
     /// A folder that was created; rollback removes it only while it stays empty.
     CreatedFolder {
@@ -165,8 +168,38 @@ impl UndoStep {
     }
 }
 
+impl fmt::Debug for UndoStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CreatedFolder { entry_id, .. } => f
+                .debug_struct("UndoStep::CreatedFolder")
+                .field("entry_id", entry_id)
+                .finish_non_exhaustive(),
+            Self::CreatedFile { entry_id, .. } => f
+                .debug_struct("UndoStep::CreatedFile")
+                .field("entry_id", entry_id)
+                .finish_non_exhaustive(),
+            Self::Renamed { entry_id, .. } => f
+                .debug_struct("UndoStep::Renamed")
+                .field("entry_id", entry_id)
+                .finish_non_exhaustive(),
+            Self::Moved { entry_id, .. } => f
+                .debug_struct("UndoStep::Moved")
+                .field("entry_id", entry_id)
+                .finish_non_exhaustive(),
+            Self::Deleted { entry_id, .. } => f
+                .debug_struct("UndoStep::Deleted")
+                .field("entry_id", entry_id)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
 /// One undoable unit: the successful steps of one user-visible operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Only the operation, completion, and step count appear in `Debug` output;
+/// the recorded paths stay excluded.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Transaction {
     operation: UndoOperation,
     completion: TransactionCompletion,
@@ -212,5 +245,15 @@ impl Transaction {
     /// Returns whether the transaction holds no successful step.
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
+    }
+}
+
+impl fmt::Debug for Transaction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Transaction")
+            .field("operation", &self.operation)
+            .field("completion", &self.completion)
+            .field("steps", &self.steps.len())
+            .finish()
     }
 }

@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::error::Error as _;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -14,9 +15,9 @@ use tempfile::tempdir;
 use winds_core::contract::{EntryId, EntryIdIssuer, EntryName, RootId};
 use winds_core::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey};
 use winds_core::undo::{
-    ConflictNameTemplate, OverwriteStaging, RecordOutcome, RecycleBin, RecycleEntry, Transaction,
-    TransactionCompletion, UNDO_SCOPE_DEPTH, UndoContext, UndoError, UndoOperation, UndoScope,
-    UndoStep, UndoStepBudget,
+    ConflictNameTemplate, NoReplaceRename, OverwriteStaging, RecordOutcome, RecycleBin,
+    RecycleEntry, Transaction, TransactionCompletion, UNDO_SCOPE_DEPTH, UndoContext, UndoError,
+    UndoOperation, UndoScope, UndoStep, UndoStepBudget,
 };
 
 fn test_id(ordinal: u64) -> EntryId {
@@ -67,11 +68,111 @@ impl RecycleBin for TempRecycleBin {
                 context: DiagnosticContext::with_path("restore_recycle_entry", target),
             });
         }
+        // Non-replacing restore: an occupant that appeared after the engine's
+        // pre-check is never overwritten.
+        if fs::symlink_metadata(target).is_ok() {
+            return Err(UndoError::Conflict {
+                context: DiagnosticContext::with_path("restore_recycle_entry", target),
+            });
+        }
         fs::rename(&stored, target).map_err(|source| UndoError::RollbackFailed {
             context: DiagnosticContext::with_path("restore_recycle_entry", target),
             source,
         })
     }
+}
+
+/// Filesystem-backed stand-in for the host atomic no-replace rename: it checks
+/// the destination and performs a real move only while it stays free.
+struct TempNoReplaceRename;
+
+impl NoReplaceRename for TempNoReplaceRename {
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        // A case-only rename targets the same entry on Windows.
+        if !from.as_os_str().eq_ignore_ascii_case(to.as_os_str())
+            && fs::symlink_metadata(to).is_ok()
+        {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        match fs::rename(from, to) {
+            Ok(()) => Ok(()),
+            Err(error) if error.raw_os_error() == Some(17) => {
+                let mut reader = fs::File::open(from)?;
+                let mut target = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(to)?;
+                let result = io::copy(&mut reader, &mut target)
+                    .and_then(|_| fs::remove_file(from))
+                    .map(|_| ());
+                if result.is_err() {
+                    let _ = fs::remove_file(to);
+                }
+                result
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Simulates an external occupant landing between the engine's target
+/// pre-check and the no-replace rename call; later calls perform real moves.
+struct LateOccupantRename {
+    occupant: PathBuf,
+    contents: &'static str,
+    injected: RefCell<bool>,
+}
+
+impl NoReplaceRename for LateOccupantRename {
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if !*self.injected.borrow() {
+            *self.injected.borrow_mut() = true;
+            fs::write(&self.occupant, self.contents)?;
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        TempNoReplaceRename.rename_no_replace(from, to)
+    }
+}
+
+/// Simulates an external occupant landing between the engine's target
+/// pre-check and the recycle-bin restore call; later calls restore really.
+struct LateOccupantRecycleBin {
+    bin_dir: PathBuf,
+    occupant: PathBuf,
+    contents: &'static str,
+    injected: RefCell<bool>,
+}
+
+impl RecycleBin for LateOccupantRecycleBin {
+    fn restore(&self, entry: &RecycleEntry, target: &Path) -> Result<(), UndoError> {
+        if !*self.injected.borrow() {
+            *self.injected.borrow_mut() = true;
+            fs::write(&self.occupant, self.contents).map_err(|source| {
+                UndoError::RollbackFailed {
+                    context: DiagnosticContext::with_path("restore_recycle_entry", target),
+                    source,
+                }
+            })?;
+            return Err(UndoError::Conflict {
+                context: DiagnosticContext::with_path("restore_recycle_entry", target),
+            });
+        }
+        let stored = self.bin_dir.join(entry.token());
+        if fs::symlink_metadata(target).is_ok() {
+            return Err(UndoError::Conflict {
+                context: DiagnosticContext::with_path("restore_recycle_entry", target),
+            });
+        }
+        fs::rename(&stored, target).map_err(|source| UndoError::RollbackFailed {
+            context: DiagnosticContext::with_path("restore_recycle_entry", target),
+            source,
+        })
+    }
+}
+
+/// Builds a rollback context with the real-I/O no-replace rename stand-in.
+fn context<'a>(bin: &'a dyn RecycleBin, template: &'a ConflictNameTemplate) -> UndoContext<'a> {
+    UndoContext::new(bin, template).with_no_replace_rename(&TempNoReplaceRename)
 }
 
 /// Reads `undo.conflict_recovery_name` from a locale catalog without pulling a
@@ -148,7 +249,7 @@ fn undoing_a_recycle_bin_delete_restores_the_entry_at_its_original_path() {
     assert_eq!(scope.push(transaction), RecordOutcome::Recorded);
 
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = context(&bin, &template);
     let outcome = scope.undo(&context).expect("undo runs");
 
     assert_eq!(outcome.operation(), UndoOperation::Delete);
@@ -180,9 +281,7 @@ fn undoing_a_delete_conflict_renames_the_restored_entry_and_keeps_the_new_file()
         vec![UndoStep::deleted(id.clone(), &original, recycle)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert_eq!(outcome.rolled_back(), std::slice::from_ref(&id));
     assert!(outcome.skipped().is_empty());
@@ -218,9 +317,7 @@ fn undoing_a_deleted_folder_conflict_keeps_the_replacement_folder() {
         vec![UndoStep::deleted(id, &original, recycle)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert!(outcome.skipped().is_empty());
     assert_eq!(outcome.conflict_renames().len(), 1);
@@ -263,9 +360,7 @@ fn undoing_a_move_returns_the_entry_to_its_source_directory() {
         vec![UndoStep::moved(id.clone(), &from, &to)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert_eq!(outcome.rolled_back(), &[id]);
     assert_eq!(
@@ -296,9 +391,7 @@ fn undoing_a_move_into_an_occupied_source_uses_the_conflict_recovery_name() {
         vec![UndoStep::moved(id.clone(), &from, &to)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert_eq!(outcome.rolled_back(), std::slice::from_ref(&id));
     assert_eq!(outcome.conflict_renames().len(), 1);
@@ -334,9 +427,7 @@ fn undoing_a_rename_restores_the_original_name() {
         vec![UndoStep::renamed(id.clone(), &from, &to)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert_eq!(outcome.rolled_back(), &[id]);
     assert!(outcome.conflict_renames().is_empty());
@@ -361,9 +452,7 @@ fn undoing_a_rename_back_into_an_occupied_name_uses_the_conflict_recovery_name()
         vec![UndoStep::renamed(id.clone(), &from, &to)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert_eq!(outcome.conflict_renames().len(), 1);
     assert_eq!(
@@ -395,9 +484,7 @@ fn undoing_a_created_folder_removes_it() {
         vec![UndoStep::created_folder(id.clone(), &folder)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert_eq!(outcome.rolled_back(), &[id]);
     assert!(!folder.exists());
@@ -418,9 +505,7 @@ fn undoing_a_created_folder_skips_when_it_now_contains_new_entries() {
         vec![UndoStep::created_folder(id.clone(), &folder)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert!(outcome.rolled_back().is_empty());
     assert_eq!(outcome.skipped().len(), 1);
@@ -453,9 +538,7 @@ fn undoing_a_created_folder_that_is_gone_is_skipped_as_unavailable() {
         vec![UndoStep::created_folder(id.clone(), &folder)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert!(outcome.rolled_back().is_empty());
     assert_eq!(outcome.skipped().len(), 1);
@@ -486,9 +569,7 @@ fn undo_skips_a_restore_when_both_the_original_and_recovery_names_are_occupied()
         vec![UndoStep::deleted(id.clone(), &original, recycle)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert!(outcome.rolled_back().is_empty());
     assert!(outcome.conflict_renames().is_empty());
@@ -528,9 +609,7 @@ fn undoing_a_move_skips_when_the_moved_entry_is_no_longer_at_the_destination() {
         vec![UndoStep::moved(id.clone(), &from, &to)],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert!(outcome.rolled_back().is_empty());
     assert_eq!(outcome.skipped().len(), 1);
@@ -576,9 +655,7 @@ fn undo_summarizes_entries_missing_from_the_recycle_bin_and_restores_the_rest() 
         ],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert_eq!(outcome.rolled_back(), &[first_id]);
     assert_eq!(outcome.skipped().len(), 1);
@@ -620,9 +697,7 @@ fn partial_batch_rolls_back_every_successful_entry_and_leaves_the_failed_one_unt
     let transaction = Transaction::partial(UndoOperation::Delete, steps);
     assert_eq!(scope.push(transaction), RecordOutcome::Recorded);
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert_eq!(outcome.operation(), UndoOperation::Delete);
     assert_eq!(outcome.source_completion(), TransactionCompletion::Partial);
@@ -660,9 +735,7 @@ fn rollback_unwinds_dependent_steps_in_reverse_order() {
         ],
     ));
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
 
     assert_eq!(outcome.rolled_back(), &[inner_id, outer_id]);
     assert!(outcome.skipped().is_empty());
@@ -692,7 +765,7 @@ fn scope_keeps_twenty_steps_and_drops_the_oldest() {
     assert_eq!(scope.depth(), UNDO_SCOPE_DEPTH);
 
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = context(&bin, &template);
     for _ in 0..UNDO_SCOPE_DEPTH {
         let outcome = scope.undo(&context).expect("step to undo");
         assert!(outcome.skipped().is_empty());
@@ -738,7 +811,7 @@ fn per_window_scopes_are_independent_and_dropping_a_scope_discards_its_stack() {
         vec![UndoStep::renamed(test_id(31), &second_from, &second_to)],
     ));
 
-    let context = UndoContext::new(&bin, &template);
+    let context = context(&bin, &template);
     assert!(window_one.undo(&context).is_some());
     assert!(first_from.exists());
     assert!(!first_to.exists());
@@ -784,7 +857,7 @@ fn undo_pops_the_step_and_offers_no_redo() {
         vec![UndoStep::renamed(test_id(32), &from, &to)],
     ));
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = context(&bin, &template);
 
     assert!(scope.undo(&context).is_some());
     assert_eq!(scope.depth(), 0);
@@ -875,9 +948,219 @@ fn staging_slot_releases_backups_on_eviction_and_undo() {
     assert_eq!(released.borrow().len(), 1);
 
     let template = locale_template("zh-CN");
-    let outcome = scope
-        .undo(&UndoContext::new(&bin, &template))
-        .expect("undo runs");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
     assert!(outcome.skipped().is_empty());
     assert_eq!(released.borrow().len(), 2);
+}
+
+#[test]
+fn rollback_recovers_via_conflict_name_when_an_occupant_appears_after_precheck() {
+    let dir = tempdir().expect("temporary directory");
+    let bin = TempRecycleBin::new(&dir.path().join("bin"));
+    let from = dir.path().join("来源.txt");
+    let to = dir.path().join("目标.txt");
+    fs::write(&to, "rolled back").expect("create moved file");
+    let late = LateOccupantRename {
+        occupant: from.clone(),
+        contents: "late occupant",
+        injected: RefCell::new(false),
+    };
+
+    let mut scope = UndoScope::new();
+    scope.push(Transaction::complete(
+        UndoOperation::Move,
+        vec![UndoStep::moved(test_id(50), &from, &to)],
+    ));
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&late);
+    let outcome = scope.undo(&context).expect("undo runs");
+
+    assert!(outcome.skipped().is_empty());
+    assert_eq!(outcome.conflict_renames().len(), 1);
+    assert_eq!(
+        outcome.conflict_renames()[0].name.as_str(),
+        "来源 (冲突恢复).txt"
+    );
+    assert_eq!(
+        fs::read_to_string(&from).expect("late occupant stays"),
+        "late occupant"
+    );
+    assert!(!to.exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("来源 (冲突恢复).txt"))
+            .expect("moved file lands under recovery name"),
+        "rolled back"
+    );
+}
+
+#[test]
+fn rollback_skips_when_both_desired_and_recovery_paths_are_occupied_after_precheck() {
+    let dir = tempdir().expect("temporary directory");
+    let bin = TempRecycleBin::new(&dir.path().join("bin"));
+    let from = dir.path().join("来源.txt");
+    let to = dir.path().join("目标.txt");
+    let recovery = dir.path().join("来源 (冲突恢复).txt");
+    fs::write(&to, "rolled back").expect("create moved file");
+    fs::write(&recovery, "recovery occupant").expect("occupy recovery name");
+    let late = LateOccupantRename {
+        occupant: from.clone(),
+        contents: "late occupant",
+        injected: RefCell::new(false),
+    };
+
+    let mut scope = UndoScope::new();
+    scope.push(Transaction::complete(
+        UndoOperation::Move,
+        vec![UndoStep::moved(test_id(51), &from, &to)],
+    ));
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&late);
+    let outcome = scope.undo(&context).expect("undo runs");
+
+    assert!(outcome.rolled_back().is_empty());
+    assert!(outcome.conflict_renames().is_empty());
+    assert_eq!(outcome.skipped().len(), 1);
+    assert_eq!(outcome.skipped()[0].reason(), MessageKey::UNDO_FAILED);
+    assert_eq!(
+        fs::read_to_string(&from).expect("late occupant stays"),
+        "late occupant"
+    );
+    assert_eq!(
+        fs::read_to_string(&to).expect("source stays"),
+        "rolled back"
+    );
+    assert_eq!(
+        fs::read_to_string(&recovery).expect("recovery occupant stays"),
+        "recovery occupant"
+    );
+}
+
+#[test]
+fn undoing_a_delete_recovers_via_conflict_name_when_an_occupant_appears_after_precheck() {
+    let dir = tempdir().expect("temporary directory");
+    let bin_dir = dir.path().join("bin");
+    let bin = TempRecycleBin::new(&bin_dir);
+    let original = dir.path().join("报告.txt");
+    fs::write(&original, "旧内容").expect("create old file");
+    let recycle = bin.send_to_bin(&original, "token-late");
+    let late = LateOccupantRecycleBin {
+        bin_dir: bin_dir.clone(),
+        occupant: original.clone(),
+        contents: "late occupant",
+        injected: RefCell::new(false),
+    };
+
+    let mut scope = UndoScope::new();
+    scope.push(Transaction::complete(
+        UndoOperation::Delete,
+        vec![UndoStep::deleted(test_id(52), &original, recycle)],
+    ));
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&late, &template);
+    let outcome = scope.undo(&context).expect("undo runs");
+
+    assert!(outcome.skipped().is_empty());
+    assert_eq!(outcome.conflict_renames().len(), 1);
+    assert_eq!(
+        outcome.conflict_renames()[0].name.as_str(),
+        "报告 (冲突恢复).txt"
+    );
+    assert_eq!(
+        fs::read_to_string(&original).expect("late occupant stays"),
+        "late occupant"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("报告 (冲突恢复).txt"))
+            .expect("deleted file restored under recovery name"),
+        "旧内容"
+    );
+}
+
+#[test]
+fn move_rollback_is_conservatively_skipped_without_no_replace_capability() {
+    let dir = tempdir().expect("temporary directory");
+    let bin = TempRecycleBin::new(&dir.path().join("bin"));
+    let from = dir.path().join("来源.txt");
+    let to = dir.path().join("目标.txt");
+    fs::write(&to, "rolled back").expect("create moved file");
+
+    let mut scope = UndoScope::new();
+    scope.push(Transaction::complete(
+        UndoOperation::Move,
+        vec![UndoStep::moved(test_id(53), &from, &to)],
+    ));
+    let template = locale_template("zh-CN");
+    let context = UndoContext::new(&bin, &template);
+    let outcome = scope.undo(&context).expect("undo runs");
+
+    assert!(outcome.rolled_back().is_empty());
+    assert_eq!(outcome.skipped().len(), 1);
+    assert_eq!(outcome.skipped()[0].reason(), MessageKey::UNDO_FAILED);
+    assert!(!from.exists());
+    assert_eq!(
+        fs::read_to_string(&to).expect("source stays"),
+        "rolled back"
+    );
+}
+
+#[test]
+fn undo_types_debug_output_excludes_paths() {
+    let dir = tempdir().expect("temporary directory");
+    let bin = TempRecycleBin::new(&dir.path().join("bin"));
+    let secret_marker = "private-diagnostic-path-segment";
+    let sensitive = dir.path().join(secret_marker);
+    fs::create_dir(&sensitive).expect("create folder");
+    fs::write(sensitive.join("user-added.txt"), "keep").expect("user adds a file");
+    let from = dir.path().join("before.txt");
+    let to = dir.path().join("after.txt");
+    fs::write(&to, "renamed").expect("create renamed file");
+    let id = test_id(54);
+
+    let steps = vec![
+        UndoStep::created_folder(test_id(55), &sensitive),
+        UndoStep::created_file(test_id(56), sensitive.join("empty.txt")),
+        UndoStep::renamed(id.clone(), &from, &to),
+        UndoStep::moved(id.clone(), &from, &to),
+        UndoStep::deleted(id.clone(), &sensitive, RecycleEntry::new("token-debug")),
+    ];
+    let transaction = Transaction::partial(UndoOperation::Rename, steps.clone());
+    for step in &steps {
+        let debug = format!("{step:?}");
+        assert!(
+            !debug.contains(secret_marker),
+            "step Debug leaks a path: {debug}"
+        );
+        assert!(
+            !debug.contains("token-debug"),
+            "step Debug leaks a token: {debug}"
+        );
+    }
+    let transaction_debug = format!("{transaction:?}");
+    assert!(
+        !transaction_debug.contains(secret_marker),
+        "transaction Debug leaks a path: {transaction_debug}"
+    );
+
+    let mut scope = UndoScope::new();
+    scope.push(Transaction::complete(
+        UndoOperation::CreateFolder,
+        vec![UndoStep::created_folder(test_id(57), &sensitive)],
+    ));
+    let template = locale_template("zh-CN");
+    let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
+    assert_eq!(outcome.skipped().len(), 1);
+    let skipped_debug = format!("{:?}", outcome.skipped()[0]);
+    let outcome_debug = format!("{outcome:?}");
+    assert!(
+        !skipped_debug.contains(secret_marker),
+        "skipped Debug leaks a path: {skipped_debug}"
+    );
+    assert!(
+        !outcome_debug.contains(secret_marker),
+        "outcome Debug leaks a path: {outcome_debug}"
+    );
+    assert!(
+        !outcome_debug.contains("private-diagnostic"),
+        "outcome Debug leaks an internal error: {outcome_debug}"
+    );
 }

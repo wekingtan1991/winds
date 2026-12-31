@@ -8,7 +8,7 @@
 - **分页或枚举接口**：保持单页上限 `MAX_PAGE_SIZE`（500），不得新增一次性返回整目录的 API；改这个常数等于改口径，先问用户（当前测试基线就是 500）。
 - **过滤、排序、排序键快照**：实现与校验都在这里，视图层不重做。
 - **路径处理**：join / normalize / 扩展名 / 盘符 / UNC / 占位文件判定用 `std::path::Path` / `PathBuf`；对外只接收逻辑标识（`EntryId`、`DirTarget` 或相对片段 + 根节点 id）和操作意图，不接收路径字符串。地址栏原始输入仅在用户输入意图边界由 `PathEngine::resolve_address` / `parse_address_text` 解析并校验，输出 `AddressLocation`（`DirTarget` + 展示文本/面包屑段），视图层只消费结果、不自行拼装或校验路径。
-- **撤销**：Transaction 是撤销的最小回滚粒度；Undo Scope 会话内、每窗口独立、默认 20 步。引擎位于 `src/undo.rs` 与 `src/undo/`（`transaction`、`scope`、`naming`），回滚结果不回传路径，回收站经 `RecycleBin` 能力接口注入（ADR-0009）；文件操作写入事务随对应操作票接入。
+- **撤销**：Transaction 是撤销的最小回滚粒度；Undo Scope 会话内、每窗口独立、默认 20 步。引擎位于 `src/undo.rs` 与 `src/undo/`（`transaction`、`scope`、`naming`），回滚结果不回传路径，回收站与不替换移动分别经 `RecycleBin`、`NoReplaceRename` 能力接口注入（ADR-0009）；撤销事务类型与回滚结果的 `Debug` 输出排除路径与 token；文件操作写入事务随对应操作票接入。
 - **错误上下文**：文件操作失败保留足够上下文（路径 + 操作名 + 错误源）供本地诊断，但路径不得进入日志、遥测或错误文案。
 
 ## 约束
