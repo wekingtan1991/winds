@@ -4,11 +4,23 @@
 
 ## 外观与主题
 
-- 默认主题为「暖石墨」（`warm-graphite`，深色）；主题模型与新增主题条件见 [ADR-0008](../adr/0008-theme-model.md)。
-- 设计 tokens 的唯一真相源是 `resources/theme.json`：命名主题集合，令牌全用语义名。画布与四级 surface 的色值及发丝边框约束见 [ADR-0003](../adr/0003-visual-tokens.md)。
+- 默认主题为「石墨深色」（`graphite`，深色）；主题模型与新增主题条件见 [ADR-0008](../adr/0008-theme-model.md)。
+- 设计 tokens 的唯一真相源是 `resources/theme.json`：命名主题集合，令牌全用语义名。画布与四级 surface 的分工、双轨色与发丝边框约束见 [ADR-0003](../adr/0003-visual-tokens.md)。
 - 界面字体采用可再分发的开源字体（Noto Sans SC、JetBrains Mono，OFL 许可）；字体文件是否随安装包内嵌待打包 ADR。
 - 改动 tokens 属于设计决策，先征得用户同意再改 `theme.json`；新增或调整令牌后同步补齐 `Palette` 读取与组件库主题投影。
 - 生产代码禁止 `rgb(`，唯一例外是 `src-gpui/src/frontend/theme.rs`；其他文件不得硬编码颜色。
+
+语义色令牌的用途边界如下，具体色值只查 `theme.json`：
+
+| 令牌组 | 规定用途 | 禁止用途 |
+| --- | --- | --- |
+| `accent` / `accent-hover` / `accent-active` | 焦点环、排序箭头、图标强调与进度条填充等图形强调 | 实心主按钮大面积底色 |
+| `accent-solid` 系列与 `on-accent-solid` | 实心主按钮默认/悬停/按下底色与按钮白字 | 焦点环、普通文字或细描边 |
+| `danger` | 危险或错误文字、图标及非实心强调边框 | 实心危险按钮背景 |
+| `danger-solid` 系列与 `on-danger-solid` | 永久删除/不可撤销覆盖的实心按钮底色与白字 | 普通菜单危险文字色 |
+| `surface-3` / `line-strong` / `line` | `surface-3` 作浮层与对话框底，外框用 `line-strong`；静态输入边框用 `line` | 用 `line` 作浮层唯一外轮廓或静态输入用高亮实色框 |
+
+文字前景的使用范围：`fg` 与 `fg-muted` 可用于画布及四级 surface；`fg-faint` 只用于画布及 `surface-1` 至 `surface-3`，在 `surface-4` 上最低使用 `fg-muted`。`tint.selection` 与主前景色 `fg` 合成文件行选中底色；`tint.text-selection` 与 `accent` 合成文本输入选区色；`tint.scrim` 与画布色合成模态遮罩。内置回退图标使用 `fg-muted`，内置图标描边取 `size.icon-stroke`。
 
 ## 界面与交互
 

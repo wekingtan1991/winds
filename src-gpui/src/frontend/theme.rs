@@ -8,7 +8,7 @@ use std::time::Duration;
 use gpui_kit::{
     App, Hsla,
     component::{Theme, ThemeMode},
-    rgb,
+    px, rgb,
 };
 use serde_json::Value;
 
@@ -53,6 +53,8 @@ pub struct Palette {
     pub surface_1: Hsla,
     /// Second surface level, used by inset controls such as the address bar.
     pub surface_2: Hsla,
+    /// Third surface level, used by floating cards, menus and dialogs.
+    pub surface_3: Hsla,
     /// Primary foreground text.
     pub fg: Hsla,
     /// Secondary foreground text.
@@ -61,10 +63,42 @@ pub struct Palette {
     pub fg_faint: Hsla,
     /// Hairline borders and separators.
     pub line: Hsla,
-    /// Accent color for selection and highlights.
+    /// Stronger borders for floating cards and focused containers.
+    pub line_strong: Hsla,
+    /// Graphic accent for focus rings, icons, sort arrows and progress.
     pub accent: Hsla,
-    /// Selection tint in 0..=1 (the theme stores a percentage).
+    /// Solid primary button background.
+    pub accent_solid: Hsla,
+    /// Solid primary button hover background.
+    pub accent_solid_hover: Hsla,
+    /// Solid primary button active background.
+    pub accent_solid_active: Hsla,
+    /// Foreground ink on solid primary buttons.
+    pub on_accent_solid: Hsla,
+    /// Danger text and icon color on dark surfaces.
+    pub danger: Hsla,
+    /// Solid danger button background.
+    pub danger_solid: Hsla,
+    /// Solid danger button hover background.
+    pub danger_solid_hover: Hsla,
+    /// Solid danger button active background.
+    pub danger_solid_active: Hsla,
+    /// Foreground ink on solid danger buttons.
+    pub on_danger_solid: Hsla,
+    /// Success icon and status color.
+    pub success: Hsla,
+    /// Warning icon and status color.
+    pub warn: Hsla,
+    /// Row selection overlay opacity in 0..=1 (composed over `fg`).
     pub selection_tint: f32,
+    /// Text-input selection opacity in 0..=1 (composed over `accent`).
+    pub text_selection_tint: f32,
+    /// Modal scrim opacity in 0..=1 (composed over `canvas`).
+    pub scrim_tint: f32,
+    /// Neutral hover overlay opacity in 0..=1 (composed over `fg`).
+    pub hover_tint: f32,
+    /// Neutral pressed overlay opacity in 0..=1 (composed over `fg`).
+    pub pressed_tint: f32,
     /// Font family preference lists, most preferred first.
     pub ui_fonts: Vec<String>,
     /// Monospace font family preference list, most preferred first.
@@ -89,6 +123,8 @@ pub struct Palette {
     pub icon: f32,
     /// Control corner radius in logical pixels.
     pub radius_ctl: f32,
+    /// Large container and dialog corner radius in logical pixels.
+    pub radius_pane: f32,
     /// Fast motion duration.
     pub motion_fast: Duration,
     /// Base motion duration.
@@ -139,6 +175,15 @@ pub fn parse_palette(text: &str) -> Result<Palette, String> {
     let milliseconds = |key: &str| -> Result<Duration, String> {
         number("motion", key).map(|value| Duration::from_millis(value as u64))
     };
+    let tint = |key: &str| -> Result<f32, String> {
+        let value = number("tint", key)?;
+        if !(0.0..=100.0).contains(&value) {
+            return Err(format!(
+                "theme `{name}` token `tint.{key}` must be within 0..=100"
+            ));
+        }
+        Ok(value / 100.0)
+    };
     let fonts = |key: &str| -> Result<Vec<String>, String> {
         theme
             .get("font")
@@ -159,20 +204,29 @@ pub fn parse_palette(text: &str) -> Result<Palette, String> {
         canvas: color("canvas")?,
         surface_1: color("surface-1")?,
         surface_2: color("surface-2")?,
+        surface_3: color("surface-3")?,
         fg: color("fg")?,
         fg_muted: color("fg-muted")?,
         fg_faint: color("fg-faint")?,
         line: color("line")?,
+        line_strong: color("line-strong")?,
         accent: color("accent")?,
-        selection_tint: {
-            let value = number("tint", "selection")?;
-            if !(0.0..=100.0).contains(&value) {
-                return Err(format!(
-                    "theme `{name}` token `tint.selection` must be within 0..=100"
-                ));
-            }
-            value / 100.0
-        },
+        accent_solid: color("accent-solid")?,
+        accent_solid_hover: color("accent-solid-hover")?,
+        accent_solid_active: color("accent-solid-active")?,
+        on_accent_solid: color("on-accent-solid")?,
+        danger: color("danger")?,
+        danger_solid: color("danger-solid")?,
+        danger_solid_hover: color("danger-solid-hover")?,
+        danger_solid_active: color("danger-solid-active")?,
+        on_danger_solid: color("on-danger-solid")?,
+        success: color("success")?,
+        warn: color("warn")?,
+        selection_tint: tint("selection")?,
+        text_selection_tint: tint("text-selection")?,
+        scrim_tint: tint("scrim")?,
+        hover_tint: tint("hover-fg")?,
+        pressed_tint: tint("pressed-fg")?,
         ui_fonts: fonts("ui")?,
         mono_fonts: fonts("mono")?,
         fs_xs: positive("type", "fs-xs")?,
@@ -185,6 +239,7 @@ pub fn parse_palette(text: &str) -> Result<Palette, String> {
         ctl_px: positive("size", "ctl-px")?,
         icon: positive("size", "icon")?,
         radius_ctl: number("radius", "ctl")?,
+        radius_pane: number("radius", "pane")?,
         motion_fast: milliseconds("fast")?,
         motion_base: milliseconds("base")?,
         motion_enter: milliseconds("enter")?,
@@ -204,11 +259,55 @@ pub fn load_palette() -> Result<Palette, String> {
 /// component library's light default.
 pub fn install_component_theme(palette: &Palette, cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
+    let fonts = Fonts::resolve(&cx.text_system().all_font_names(), palette);
     Theme::update(cx, |theme| {
         theme.colors.foreground = palette.fg;
         theme.colors.muted_foreground = palette.fg_muted;
         theme.colors.caret = palette.fg;
-        theme.colors.selection = with_alpha_factor(palette.accent, palette.selection_tint);
+        theme.colors.selection = with_alpha_factor(palette.accent, palette.text_selection_tint);
+        theme.colors.background = palette.canvas;
+        theme.colors.popover = palette.surface_3;
+        theme.colors.popover_foreground = palette.fg;
+        theme.colors.border = palette.line_strong;
+        theme.colors.input = palette.line;
+        theme.colors.overlay = with_alpha_factor(palette.canvas, palette.scrim_tint);
+        theme.colors.ring = palette.accent;
+        theme.colors.primary = palette.accent_solid;
+        theme.colors.primary_hover = palette.accent_solid_hover;
+        theme.colors.primary_active = palette.accent_solid_active;
+        theme.colors.primary_foreground = palette.on_accent_solid;
+        theme.colors.button_primary = palette.accent_solid;
+        theme.colors.button_primary_hover = palette.accent_solid_hover;
+        theme.colors.button_primary_active = palette.accent_solid_active;
+        theme.colors.button_primary_foreground = palette.on_accent_solid;
+        theme.colors.button = palette.surface_1;
+        theme.colors.button_foreground = palette.fg;
+        theme.colors.button_hover = with_alpha_factor(palette.fg, palette.hover_tint);
+        theme.colors.button_active = with_alpha_factor(palette.fg, palette.pressed_tint);
+        theme.colors.danger = palette.danger;
+        theme.colors.danger_hover = palette.danger;
+        theme.colors.danger_active = palette.danger;
+        theme.colors.button_danger = palette.danger_solid;
+        theme.colors.button_danger_hover = palette.danger_solid_hover;
+        theme.colors.button_danger_active = palette.danger_solid_active;
+        theme.colors.button_danger_foreground = palette.on_danger_solid;
+        theme.colors.success = palette.success;
+        theme.colors.warning = palette.warn;
+        theme.radius = px(palette.radius_ctl);
+        theme.radius_lg = px(palette.radius_pane);
+        theme.font_size = px(palette.fs_sm);
+        theme.mono_font_size = px(palette.fs_sm);
+        if let Some(ui) = &fonts.ui {
+            theme.font_family = ui.clone().into();
+        }
+        if let Some(mono) = &fonts.mono {
+            theme.mono_font_family = mono.clone().into();
+        }
+        theme.shadow = false;
+        theme.motion.duration_instant = Duration::ZERO;
+        theme.motion.duration_fast = palette.motion_fast;
+        theme.motion.duration_normal = palette.motion_base;
+        theme.motion.duration_slow = palette.motion_enter;
     });
 }
 
@@ -296,15 +395,32 @@ mod tests {
         use std::time::Duration;
 
         let palette = load_palette().expect("theme.json should be readable from the repo");
-        assert_rgb(palette.canvas, 0x01, 0x01, 0x02);
-        assert_rgb(palette.surface_1, 0x0f, 0x10, 0x11);
-        assert_rgb(palette.surface_2, 0x14, 0x15, 0x16);
-        assert_rgb(palette.fg, 0xec, 0xe8, 0xe2);
-        assert_rgb(palette.fg_muted, 0xb5, 0xaf, 0xa6);
-        assert_rgb(palette.fg_faint, 0x8b, 0x86, 0x7d);
-        assert_rgb(palette.line, 0x21, 0x1f, 0x1d);
-        assert_rgb(palette.accent, 0xf2, 0xb8, 0x4b);
-        assert_eq!(palette.selection_tint, 0.15);
+        assert_rgb(palette.canvas, 0x14, 0x16, 0x1a);
+        assert_rgb(palette.surface_1, 0x1d, 0x20, 0x26);
+        assert_rgb(palette.surface_2, 0x26, 0x2a, 0x32);
+        assert_rgb(palette.surface_3, 0x30, 0x36, 0x40);
+        assert_rgb(palette.fg, 0xee, 0xf0, 0xf4);
+        assert_rgb(palette.fg_muted, 0xb4, 0xba, 0xc4);
+        assert_rgb(palette.fg_faint, 0x9a, 0xa2, 0xae);
+        assert_rgb(palette.line, 0x2b, 0x30, 0x3a);
+        assert_rgb(palette.line_strong, 0x56, 0x60, 0x70);
+        assert_rgb(palette.accent, 0x5f, 0x9d, 0xf8);
+        assert_rgb(palette.accent_solid, 0x2b, 0x6c, 0xd8);
+        assert_rgb(palette.accent_solid_hover, 0x2f, 0x72, 0xdc);
+        assert_rgb(palette.accent_solid_active, 0x24, 0x5e, 0xc2);
+        assert_rgb(palette.on_accent_solid, 0xff, 0xff, 0xff);
+        assert_rgb(palette.danger, 0xff, 0x7d, 0x7a);
+        assert_rgb(palette.danger_solid, 0xdc, 0x26, 0x26);
+        assert_rgb(palette.danger_solid_hover, 0xe0, 0x31, 0x31);
+        assert_rgb(palette.danger_solid_active, 0xb9, 0x1c, 0x1c);
+        assert_rgb(palette.on_danger_solid, 0xff, 0xff, 0xff);
+        assert_rgb(palette.success, 0x6c, 0xc4, 0x93);
+        assert_rgb(palette.warn, 0xf2, 0xb8, 0x4b);
+        assert_eq!(palette.selection_tint, 0.10);
+        assert_eq!(palette.text_selection_tint, 0.28);
+        assert_eq!(palette.scrim_tint, 0.70);
+        assert_eq!(palette.hover_tint, 0.05);
+        assert_eq!(palette.pressed_tint, 0.10);
         assert_eq!(
             palette.ui_fonts,
             ["Noto Sans SC", "Microsoft YaHei UI", "PingFang SC"]
@@ -328,9 +444,85 @@ mod tests {
         assert_eq!(palette.ctl_px, 14.0);
         assert_eq!(palette.icon, 18.0);
         assert_eq!(palette.radius_ctl, 6.0);
+        assert_eq!(palette.radius_pane, 8.0);
         assert_eq!(palette.motion_fast, Duration::from_millis(120));
         assert_eq!(palette.motion_base, Duration::from_millis(200));
         assert_eq!(palette.motion_enter, Duration::from_millis(240));
+    }
+
+    #[test]
+    fn graphite_tokens_have_monotonic_surfaces_and_aa_contrast() {
+        let text = include_str!("../../../resources/theme.json");
+        let root: serde_json::Value = serde_json::from_str(text).expect("theme json");
+        assert_eq!(root["default"].as_str(), Some("graphite"));
+        assert_eq!(root["themes"]["graphite"]["size"]["icon-stroke"], 1.5);
+
+        let theme = &root["themes"]["graphite"]["color"];
+        let s4_hex = theme["surface-4"].as_str().expect("surface-4 hex");
+        let surface_4 = color_from_hex(s4_hex).expect("surface-4 resolves");
+        let palette = load_palette().expect("palette loads");
+        let surfaces = [
+            palette.canvas,
+            palette.surface_1,
+            palette.surface_2,
+            palette.surface_3,
+            surface_4,
+        ];
+        for pair in surfaces.windows(2) {
+            assert!(relative_luminance(pair[1]) > relative_luminance(pair[0]));
+            assert!(contrast_ratio(pair[1], pair[0]) >= 1.10);
+        }
+        for surface in surfaces {
+            assert!(contrast_ratio(palette.fg, surface) >= 4.5);
+            assert!(contrast_ratio(palette.fg_muted, surface) >= 4.5);
+            assert!(contrast_ratio(palette.accent, surface) >= 3.0);
+        }
+        for surface in &surfaces[..4] {
+            assert!(contrast_ratio(palette.fg_faint, *surface) >= 4.5);
+        }
+        assert!(contrast_ratio(palette.danger, palette.surface_3) >= 4.5);
+        for fill in [
+            palette.accent_solid,
+            palette.accent_solid_hover,
+            palette.accent_solid_active,
+        ] {
+            assert!(contrast_ratio(palette.on_accent_solid, fill) >= 4.5);
+        }
+        for fill in [
+            palette.danger_solid,
+            palette.danger_solid_hover,
+            palette.danger_solid_active,
+        ] {
+            assert!(contrast_ratio(palette.on_danger_solid, fill) >= 4.5);
+        }
+    }
+
+    fn relative_luminance(color: Hsla) -> f32 {
+        let rgba = Rgba::from(color);
+        let lin = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(rgba.r) + 0.7152 * lin(rgba.g) + 0.0722 * lin(rgba.b)
+    }
+
+    fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    fn assert_hsla_close(actual: Hsla, expected: Hsla) {
+        let a = Rgba::from(actual);
+        let b = Rgba::from(expected);
+        assert!((a.r - b.r).abs() < 1e-4, "red channel differs");
+        assert!((a.g - b.g).abs() < 1e-4, "green channel differs");
+        assert!((a.b - b.b).abs() < 1e-4, "blue channel differs");
+        assert!((a.a - b.a).abs() < 1e-4, "alpha channel differs");
     }
 
     #[test]
@@ -367,7 +559,7 @@ mod tests {
                 .unwrap_err()
                 .contains("`tint.selection` must be within 0..=100")
         );
-        root["themes"][&name]["tint"]["selection"] = serde_json::json!(15);
+        root["themes"][&name]["tint"]["selection"] = serde_json::json!(10);
         assert!(parse_palette(&root.to_string()).is_ok());
     }
 
@@ -409,23 +601,53 @@ mod tests {
         cx.update(gpui_kit::init);
         let palette = load_palette().expect("theme.json should be readable from the repo");
         cx.update(|cx| super::install_component_theme(&palette, cx));
-        let (foreground, muted, caret, selection, mode) = cx.update(|cx| {
+        cx.update(|cx| {
             let theme = gpui_kit::component::Theme::global(cx);
-            (
-                theme.colors.foreground,
-                theme.colors.muted_foreground,
-                theme.colors.caret,
+            assert!(theme.mode.is_dark());
+            assert_hsla_close(theme.colors.foreground, palette.fg);
+            assert_hsla_close(theme.colors.muted_foreground, palette.fg_muted);
+            assert_hsla_close(theme.colors.caret, palette.fg);
+            assert_hsla_close(
                 theme.colors.selection,
-                theme.mode,
-            )
+                with_alpha_factor(palette.accent, palette.text_selection_tint),
+            );
+            assert_hsla_close(theme.colors.background, palette.canvas);
+            assert_hsla_close(theme.colors.popover, palette.surface_3);
+            assert_hsla_close(theme.colors.popover_foreground, palette.fg);
+            assert_hsla_close(theme.colors.border, palette.line_strong);
+            assert_hsla_close(theme.colors.input, palette.line);
+            assert_hsla_close(
+                theme.colors.overlay,
+                with_alpha_factor(palette.canvas, palette.scrim_tint),
+            );
+            assert_hsla_close(theme.colors.ring, palette.accent);
+            assert_hsla_close(theme.colors.primary, palette.accent_solid);
+            assert_hsla_close(theme.colors.primary_hover, palette.accent_solid_hover);
+            assert_hsla_close(theme.colors.primary_active, palette.accent_solid_active);
+            assert_hsla_close(theme.colors.primary_foreground, palette.on_accent_solid);
+            assert_hsla_close(theme.tokens.button_primary.color, palette.accent_solid);
+            assert_hsla_close(
+                theme.tokens.button_primary_hover.color,
+                palette.accent_solid_hover,
+            );
+            assert_hsla_close(theme.colors.danger, palette.danger);
+            assert_hsla_close(theme.colors.button_danger, palette.danger_solid);
+            assert_hsla_close(theme.tokens.button_danger.color, palette.danger_solid);
+            assert_hsla_close(
+                theme.colors.button_danger_foreground,
+                palette.on_danger_solid,
+            );
+            assert_hsla_close(theme.colors.success, palette.success);
+            assert_hsla_close(theme.colors.warning, palette.warn);
+            assert_eq!(theme.radius, gpui_kit::px(palette.radius_ctl));
+            assert_eq!(theme.radius_lg, gpui_kit::px(palette.radius_pane));
+            assert_eq!(theme.font_size, gpui_kit::px(palette.fs_sm));
+            assert_eq!(theme.mono_font_size, gpui_kit::px(palette.fs_sm));
+            assert!(!theme.shadow);
+            assert_eq!(theme.motion.duration_instant, std::time::Duration::ZERO);
+            assert_eq!(theme.motion.duration_fast, palette.motion_fast);
+            assert_eq!(theme.motion.duration_normal, palette.motion_base);
+            assert_eq!(theme.motion.duration_slow, palette.motion_enter);
         });
-        assert!(mode.is_dark());
-        assert_rgb(foreground, 0xec, 0xe8, 0xe2);
-        assert_rgb(muted, 0xb5, 0xaf, 0xa6);
-        assert_rgb(caret, 0xec, 0xe8, 0xe2);
-        assert_eq!(
-            Rgba::from(selection),
-            Rgba::from(with_alpha_factor(palette.accent, palette.selection_tint))
-        );
     }
 }

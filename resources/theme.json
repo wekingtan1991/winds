@@ -1,32 +1,40 @@
 {
-  "_note": "设计 tokens 唯一真相源。默认主题暖石墨（深色）；画布与四级 surface 为已拍板值（ADR-0003），主题模型见 ADR-0008。",
-  "default": "warm-graphite",
+  "_note": "设计 tokens 唯一真相源。默认主题石墨深色（graphite）；画布、四级 surface 与双轨语义色分工见 ADR-0003，主题模型见 ADR-0008。",
+  "default": "graphite",
   "themes": {
-    "warm-graphite": {
+    "graphite": {
       "mode": "dark",
       "color": {
-        "canvas": "#010102",
-        "surface-1": "#0f1011",
-        "surface-2": "#141516",
-        "surface-3": "#18191a",
-        "surface-4": "#191a1b",
-        "fg": "#ece8e2",
-        "fg-muted": "#b5afa6",
-        "fg-faint": "#8b867d",
-        "line": "#211f1d",
-        "line-strong": "#34302c",
-        "accent": "#f2b84b",
-        "accent-hover": "#f6c468",
-        "accent-active": "#e3a63a",
-        "on-accent": "#010102",
-        "danger": "#ef7370",
-        "on-danger": "#010102",
+        "canvas": "#14161a",
+        "surface-1": "#1d2026",
+        "surface-2": "#262a32",
+        "surface-3": "#303640",
+        "surface-4": "#39404d",
+        "fg": "#eef0f4",
+        "fg-muted": "#b4bac4",
+        "fg-faint": "#9aa2ae",
+        "line": "#2b303a",
+        "line-strong": "#566070",
+        "accent": "#5f9df8",
+        "accent-hover": "#78adf9",
+        "accent-active": "#4c8df0",
+        "on-accent": "#ffffff",
+        "accent-solid": "#2b6cd8",
+        "accent-solid-hover": "#2f72dc",
+        "accent-solid-active": "#245ec2",
+        "on-accent-solid": "#ffffff",
+        "danger": "#ff7d7a",
+        "on-danger": "#ffffff",
+        "danger-solid": "#dc2626",
+        "danger-solid-hover": "#e03131",
+        "danger-solid-active": "#b91c1c",
+        "on-danger-solid": "#ffffff",
         "success": "#6cc493",
         "warn": "#f2b84b",
         "caption-close": "#c42b1c",
         "on-caption": "#ffffff"
       },
-      "tint": { "selection": 15, "focus": 23, "scrim": 70 },
+      "tint": { "selection": 10, "focus": 10, "scrim": 70, "text-selection": 28, "hover-fg": 5, "pressed-fg": 10 },
       "font": {
         "ui": ["Noto Sans SC", "Microsoft YaHei UI", "PingFang SC"],
         "mono": ["JetBrains Mono", "Cascadia Mono", "Consolas", "Microsoft YaHei UI"]
@@ -42,7 +50,7 @@
       "size": {
         "ctl-h": 32, "ctl-h-sm": 26, "ctl-px": 14, "seg-px": 10,
         "row-h": 36, "status-h": 28,
-        "icon": 18, "icon-stroke": 1.25
+        "icon": 18, "icon-stroke": 1.5
       },
       "radius": { "ctl": 6, "pop": 10, "pane": 8 },
       "motion": { "fast": 120, "base": 200, "enter": 240 }

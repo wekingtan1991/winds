@@ -4,7 +4,7 @@
 
 ## 主题
 
-- 默认主题为「暖石墨」（`warm-graphite`，深色）；主题模型与新增主题条件见 [ADR-0008](../adr/0008-theme-model.md)。
+- 默认主题为「石墨深色」（`graphite`，深色）；主题模型与新增主题条件见 [ADR-0008](../adr/0008-theme-model.md)。
 - 设计 tokens 的唯一真相源是 `resources/theme.json`；画布与四级 surface 的色值及发丝边框约束见 [ADR-0003](../adr/0003-visual-tokens.md)。
 - 生产代码禁止 `rgb(`，唯一例外是 `src-gpui/src/frontend/theme.rs`。
 - 主题加载与 Palette 缓存集中在 `src-gpui/src/frontend/theme.rs`；其他模块只使用语义化的 Palette 字段，不硬编码色值或另建色值表。
