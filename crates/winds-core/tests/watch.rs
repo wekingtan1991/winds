@@ -190,8 +190,10 @@ fn names(page: &winds_core::contract::PageResponse) -> Vec<String> {
         .collect()
 }
 
+/// Merges backend notifications over a real temporary directory; the real
+/// `ReadDirectoryChangesW` backend is exercised by the host scenario test.
 #[test]
-fn real_directory_changes_are_merged_and_delivered_with_a_refreshed_snapshot() {
+fn injected_directory_changes_are_merged_and_delivered_with_a_refreshed_snapshot() {
     let dir = tempdir().expect("temporary directory");
     fs::write(dir.path().join("保留.txt"), "keep").expect("write kept file");
     fs::write(dir.path().join("旧名.txt"), "rename me").expect("write renamed file");
@@ -516,7 +518,7 @@ fn notifications_arriving_during_the_quiet_window_extend_it_into_one_delivery() 
     let watch = DirectoryWatch::new(
         Arc::clone(&engine),
         backend.clone(),
-        Duration::from_millis(120),
+        Duration::from_millis(500),
     );
     let (recorder, sink) = RecordingSink::shared();
     watch.declare(&target, sink).expect("watch declares");
@@ -532,7 +534,7 @@ fn notifications_arriving_during_the_quiet_window_extend_it_into_one_delivery() 
     );
 
     assert!(recorder.wait_for(1, Duration::from_secs(3)));
-    std::thread::sleep(Duration::from_millis(260));
+    std::thread::sleep(Duration::from_millis(150));
     let deliveries = recorder.drain();
     assert_eq!(deliveries.len(), 1, "the burst yields one merged delivery");
     assert_eq!(
@@ -547,4 +549,104 @@ fn notifications_arriving_during_the_quiet_window_extend_it_into_one_delivery() 
         ]
     );
     watch.release(&target);
+}
+
+#[test]
+fn release_waits_for_an_in_flight_delivery_and_stops_afterwards() {
+    let dir = tempdir().expect("temporary directory");
+    fs::write(dir.path().join("a.txt"), "a").expect("write a");
+    let (engine, root) = engine_with_root(dir.path());
+    let target = engine.directory_target(&root, "").expect("root target");
+    engine
+        .list_page(&page_request(&target, None))
+        .expect("initial page");
+
+    let backend = FakeBackend::new();
+    let watch = Arc::new(DirectoryWatch::new(
+        Arc::clone(&engine),
+        backend.clone(),
+        Duration::from_millis(30),
+    ));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (allow_tx, allow_rx) = std::sync::mpsc::channel::<()>();
+    let allow_rx = Mutex::new(allow_rx);
+    let sink: Arc<dyn WatchSink> = Arc::new(move |_delivery| {
+        let _ = entered_tx.send(());
+        let _ = lock(&allow_rx).recv();
+    });
+    watch.declare(&target, sink).expect("watch declares");
+
+    backend.emit(0, WatchNotification::Overflow);
+    entered_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("delivery reaches the sink");
+
+    let release_watch = Arc::clone(&watch);
+    let release_target = target.clone();
+    let (released_tx, released_rx) = std::sync::mpsc::channel::<()>();
+    let releaser = std::thread::spawn(move || {
+        release_watch.release(&release_target);
+        let _ = released_tx.send(());
+    });
+    std::thread::sleep(Duration::from_millis(40));
+    assert!(
+        released_rx.try_recv().is_err(),
+        "release waits until the in-flight delivery finishes"
+    );
+    allow_tx.send(()).expect("release the blocked sink");
+    released_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("release returns after the delivery completes");
+    releaser.join().expect("release thread joins");
+    assert!(!watch.is_watching(&target));
+
+    backend.emit(0, WatchNotification::Overflow);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        entered_rx.try_recv().is_err(),
+        "no new delivery starts after release returns"
+    );
+}
+
+#[test]
+fn redeclaring_a_target_replaces_the_previous_watch() {
+    let dir = tempdir().expect("temporary directory");
+    fs::write(dir.path().join("a.txt"), "a").expect("write a");
+    let (engine, root) = engine_with_root(dir.path());
+    let target = engine.directory_target(&root, "").expect("root target");
+    engine
+        .list_page(&page_request(&target, None))
+        .expect("initial page");
+
+    let backend = FakeBackend::new();
+    let watch = DirectoryWatch::new(
+        Arc::clone(&engine),
+        backend.clone(),
+        Duration::from_millis(50),
+    );
+    let (old_recorder, old_sink) = RecordingSink::shared();
+    let (new_recorder, new_sink) = RecordingSink::shared();
+    watch.declare(&target, old_sink).expect("first declaration");
+    backend.emit(
+        0,
+        WatchNotification::Changes(vec![change(WatchAction::Modified, "a.txt")]),
+    );
+    watch
+        .declare(&target, new_sink)
+        .expect("second declaration replaces the first");
+    assert!(
+        backend.is_closed(0),
+        "replacement drops the previous backend subscription"
+    );
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(
+        old_recorder.drain().is_empty(),
+        "the replaced declaration never delivers"
+    );
+
+    backend.emit(1, WatchNotification::Overflow);
+    assert!(new_recorder.wait_for(1, Duration::from_secs(3)));
+    assert_eq!(new_recorder.drain().len(), 1);
+    watch.release(&target);
+    assert!(backend.is_closed(1));
 }

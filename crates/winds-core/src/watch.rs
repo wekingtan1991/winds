@@ -135,6 +135,11 @@ pub struct WatchDelivery {
 /// Consumer of merged watch deliveries.
 pub trait WatchSink: Send + Sync {
     /// Receives one merged delivery; called from a background thread.
+    ///
+    /// Implementations must not call [`DirectoryWatch::release`] or
+    /// [`DirectoryWatch::declare`] synchronously for the delivered target;
+    /// dispatch the reaction through the consumer's own event loop instead, so
+    /// a release can wait for the in-flight delivery without deadlocking.
     fn deliver(&self, delivery: WatchDelivery);
 }
 
@@ -215,8 +220,9 @@ impl DirectoryWatch {
     /// Declares a watch for `target`; merged deliveries are sent to `sink`.
     ///
     /// Declaring a target that is already watched replaces the previous
-    /// declaration and stops its backend subscription. An unresolvable target
-    /// leaves existing declarations untouched.
+    /// declaration and stops its backend subscription; an in-flight delivery
+    /// of the previous declaration finishes before this call returns. An
+    /// unresolvable target leaves existing declarations untouched.
     pub fn declare(&self, target: &DirTarget, sink: Arc<dyn WatchSink>) -> Result<(), WatchError> {
         let resolved = self
             .engine
@@ -257,8 +263,8 @@ impl DirectoryWatch {
     /// Releases the watch declaration of `target`, if any.
     ///
     /// The backend subscription stops and queued or late notifications are
-    /// dropped, so no delivery happens after this call returns for the removed
-    /// declaration.
+    /// dropped. A delivery already handed to the sink finishes before this
+    /// call returns; no new delivery starts afterwards.
     pub fn release(&self, target: &DirTarget) {
         let removed = lock(&self.active).remove(target);
         if let Some(active) = removed {
@@ -378,11 +384,17 @@ impl WatchState {
     }
 
     fn close(&self) {
-        let mut inner = lock(&self.inner);
-        inner.live = false;
-        inner.pending.clear();
-        inner.overflow = false;
-        inner.flush_scheduled = false;
+        {
+            let mut inner = lock(&self.inner);
+            inner.live = false;
+            inner.pending.clear();
+            inner.overflow = false;
+            inner.flush_scheduled = false;
+        }
+        // A flush that already passed its liveness check holds the delivery
+        // lock through the sink call; waiting here guarantees no delivery is in
+        // flight once close returns.
+        let _finished = lock(&self.delivery);
     }
 
     fn is_live(&self) -> bool {

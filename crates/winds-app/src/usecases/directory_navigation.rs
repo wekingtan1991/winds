@@ -46,19 +46,24 @@ impl<P: DirectoryPort> DirectoryNavigation<P> {
     /// Switches to `target`, cancelling enumeration started for the previous
     /// directory and releasing the previous directory's watch declaration.
     pub fn navigate(&self, target: DirTarget) {
-        let previous = {
+        let (previous, changed) = {
             let mut active = self.lock_active();
             let previous = active.take();
             if let Some(previous) = &previous {
                 previous.cancel.cancel();
             }
+            let changed = previous
+                .as_ref()
+                .is_some_and(|previous| previous.target != target);
             *active = Some(ActiveNavigation {
                 target,
                 cancel: CancelToken::new(),
             });
-            previous
+            (previous, changed)
         };
-        if let Some(previous) = previous {
+        if let Some(previous) = previous
+            && changed
+        {
             self.port.unwatch_directory(&previous.target);
         }
     }
@@ -525,6 +530,27 @@ mod tests {
         assert_eq!(
             state.watches.lock().expect("watches lock").as_slice(),
             [first, second]
+        );
+    }
+
+    #[test]
+    fn navigating_to_the_same_target_keeps_the_watch_declaration() {
+        let state = Arc::new(FakeState::default());
+        let navigation = DirectoryNavigation::new(FakeDirectoryPort {
+            state: state.clone(),
+        });
+        let target = directory_target(1);
+        navigation.navigate(target.clone());
+        navigation.watch(noop_sink()).expect("watch declares");
+
+        navigation.navigate(target.clone());
+        assert!(
+            state.unwatches.lock().expect("unwatches lock").is_empty(),
+            "re-navigating to the same directory keeps the watch declaration"
+        );
+        assert_eq!(
+            state.watches.lock().expect("watches lock").as_slice(),
+            std::slice::from_ref(&target)
         );
     }
 

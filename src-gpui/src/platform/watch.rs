@@ -212,6 +212,7 @@ mod imp {
 
         let mut buffer = vec![0u8; NOTIFY_BUFFER_BYTES];
         let mut armed = Some(armed);
+        let mut failed = false;
         loop {
             let mut overlapped = OVERLAPPED::default();
             {
@@ -236,7 +237,10 @@ mod imp {
                 match issued {
                     Ok(()) => {}
                     Err(error) if error.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {}
-                    Err(_) => break,
+                    Err(_) => {
+                        failed = true;
+                        break;
+                    }
                 }
             }
             if let Some(sender) = armed.take() {
@@ -248,6 +252,11 @@ mod imp {
             let completed =
                 unsafe { GetOverlappedResult(handle, &overlapped, &mut transferred, true) };
             if completed.is_err() {
+                // A stop request cancels the pending read; any other failure
+                // while the watch is live is reported below.
+                if !control.lock().stopped {
+                    failed = true;
+                }
                 break;
             }
             if let Some(notification) = parse_notify_buffer(&buffer[..transferred as usize]) {
@@ -259,10 +268,20 @@ mod imp {
         // SAFETY: the handle is owned by this worker and closed exactly once.
         let _ = unsafe { CloseHandle(handle) };
         if let Some(sender) = armed.take() {
+            let message = if failed {
+                "watch backend failed to start"
+            } else {
+                "watch stopped before arming"
+            };
             let _ = sender.send(Err(WatchError::Backend {
                 context: DiagnosticContext::with_path("watch_directory", &directory),
-                source: io::Error::other("watch stopped before arming"),
+                source: io::Error::other(message),
             }));
+        } else if failed {
+            // The watch was armed and then lost its read loop: report the loss
+            // as an overflow so the core re-enumerates instead of silently
+            // missing every later change.
+            sink(WatchNotification::Overflow);
         }
     }
 

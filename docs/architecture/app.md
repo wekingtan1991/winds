@@ -30,7 +30,7 @@
 
 导航切换与取消语义：
 
-- 调用 `navigate` 切换到新目录时，旧导航的 `CancelToken` 立即取消，新导航获得独立令牌；上一目录的监视声明经 `DirectoryPort::unwatch_directory` 注销（导航离开即注销）。
+- 调用 `navigate` 切换到新目录时，旧导航的 `CancelToken` 立即取消，新导航获得独立令牌；切换目标不同时经 `DirectoryPort::unwatch_directory` 注销上一目录的监视声明（导航离开即注销），重复导航到同一目录不注销当前监视。
 - `watch` 为当前导航目标经端口声明监视并把合并后的送达转给注入的 `WatchSink`；没有活动导航时不调用端口。监视的去抖、合并与溢出降级语义见[目录监视](core/watch.md)的编排部分。
 - 请求目标不是当前导航目录时，`load_page` 直接返回 `PageLoad::Cancelled`，不调用端口。
 - 已取消导航的在途请求返回后，结果按 `PageLoad::Cancelled` 丢弃，不产出页面，也不上报旧导航的错误。
