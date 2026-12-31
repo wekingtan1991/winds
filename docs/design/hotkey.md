@@ -51,15 +51,18 @@
 | Enter | `OpenSelected` | 打开选中条目 |
 | Escape | `CancelOrClearSelection` | 取消或清除选择 |
 | F5 | `Refresh` | 刷新 |
+| Delete | `DeleteSelected` | 删除选中条目 |
+| Shift+Delete | `PermanentDeleteSelected` | 彻底删除选中条目 |
+| Ctrl+Z | `UndoLast` | 撤销上一步操作 |
 
 ### 未绑定与指针行为
 
-反选在功能基线中列为选择能力，但暂无默认按键；`CommandIntent::InvertSelection` 已保留，按键留待后续界面票确定。文件操作期的复制、剪切、粘贴、删除、撤销与新建文件夹按键暂不绑定，避免未实现命令出现假键位。
+反选在功能基线中列为选择能力，但暂无默认按键；`CommandIntent::InvertSelection` 已保留，按键留待后续界面票确定。复制、剪切与粘贴按键暂不绑定，避免未实现命令出现假键位。
 
 Shift 连选、Ctrl 隔选与框选拖拽由选区模型消费修饰键与指针事件，不占用键组合，也不参与冲突检测。键盘 Shift+方向键的选区扩展由选区模型按锚点与方向处理，不占用键位机制，也不参与冲突检测，该组合暂无默认键位。
 
 ## 待定范围
 
-快捷键自定义与用户覆盖层尚未拍板；若日后支持用户覆盖默认键表，通过独立覆盖层实现，不放宽键表内的冲突拒绝规则。Escape 与弹层关闭的归属随弹层票确定。原生按键到 `KeyChord` 的转换与页面级分发已由 `src-gpui/src/frontend/keys.rs` 按默认键表接入 Ctrl+L（`FocusAddressBar`）、Alt+Left/Right/Up（后退、前进、父目录）、Ctrl+A（`SelectAll`）、方向键/Home/End/PageUp/PageDown（列表导航）、Enter（`OpenSelected`）、Escape（编辑态取消、列表态清除选择）与 Shift+方向键选区扩展；Shift 方向键不占用键位机制，由宿主按无 Shift 键组合解析导航意图后交选区模型处理。其余命令键随对应界面票接入。IME 组合期间的命令键屏蔽与直通边界随宿主按键转换票拍板。Numpad 上的 Home、End、PageUp、PageDown 与死键变体尚未入表，是否扩展 `LogicalKey` 或由宿主归一到现有导航键仍需拍板。
+快捷键自定义与用户覆盖层尚未拍板；若日后支持用户覆盖默认键表，通过独立覆盖层实现，不放宽键表内的冲突拒绝规则。Escape 与弹层关闭的归属随弹层票确定。原生按键到 `KeyChord` 的转换与页面级分发已由 `src-gpui/src/frontend/keys.rs` 按默认键表接入 Ctrl+L（`FocusAddressBar`）、Alt+Left/Right/Up（后退、前进、父目录）、Ctrl+A（`SelectAll`）、方向键/Home/End/PageUp/PageDown（列表导航）、Enter（`OpenSelected`）、Escape（编辑态取消、列表态清除选择）、Delete 与 Shift+Delete（删除与彻底删除）、Ctrl+Z（撤销）与 Shift+方向键选区扩展；Shift 方向键不占用键位机制，由宿主按无 Shift 键组合解析导航意图后交选区模型处理。其余命令键随对应界面票接入。IME 组合期间的命令键屏蔽与直通边界随宿主按键转换票拍板。Numpad 上的 Home、End、PageUp、PageDown 与死键变体尚未入表，是否扩展 `LogicalKey` 或由宿主归一到现有导航键仍需拍板。
 
 不提供全局系统快捷键与系统级劫持；Winds 只处理应用内的键盘操作。

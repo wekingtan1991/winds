@@ -69,6 +69,8 @@ pub enum LogicalKey {
     PageUp,
     /// Page Down key.
     PageDown,
+    /// Delete key.
+    Delete,
 }
 
 /// One normalized key combination; multi-key sequences are out of scope.
@@ -146,6 +148,13 @@ pub enum CommandIntent {
     CancelOrClearSelection,
     /// Refresh the current directory.
     Refresh,
+    /// Delete the selected entries through the medium policy: fixed disks
+    /// recycle, other media require the strong confirm first.
+    DeleteSelected,
+    /// Delete the selected entries permanently behind the strong confirm.
+    PermanentDeleteSelected,
+    /// Roll back the newest transaction of the window's undo scope.
+    UndoLast,
 }
 
 /// Error returned when constructing an invalid key table.
@@ -212,6 +221,7 @@ pub fn default_bindings() -> Vec<(KeyChord, CommandIntent)> {
     let none = Modifiers::new(false, false, false, false);
     let ctrl = Modifiers::new(true, false, false, false);
     let alt = Modifiers::new(false, true, false, false);
+    let shift = Modifiers::new(false, false, true, false);
 
     let bind = |modifiers: Modifiers, key: LogicalKey, intent: CommandIntent| {
         (KeyChord::new(modifiers, key), intent)
@@ -239,6 +249,13 @@ pub fn default_bindings() -> Vec<(KeyChord, CommandIntent)> {
             CommandIntent::CancelOrClearSelection,
         ),
         bind(none, LogicalKey::F5, CommandIntent::Refresh),
+        bind(none, LogicalKey::Delete, CommandIntent::DeleteSelected),
+        bind(
+            shift,
+            LogicalKey::Delete,
+            CommandIntent::PermanentDeleteSelected,
+        ),
+        bind(ctrl, LogicalKey::Char('Z'), CommandIntent::UndoLast),
     ]
 }
 
@@ -373,6 +390,18 @@ mod tests {
         assert_eq!(
             table.resolve(chord(true, false, false, LogicalKey::Char('A'))),
             Some(CommandIntent::SelectAll)
+        );
+        assert_eq!(
+            table.resolve(chord(false, false, false, LogicalKey::Delete)),
+            Some(CommandIntent::DeleteSelected)
+        );
+        assert_eq!(
+            table.resolve(chord(false, false, true, LogicalKey::Delete)),
+            Some(CommandIntent::PermanentDeleteSelected)
+        );
+        assert_eq!(
+            table.resolve(chord(true, false, false, LogicalKey::Char('Z'))),
+            Some(CommandIntent::UndoLast)
         );
     }
 

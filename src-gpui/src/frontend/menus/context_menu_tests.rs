@@ -167,7 +167,7 @@ fn scenario_case_context_menu_navigates_by_keyboard(cx: &mut TestAppContext) {
     fixture.press(cx, "shift-f10");
     assert_eq!(
         fixture.state(cx),
-        serde_json::json!({"open": true, "commands": ["open", "rename", "delete"], "lastCommand": null})
+        serde_json::json!({"open": true, "commands": ["open", "rename", "delete", "undo"], "lastCommand": null})
     );
     fixture.press(cx, "escape");
     assert_eq!(
@@ -199,7 +199,7 @@ fn scenario_case_context_menu_navigates_by_keyboard(cx: &mut TestAppContext) {
     fixture.press(cx, "shift-f10");
     assert_eq!(
         fixture.state(cx),
-        serde_json::json!({"open": true, "commands": ["newFolder", "newFile", "refresh"], "lastCommand": "open"})
+        serde_json::json!({"open": true, "commands": ["newFolder", "newFile", "refresh", "undo"], "lastCommand": "open"})
     );
     fixture.press(cx, "down");
     fixture.press(cx, "down");

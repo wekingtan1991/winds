@@ -13,7 +13,7 @@ use thiserror::Error;
 use winds_core::contract::{DirTarget, EntryId, EntryName};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
 use winds_core::operations::{CollisionPolicy, OperationsError, PasteIntent, TransferProgress};
-use winds_core::undo::Transaction;
+use winds_core::undo::{ConflictRename, Transaction, UndoOperation};
 
 use crate::cancellation::CancelToken;
 
@@ -74,6 +74,68 @@ pub struct EntryMutationOutcome {
     pub transaction: Transaction,
 }
 
+/// One delete request for [`OperationsPort::delete_entry`].
+#[derive(Clone, Debug)]
+pub struct DeleteRequest {
+    /// Logical target of the folder holding the entry.
+    pub parent: DirTarget,
+    /// Name of the entry inside that folder.
+    pub name: String,
+    /// Whether the irreversible permanent delete may run; without it the
+    /// engine refuses non-recycle mediums with the irreversibility error so
+    /// the caller can raise the strong confirm.
+    pub allow_permanent: bool,
+}
+
+/// Result of one completed delete: the logical identity of the removed entry
+/// and the transaction for the use case's undo scope.
+///
+/// Recycle-bin deletes carry one undo step; permanent deletes carry none and
+/// are never undoable (ADR-0004).
+#[derive(Clone, Debug)]
+pub struct DeleteOutcome {
+    /// Logical identifier of the deleted entry.
+    pub entry_id: EntryId,
+    /// Undo transaction for the scope; empty for a permanent delete.
+    pub transaction: Transaction,
+}
+
+/// Result the use case reports for one completed delete.
+#[derive(Clone, Debug)]
+pub struct DeleteRecord {
+    /// Logical identifier of the deleted entry.
+    pub entry_id: EntryId,
+    /// Whether the delete left an undoable transaction (`false` marks a
+    /// permanent delete, which never enters the undo stack per ADR-0004).
+    pub undoable: bool,
+}
+
+/// One rollback step that could not be undone, redacted to a locale key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoSkipRecord {
+    /// Logical identifier of the skipped entry.
+    pub entry_id: EntryId,
+    /// Redacted reason for the skip, mapped to a locale key.
+    pub reason: MessageKey,
+}
+
+/// Redacted result of rolling back one transaction.
+///
+/// Only logical identifiers, display names and locale keys cross the view
+/// boundary; skipped entries keep their domain error inside `winds-core` for
+/// local diagnosis.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoRecord {
+    /// Operation kind of the rolled-back transaction.
+    pub operation: UndoOperation,
+    /// Entries whose rollback succeeded, in rollback order.
+    pub rolled_back: Vec<EntryId>,
+    /// Restored entries that took the conflict-recovery name.
+    pub conflict_renames: Vec<ConflictRename>,
+    /// Entries skipped during rollback with their redacted reasons.
+    pub skipped: Vec<UndoSkipRecord>,
+}
+
 /// Side-effect port for file operations: paste transfers and entry mutations.
 ///
 /// Implementations run the synchronous engine off the caller thread and check
@@ -117,6 +179,25 @@ pub trait OperationsPort {
         old_name: String,
         new_name: String,
     ) -> Result<EntryMutationOutcome, OperationsPortError>;
+
+    /// Deletes one entry under `parent` following the medium policy of
+    /// ADR-0004 and ADR-0009: fixed-medium entries move to the recycle bin
+    /// and stay undoable, while removable, network and unknown media take the
+    /// irreversible permanent-delete path behind `allow_permanent`.
+    async fn delete_entry(
+        &self,
+        request: DeleteRequest,
+    ) -> Result<DeleteOutcome, OperationsPortError>;
+
+    /// Rolls one transaction back on a background executor (ADR-0007).
+    ///
+    /// The transaction was popped from the use case's undo scope; the port
+    /// owns it for the duration of the rollback and the returned record is
+    /// redacted for the view layer.
+    async fn undo_transaction(
+        &self,
+        transaction: Transaction,
+    ) -> Result<UndoRecord, OperationsPortError>;
 }
 
 /// Errors produced by [`OperationsPort`].

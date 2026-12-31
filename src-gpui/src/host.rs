@@ -13,7 +13,9 @@ use gpui_kit::{
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
 use winds_app::usecases::entry_ops::EntryOperations;
 use winds_core::listing::ListingEngine;
+use winds_core::operations::RecycleBinSink;
 use winds_core::paths::AddressLocation;
+use winds_core::undo::ConflictNameTemplate;
 use winds_core::watch::{DEFAULT_DEBOUNCE, DirectoryWatch};
 
 use crate::directory_port::EngineDirectoryPort;
@@ -24,11 +26,12 @@ use crate::frontend::test_control::{
     EXIT_INVALID, TEST_ID_ENV, TestAction, execute_action, load_actions, validate_test_id,
 };
 use crate::frontend::theme::{Fonts, Palette, install_component_theme, load_palette};
-use crate::operations_port::EngineOperationsPort;
+use crate::operations_port::{EngineOperationsPort, OperationCapabilities};
 use crate::platform::instance::{
     EnterInstance, ProductStart, enter_instance, home_directory, product_start,
     product_start_directory,
 };
+use crate::platform::recycle::{WindowsMediaProbe, WindowsRecycleBin};
 
 /// Default product window size in logical pixels (design baseline 1440×900).
 const DEFAULT_WINDOW_WIDTH: f32 = 1440.0;
@@ -348,9 +351,22 @@ fn run_window(runtime: WindowRuntime) -> i32 {
                 );
                 let navigation = Rc::new(DirectoryNavigation::new(port));
                 navigation.navigate(location.target().clone());
-                let operations_port = EngineOperationsPort::new(
+                // The host injects the Windows capabilities at start-up
+                // (ADR-0009): the recycle object serves the delete and the
+                // restore direction, so a token survives the round trip.
+                let recycle = Arc::new(WindowsRecycleBin);
+                let operations_port = EngineOperationsPort::with_capabilities(
                     Arc::clone(&engine),
                     cx.background_executor().clone(),
+                    OperationCapabilities {
+                        media: Some(Arc::new(WindowsMediaProbe)),
+                        recycle_sink: Some(Arc::clone(&recycle) as Arc<dyn RecycleBinSink>),
+                        recycle_restore: recycle,
+                        conflict_names: ConflictNameTemplate::new(
+                            catalogs.resolve("undo.conflict_recovery_name", &[]),
+                        ),
+                        no_replace_rename: Some(crate::platform::rollback::no_replace_renamer()),
+                    },
                 );
                 cx.new(|cx| {
                     ProductPage::new(

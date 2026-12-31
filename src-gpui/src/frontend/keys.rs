@@ -68,6 +68,7 @@ pub fn logical_key(key: &str) -> Option<LogicalKey> {
         "end" => Some(LogicalKey::End),
         "pageup" => Some(LogicalKey::PageUp),
         "pagedown" => Some(LogicalKey::PageDown),
+        "delete" => Some(LogicalKey::Delete),
         "enter" => Some(LogicalKey::Enter),
         "escape" => Some(LogicalKey::Escape),
         "f2" => Some(LogicalKey::F2),
@@ -111,6 +112,7 @@ mod tests {
         assert_eq!(logical_key("pageup"), Some(LogicalKey::PageUp));
         assert_eq!(logical_key("enter"), Some(LogicalKey::Enter));
         assert_eq!(logical_key("escape"), Some(LogicalKey::Escape));
+        assert_eq!(logical_key("delete"), Some(LogicalKey::Delete));
         assert_eq!(logical_key("l"), Some(LogicalKey::Char('l')));
         assert_eq!(logical_key("7"), Some(LogicalKey::Char('7')));
         assert_eq!(logical_key("unknown-key"), None);

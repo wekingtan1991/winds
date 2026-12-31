@@ -9,12 +9,13 @@
 | 端口 | 用途 | 专属错误枚举 |
 | --- | --- | --- |
 | `DirectoryPort` | 目录分页枚举、地址栏文本解析与目录监视声明/注销 | `DirectoryError` |
+| `OperationsPort` | 条目新建、重命名、删除与撤销、粘贴传输 | `OperationsPortError` |
 | `ShellPort` | 外壳交互 | `ShellError` |
 | `DialogPort` | 原生对话框 | `DialogError` |
 | `UpdatePort` | 应用更新 | `UpdateError` |
 | `SettingsStore` | 设置持久化 | `SettingsError` |
 
-`DirectoryPort` 已提供分页枚举的异步 `list_page` 签名，同步的 `resolve_address`（接收地址栏原始输入并返回核心解析的 `AddressLocation`，失败包装为 `DirectoryError::Paths` 并映射脱敏 `MessageKey`）、`resolve_child_directory`（接收父目录逻辑目标与页内条目名，返回子目录的 `AddressLocation`，路径拼装留在核心侧），以及 `watch_directory` / `unwatch_directory`（把监视声明与注销路由给宿主适配器，默认实现不监视并把声明报为 `WatchError::Unavailable`）；监视能力接口与编排在 `winds-core::watch`，见[目录监视](core/watch.md)；`OperationsPort` 已提供粘贴传输的异步 `transfer` 签名（接收 `TransferRequest` 与 `CancelToken`，按条目粒度回调 `TransferProgress`，返回带 ADR-0004 `undoDegraded` 挂点的 `TransferOutcome`）；其余四个端口仍是空 trait 占位，方法签名随对应用例票补齐。新增端口属于架构变化，需要同步核对[编码规范](../coding-standards.md)的“架构红线”与对应 ADR。
+`DirectoryPort` 已提供分页枚举的异步 `list_page` 签名，同步的 `resolve_address`（接收地址栏原始输入并返回核心解析的 `AddressLocation`，失败包装为 `DirectoryError::Paths` 并映射脱敏 `MessageKey`）、`resolve_child_directory`（接收父目录逻辑目标与页内条目名，返回子目录的 `AddressLocation`，路径拼装留在核心侧），以及 `watch_directory` / `unwatch_directory`（把监视声明与注销路由给宿主适配器，默认实现不监视并把声明报为 `WatchError::Unavailable`）；监视能力接口与编排在 `winds-core::watch`，见[目录监视](core/watch.md)；`OperationsPort` 已提供粘贴传输的异步 `transfer` 签名（接收 `TransferRequest` 与 `CancelToken`，按条目粒度回调 `TransferProgress`，返回带 ADR-0004 `undoDegraded` 挂点的 `TransferOutcome`）、条目新建与重命名的 `create_entry` / `rename_entry`（返回带事务的变更结果）、删除的 `delete_entry`（接收 `DeleteRequest`，返回 `DeleteOutcome`）与撤销的 `undo_transaction`（回滚弹出的事务，返回 `UndoRecord`）；其余四个端口仍是空 trait 占位，方法签名随对应用例票补齐。新增端口属于架构变化，需要同步核对[编码规范](../coding-standards.md)的“架构红线”与对应 ADR。
 
 ## 边界
 

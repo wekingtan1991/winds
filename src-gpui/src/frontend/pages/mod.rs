@@ -10,13 +10,14 @@ use gpui_kit::{
     Window, div, point, prelude::*, px,
 };
 use winds_app::ports::directory::{DirectoryPort, PageObservation};
-use winds_app::ports::operations::OperationsPortError;
+use winds_app::ports::operations::{DeleteRecord, OperationsPortError, UndoRecord};
 use winds_app::usecases::directory_navigation::{DirectoryNavigation, PageLoad};
 use winds_app::usecases::entry_ops::{EntryMutation, EntryOperations};
 use winds_core::contract::{
     EntryId, EntryKind, EntryRow, FilterIntent, PageRequest, SnapshotId, SortField, SortIntent,
 };
 use winds_core::diagnostics::{MessageKey, UserFacingError};
+use winds_core::operations::OperationsError;
 use winds_core::paths::AddressLocation;
 use winds_view_logic::history::NavigationHistory;
 use winds_view_logic::keybinding::{CommandIntent, Modifiers as LogicalModifiers};
@@ -128,8 +129,8 @@ const MAX_EDIT_READY_MISSES: u8 = 3;
 ///
 /// The dialog is owned by the window's dialog layer; the page keeps only the
 /// data it needs to record the decision and report the gate through probe
-/// state. The gate never deletes: the deletion wiring lands with its
-/// consuming ticket and consumes the recorded decision.
+/// state. The gate never deletes on its own: an allow hands the pending
+/// entries to the delete wiring (WND-141), which consumes the decision.
 struct ConfirmState {
     /// Number of entries the delete would act on.
     count: usize,
@@ -137,6 +138,22 @@ struct ConfirmState {
     preview: Vec<String>,
     /// Decision recorded so far in this opening, if any.
     decision: Option<ConfirmDecision>,
+}
+
+/// One entry queued for deletion, addressed by its page-row name.
+///
+/// Snapshot-issued identifiers cannot reach the path engine; the row name
+/// plus the current location is the bridge the operations port resolves.
+struct DeleteTarget {
+    name: String,
+}
+
+/// Result batch of a delete run awaiting the next frame's window context.
+struct StagedDelete {
+    /// One result per requested target, in request order.
+    results: Vec<(DeleteTarget, Result<DeleteRecord, OperationsPortError>)>,
+    /// Whether the run already carries the irreversible confirmation.
+    allow_permanent: bool,
 }
 
 /// Root view of the product window: address/breadcrumb region, paged list region and status bar.
@@ -203,6 +220,28 @@ pub struct ProductPage<P: DirectoryPort> {
     confirm: Option<ConfirmState>,
     /// Probe key of the last decision the strong confirm returned.
     last_confirm: Option<&'static str>,
+    /// Entries the strong confirm will purge once the decision allows it.
+    pending_delete: Vec<DeleteTarget>,
+    /// Whether a delete run is still awaiting its outcomes; set
+    /// synchronously so repeated delete commands and undo runs are ignored
+    /// while one is in flight.
+    delete_busy: bool,
+    /// Delete outcomes staged for the next frame's window context.
+    staged_delete: Option<StagedDelete>,
+    /// Probe key of the last delete run's outcome.
+    last_delete: Option<&'static str>,
+    /// Whether an undo rollback is still awaiting its outcome; set
+    /// synchronously so undo and delete commands do not interleave.
+    undo_busy: bool,
+    /// Undo outcome staged for the next frame's window context: the outer
+    /// `None` holds until the rollback lands, the inner one marks an undo
+    /// scope with nothing left to roll back.
+    staged_undo: Option<Option<Result<UndoRecord, OperationsPortError>>>,
+    /// Probe key of the last undo run's outcome.
+    last_undo: Option<&'static str>,
+    /// Redacted message key of the last failed delete or undo step, shown
+    /// in the status bar until the next operation starts.
+    op_error: Option<MessageKey>,
 }
 
 impl<P: DirectoryPort + 'static> ProductPage<P> {
@@ -286,6 +325,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             experience: None,
             confirm: None,
             last_confirm: None,
+            pending_delete: Vec::new(),
+            delete_busy: false,
+            staged_delete: None,
+            last_delete: None,
+            undo_busy: false,
+            staged_undo: None,
+            last_undo: None,
+            op_error: None,
         }
     }
 
@@ -393,6 +440,19 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     "total": observation.total,
                 })
             }),
+            "delete": {
+                "last": self.last_delete,
+                "pending": self.pending_delete.len(),
+                "busy": self.delete_busy,
+            },
+            "undo": {
+                "last": self.last_undo,
+                "depth": self.ops.undo_depth(),
+                "busy": self.undo_busy,
+            },
+            "opError": self
+                .op_error
+                .map(|key| self.catalogs.resolve(key.as_str(), &[])),
         })
     }
 
@@ -404,13 +464,20 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         (self.loaded_once, self.window.total(), observation)
     }
 
-    /// Whether no page request is in flight and no page error is unresolved.
+    /// Whether no page request is in flight, no page error is unresolved and
+    /// no staged delete or undo outcome still awaits its consuming frame.
     ///
     /// `wait-loaded` combines this with `load_state` so a sort-triggered resort
     /// (which keeps the previous rows on screen while reloading) is awaited
-    /// until the new order is applied rather than returning on stale rows.
+    /// until the new order is applied rather than returning on stale rows,
+    /// and so a probe can wait out the delete and undo runs.
     pub(crate) fn page_request_idle(&self) -> bool {
-        self.pending.is_none() && self.failed.is_none()
+        self.pending.is_none()
+            && self.failed.is_none()
+            && !self.delete_busy
+            && self.staged_delete.is_none()
+            && !self.undo_busy
+            && self.staged_undo.is_none()
     }
 
     /// Snapshot of the loaded page window used by host tests.
@@ -544,10 +611,15 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             "status.item_count",
             &[("count", &self.window.total().to_string())],
         );
-        match self.edit_error {
+        let mut text = match self.edit_error {
             Some(key) => format!("{base}    {}", self.catalogs.resolve(key.as_str(), &[])),
             None => base,
+        };
+        if let Some(key) = self.op_error {
+            text.push_str("    ");
+            text.push_str(&self.catalogs.resolve(key.as_str(), &[]));
         }
+        text
     }
 
     /// Switches to `location` and starts loading its first page.
@@ -561,6 +633,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.address_editing = false;
         self.address_error = None;
         self.reset_inline_edit_state();
+        self.reset_async_op_state();
         self.address_draft = location.display().to_owned();
         let display = location.display().to_owned();
         self.address
@@ -741,6 +814,18 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             }
             Some(CommandIntent::Rename) => {
                 self.begin_inline_rename(window, cx);
+                cx.stop_propagation();
+            }
+            Some(CommandIntent::DeleteSelected) => {
+                self.begin_delete(window, cx);
+                cx.stop_propagation();
+            }
+            Some(CommandIntent::PermanentDeleteSelected) => {
+                self.begin_permanent_delete(window, cx);
+                cx.stop_propagation();
+            }
+            Some(CommandIntent::UndoLast) => {
+                self.begin_undo(window, cx);
                 cx.stop_propagation();
             }
             Some(intent) if is_navigation_intent(intent) => {
@@ -1203,10 +1288,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     }
 
     /// Menu commands dispatch into the page's action path. Refresh stays
-    /// record-only until its consuming ticket lands; delete routes through
-    /// the permanent-delete strong confirm (WND-138), whose recorded
-    /// decision the delete wiring consumes when it lands; rename, create
-    /// and open act immediately.
+    /// record-only until its consuming ticket lands; delete follows the
+    /// medium policy (WND-141): fixed disks recycle directly, other media
+    /// raise the permanent-delete strong confirm (WND-138) whose allow
+    /// decision consumes the pending entries; undo, rename, create and open
+    /// act immediately.
     fn on_menu_command(
         &mut self,
         command: MenuCommand,
@@ -1219,39 +1305,173 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             MenuCommand::RenameEntry => self.begin_inline_rename(window, cx),
             MenuCommand::NewFolder => self.begin_create(EditOrigin::NewFolder, window, cx),
             MenuCommand::NewFile => self.begin_create(EditOrigin::NewFile, window, cx),
-            MenuCommand::DeleteEntry => self.begin_permanent_delete_confirm(window, cx),
+            MenuCommand::DeleteEntry => self.begin_delete(window, cx),
+            MenuCommand::UndoEntry => self.begin_undo(window, cx),
             MenuCommand::Refresh => {}
         }
         cx.notify();
     }
 
-    /// Opens the permanent-delete strong confirm for the selected entries of
-    /// the loaded page window.
-    ///
-    /// The gate records only the decision (allow/deny) and never deletes:
-    /// the irreversible action is wired by the delete ticket, which consumes
-    /// [`Self::last_confirm`]. A deny — cancel button, Escape or the close
-    /// button — and an allow both leave the selection untouched.
-    fn begin_permanent_delete_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.is_some() {
-            return;
-        }
-        let selected: Vec<String> = self
-            .window
+    /// Collects the selected entries of the loaded page window as delete
+    /// targets: their logical identities plus the page-row names that bridge
+    /// to the path engine.
+    fn selected_delete_targets(&self) -> Vec<DeleteTarget> {
+        self.window
             .rows()
             .iter()
             .filter_map(|row| match row {
                 EntryRow::Data(entry) if self.selection.is_selected(&entry.id) => {
-                    Some(entry.name.as_str().to_owned())
+                    Some(DeleteTarget {
+                        name: entry.name.as_str().to_owned(),
+                    })
                 }
                 _ => None,
             })
-            .collect();
-        if selected.is_empty() {
+            .collect()
+    }
+
+    /// Deletes the selected entries through the medium policy (WND-141).
+    ///
+    /// Fixed-medium entries recycle directly; removable, network and unknown
+    /// media are refused by the engine with the irreversibility error, which
+    /// raises the strong confirm here. No entry is deleted without that
+    /// confirmation when its medium has no recycle bin.
+    fn begin_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.delete_busy || self.undo_busy || self.confirm.is_some() {
             return;
         }
-        let count = selected.len();
-        let preview: Vec<String> = selected.into_iter().take(CONFIRM_PREVIEW_LIMIT).collect();
+        let targets = self.selected_delete_targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.op_error = None;
+        self.spawn_delete_run(targets, false, window, cx);
+    }
+
+    /// Opens the strong confirm for the selected entries (Shift+Delete).
+    ///
+    /// The gate deletes nothing itself: an allow hands the pending entries
+    /// to the permanent-delete run; a deny — cancel button, Escape or the
+    /// close button — leaves everything untouched.
+    fn begin_permanent_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.is_some() || self.delete_busy || self.undo_busy {
+            return;
+        }
+        let targets = self.selected_delete_targets();
+        if targets.is_empty() {
+            return;
+        }
+        self.op_error = None;
+        self.open_delete_confirm(targets, window, cx);
+    }
+
+    /// Runs one delete pass on the background executor (ADR-0007).
+    ///
+    /// The run is one user operation: the use case deletes every target and
+    /// merges the per-entry transactions into a single multi-step transaction
+    /// in the window's undo scope (ADR-0004); permanent deletes carry no
+    /// transaction and never enter the stack. The batch lands in
+    /// [`Self::staged_delete`] for the next frame's window context.
+    fn spawn_delete_run(
+        &mut self,
+        targets: Vec<DeleteTarget>,
+        allow_permanent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_busy = true;
+        let parent = self.location.target().clone();
+        let ops = Rc::clone(&self.ops);
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let names: Vec<String> = targets.iter().map(|target| target.name.clone()).collect();
+            let outcomes = ops.delete_entries(&parent, names, allow_permanent).await;
+            let results: Vec<_> = targets
+                .into_iter()
+                .zip(outcomes)
+                .map(|(target, (_, result))| (target, result))
+                .collect();
+            let _ = this.update(cx, |page, cx| {
+                // A navigation while the run was in flight owns the page
+                // now; its state was already reset and the outcomes stale.
+                if page.epoch == epoch {
+                    page.staged_delete = Some(StagedDelete {
+                        results,
+                        allow_permanent,
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        window.refresh();
+    }
+
+    /// Applies the staged delete outcomes: irreversible refusals raise the
+    /// strong confirm, successes reload the page so the list reflects the
+    /// deletions, and failures surface their redacted reason.
+    fn consume_staged_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(staged) = self.staged_delete.take() else {
+            return;
+        };
+        self.delete_busy = false;
+        let mut irreversible: Vec<DeleteTarget> = Vec::new();
+        let mut deleted = false;
+        let mut failure: Option<MessageKey> = None;
+        for (target, result) in staged.results {
+            match result {
+                Ok(record) => {
+                    deleted = true;
+                    self.last_delete = Some(if record.undoable {
+                        "recycled"
+                    } else {
+                        "permanent"
+                    });
+                }
+                Err(OperationsPortError::Core(OperationsError::Irreversible { .. }))
+                    if !staged.allow_permanent =>
+                {
+                    irreversible.push(target);
+                }
+                Err(error) => {
+                    failure.get_or_insert(error.message_key());
+                    self.last_delete = Some("failed");
+                }
+            }
+        }
+        // Entries the run actually deleted stay reflected on the page even
+        // when other entries raised the gate or failed, and a failure keeps
+        // its redacted reason: the gate only handles the refused entries.
+        if deleted {
+            self.reload_current_page(window, cx);
+        }
+        if let Some(key) = failure {
+            self.op_error = Some(key);
+        }
+        if !irreversible.is_empty() {
+            self.last_delete = Some("gate");
+            self.open_delete_confirm(irreversible, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the permanent-delete strong confirm for `targets` and queues
+    /// them as the pending deletion an allow decision consumes.
+    fn open_delete_confirm(
+        &mut self,
+        targets: Vec<DeleteTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirm.is_some() {
+            return;
+        }
+        let count = targets.len();
+        let preview: Vec<String> = targets
+            .iter()
+            .map(|target| target.name.clone())
+            .take(CONFIRM_PREVIEW_LIMIT)
+            .collect();
         let more = (count > CONFIRM_PREVIEW_LIMIT).then(|| {
             self.catalogs.resolve(
                 "confirm.permanent_delete_more",
@@ -1291,6 +1511,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             window,
             cx,
         );
+        self.pending_delete = targets;
         self.confirm = Some(ConfirmState {
             count,
             preview,
@@ -1309,8 +1530,9 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         cx.notify();
     }
 
-    /// Marks the strong confirm closed: the gate state clears and focus
-    /// returns to the page, whose list is the trigger behind the gate.
+    /// Marks the strong confirm closed: the gate state clears, focus returns
+    /// to the page, and an allow decision starts the confirmed permanent
+    /// delete of the pending entries.
     fn finish_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(state) = self.confirm.take() {
             // A close path that never dispatched a decision still denies:
@@ -1319,9 +1541,83 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             if state.decision.is_none() {
                 self.last_confirm = Some(ConfirmDecision::Deny.probe_key());
             }
+            let allowed = state.decision == Some(ConfirmDecision::Allow);
+            let pending = std::mem::take(&mut self.pending_delete);
+            if allowed && !pending.is_empty() {
+                self.spawn_delete_run(pending, true, window, cx);
+            }
             window.focus(&self.focus, cx);
             cx.notify();
         }
+    }
+
+    /// Rolls the newest undoable operation back through the use case.
+    ///
+    /// The rollback runs on the background executor (ADR-0007); the outcome
+    /// lands in [`Self::staged_undo`] for the next frame's window context.
+    fn begin_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // While the strong confirm is open an undo must not race the pending
+        // decision: a rollback under an open gate could resurrect an entry
+        // the confirm is about to purge permanently.
+        if self.undo_busy || self.delete_busy || self.confirm.is_some() {
+            return;
+        }
+        self.op_error = None;
+        self.undo_busy = true;
+        let ops = Rc::clone(&self.ops);
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let outcome = ops.undo_entry().await;
+            let _ = this.update(cx, |page, cx| {
+                if page.epoch == epoch {
+                    page.staged_undo = Some(outcome);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        window.refresh();
+    }
+
+    /// Applies the staged undo outcome: any rollback that touched the
+    /// filesystem reloads the page, skipped entries and failures surface
+    /// their redacted reasons.
+    fn consume_staged_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(result) = self.staged_undo.take() else {
+            return;
+        };
+        self.undo_busy = false;
+        match result {
+            Some(Ok(record)) => {
+                if let Some(skip) = record.skipped.first() {
+                    self.last_undo = Some("partial");
+                    self.op_error = Some(skip.reason);
+                } else {
+                    self.last_undo = Some("done");
+                }
+                self.reload_current_page(window, cx);
+            }
+            Some(Err(error)) => {
+                self.last_undo = Some("failed");
+                self.op_error = Some(error.message_key());
+            }
+            None => {
+                self.last_undo = Some("empty");
+            }
+        }
+        cx.notify();
+    }
+
+    /// Drops every async-operation state when the page moves to another
+    /// epoch: staged delete and undo outcomes, in-flight flags and the
+    /// pending deletion behind a confirm that no longer applies.
+    fn reset_async_op_state(&mut self) {
+        self.pending_delete = Vec::new();
+        self.delete_busy = false;
+        self.staged_delete = None;
+        self.undo_busy = false;
+        self.staged_undo = None;
+        self.op_error = None;
     }
 
     /// Starts the inline rename editor on the focused or selected row.
@@ -1369,11 +1665,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 EditOrigin::NewFile => ops.create_file(&parent, &default_name).await,
                 EditOrigin::Rename => unreachable!("create never runs with a rename origin"),
             };
-            let _ = this.update(cx, |page, _| {
+            let _ = this.update(cx, |page, cx| {
                 // A navigation while the create was in flight owns the page
                 // now; its state was already reset and the outcome is stale.
                 if page.epoch == epoch {
                     page.staged_edit = Some((origin, result));
+                    cx.notify();
                 }
             });
         })
@@ -1457,9 +1754,10 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.edit_busy = true;
         cx.spawn(async move |this, cx| {
             let result = ops.rename_entry(&parent, &old_name, &name).await;
-            let _ = this.update(cx, |page, _| {
+            let _ = this.update(cx, |page, cx| {
                 if page.epoch == epoch {
                     page.staged_edit = Some((origin, result));
+                    cx.notify();
                 }
             });
         })
@@ -1489,13 +1787,23 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         cx.notify();
     }
 
-    /// Defers the staged mutation result and the post-create editor opening
-    /// into window-backed callbacks, so async completions never need a
-    /// window handle of their own.
+    /// Defers the staged mutation result, the delete and undo outcomes and
+    /// the post-create editor opening into window-backed callbacks, so async
+    /// completions never need a window handle of their own.
     fn pump_deferred(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.staged_edit.is_some() {
             cx.defer_in(window, |this, window, cx| {
                 this.consume_staged_edit(window, cx);
+            });
+        }
+        if self.staged_delete.is_some() {
+            cx.defer_in(window, |this, window, cx| {
+                this.consume_staged_delete(window, cx);
+            });
+        }
+        if self.staged_undo.is_some() {
+            cx.defer_in(window, |this, window, cx| {
+                this.consume_staged_undo(window, cx);
             });
         }
         // The post-create reload must have filled the rows before its entry
@@ -1713,6 +2021,9 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             .on_action(cx.listener(|this, _: &menus::MenuRefresh, window, cx| {
                 this.on_menu_command(MenuCommand::Refresh, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &menus::MenuUndoEntry, window, cx| {
+                this.on_menu_command(MenuCommand::UndoEntry, window, cx);
+            }))
             .child(address)
             .child(regions::render_list_region(
                 &self.palette,
@@ -1737,5 +2048,7 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
     }
 }
 
+#[cfg(test)]
+mod delete_undo_tests;
 #[cfg(test)]
 mod inline_edit_tests;

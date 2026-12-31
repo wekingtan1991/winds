@@ -28,6 +28,7 @@
   "menu.open": "Open",
   "menu.rename": "Rename",
   "menu.delete": "Delete",
+  "menu.undo": "Undo",
   "menu.new_folder": "New folder",
   "menu.new_file": "New file",
   "menu.default_file_name": "New file.txt",

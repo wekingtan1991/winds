@@ -17,23 +17,7 @@
         },
         {
           "action": "key",
-          "key": "shift-f10"
-        },
-        {
-          "action": "key",
-          "key": "down"
-        },
-        {
-          "action": "key",
-          "key": "down"
-        },
-        {
-          "action": "key",
-          "key": "down"
-        },
-        {
-          "action": "key",
-          "key": "enter"
+          "key": "shift-delete"
         }
       ],
       "expect": {
@@ -68,23 +52,7 @@
         },
         {
           "action": "key",
-          "key": "shift-f10"
-        },
-        {
-          "action": "key",
-          "key": "down"
-        },
-        {
-          "action": "key",
-          "key": "down"
-        },
-        {
-          "action": "key",
-          "key": "down"
-        },
-        {
-          "action": "key",
-          "key": "enter"
+          "key": "shift-delete"
         },
         {
           "action": "key",
@@ -110,7 +78,7 @@
     },
     {
       "type": "behavior",
-      "id": "delete-confirm-danger-allows",
+      "id": "plain-delete-recycles-and-undo-restores",
       "fixture": "typical-500",
       "actions": [
         {
@@ -124,31 +92,27 @@
         },
         {
           "action": "key",
-          "key": "shift-f10"
+          "key": "delete"
+        },
+        {
+          "action": "wait",
+          "ms": 400
+        },
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
         },
         {
           "action": "key",
-          "key": "down"
+          "key": "ctrl-z"
         },
         {
-          "action": "key",
-          "key": "down"
+          "action": "wait",
+          "ms": 400
         },
         {
-          "action": "key",
-          "key": "down"
-        },
-        {
-          "action": "key",
-          "key": "enter"
-        },
-        {
-          "action": "key",
-          "key": "tab"
-        },
-        {
-          "action": "key",
-          "key": "enter"
+          "action": "wait-loaded",
+          "maxMs": 20000
         }
       ],
       "expect": {
@@ -157,13 +121,12 @@
           "visible": true
         },
         "page": {
-          "confirm": {
-            "open": false,
-            "lastDecision": "allow"
+          "delete": {
+            "last": "recycled"
           },
-          "selection": {
-            "rows": [0],
-            "selectAll": false
+          "undo": {
+            "last": "done",
+            "depth": 0
           }
         }
       }
