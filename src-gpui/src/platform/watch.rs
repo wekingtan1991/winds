@@ -153,7 +153,9 @@ mod imp {
     impl Drop for WindowsWatchSubscription {
         fn drop(&mut self) {
             self.control.request_stop();
-            if let Some(worker) = self.worker.take() {
+            if let Some(worker) = self.worker.take()
+                && worker.thread().id() != std::thread::current().id()
+            {
                 let _ = worker.join();
             }
         }
@@ -278,10 +280,10 @@ mod imp {
                 source: io::Error::other(message),
             }));
         } else if failed {
-            // The watch was armed and then lost its read loop: report the loss
-            // as an overflow so the core re-enumerates instead of silently
-            // missing every later change.
-            sink(WatchNotification::Overflow);
+            // The watch was armed and then lost its read loop: report the
+            // terminal loss so the core refreshes once and clears the dead
+            // declaration instead of silently missing every later change.
+            sink(WatchNotification::Stopped);
         }
     }
 

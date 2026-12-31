@@ -527,14 +527,21 @@ fn notifications_arriving_during_the_quiet_window_extend_it_into_one_delivery() 
         0,
         WatchNotification::Changes(vec![change(WatchAction::Modified, "a.txt")]),
     );
-    std::thread::sleep(Duration::from_millis(20));
+    std::thread::sleep(Duration::from_millis(100));
     backend.emit(
         0,
         WatchNotification::Changes(vec![change(WatchAction::Modified, "b.txt")]),
     );
+    // The second notification lands well inside the first window; nothing may
+    // be delivered before the extended window elapses.
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(
+        recorder.drain().is_empty(),
+        "a notification inside the quiet window postpones the delivery"
+    );
 
     assert!(recorder.wait_for(1, Duration::from_secs(3)));
-    std::thread::sleep(Duration::from_millis(150));
+    std::thread::sleep(Duration::from_millis(200));
     let deliveries = recorder.drain();
     assert_eq!(deliveries.len(), 1, "the burst yields one merged delivery");
     assert_eq!(
@@ -588,7 +595,14 @@ fn release_waits_for_an_in_flight_delivery_and_stops_afterwards() {
         release_watch.release(&release_target);
         let _ = released_tx.send(());
     });
-    std::thread::sleep(Duration::from_millis(40));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while watch.is_watching(&target) {
+        assert!(
+            Instant::now() < deadline,
+            "release removes the declaration from the registry"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(
         released_rx.try_recv().is_err(),
         "release waits until the in-flight delivery finishes"
@@ -619,34 +633,122 @@ fn redeclaring_a_target_replaces_the_previous_watch() {
         .expect("initial page");
 
     let backend = FakeBackend::new();
-    let watch = DirectoryWatch::new(
+    let watch = Arc::new(DirectoryWatch::new(
         Arc::clone(&engine),
         backend.clone(),
-        Duration::from_millis(50),
-    );
-    let (old_recorder, old_sink) = RecordingSink::shared();
-    let (new_recorder, new_sink) = RecordingSink::shared();
+        Duration::from_millis(30),
+    ));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (allow_tx, allow_rx) = std::sync::mpsc::channel::<()>();
+    let allow_rx = Mutex::new(allow_rx);
+    let old_sink: Arc<dyn WatchSink> = Arc::new(move |_delivery| {
+        let _ = entered_tx.send(());
+        let _ = lock(&allow_rx).recv();
+    });
     watch.declare(&target, old_sink).expect("first declaration");
-    backend.emit(
-        0,
-        WatchNotification::Changes(vec![change(WatchAction::Modified, "a.txt")]),
+    backend.emit(0, WatchNotification::Overflow);
+    entered_rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the old declaration enters its delivery");
+
+    let (new_recorder, new_sink) = RecordingSink::shared();
+    let declare_watch = Arc::clone(&watch);
+    let declare_target = target.clone();
+    let (declared_tx, declared_rx) = std::sync::mpsc::channel();
+    let declarer = std::thread::spawn(move || {
+        let result = declare_watch.declare(&declare_target, new_sink);
+        let _ = declared_tx.send(result.is_ok());
+    });
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while backend.watch_count() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "replacement starts the new backend subscription"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        declared_rx.try_recv().is_err(),
+        "redeclaration waits until the in-flight old delivery finishes"
     );
-    watch
-        .declare(&target, new_sink)
-        .expect("second declaration replaces the first");
+    allow_tx.send(()).expect("release the blocked old sink");
+    assert!(
+        declared_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("redeclaration returns")
+    );
+    declarer.join().expect("declarer thread joins");
     assert!(
         backend.is_closed(0),
         "replacement drops the previous backend subscription"
     );
-    std::thread::sleep(Duration::from_millis(150));
-    assert!(
-        old_recorder.drain().is_empty(),
-        "the replaced declaration never delivers"
-    );
+    assert!(watch.is_watching(&target));
 
     backend.emit(1, WatchNotification::Overflow);
     assert!(new_recorder.wait_for(1, Duration::from_secs(3)));
     assert_eq!(new_recorder.drain().len(), 1);
+    assert!(
+        entered_rx.try_recv().is_err(),
+        "the replaced declaration delivers nothing more"
+    );
+    watch.release(&target);
+    assert!(backend.is_closed(1));
+}
+
+#[test]
+fn backend_termination_degrades_once_and_clears_the_declaration() {
+    let dir = tempdir().expect("temporary directory");
+    fs::write(dir.path().join("a.txt"), "a").expect("write a");
+    let (engine, root) = engine_with_root(dir.path());
+    let target = engine.directory_target(&root, "").expect("root target");
+    let before = engine
+        .list_page(&page_request(&target, None))
+        .expect("initial page");
+    assert_eq!(before.cursor().total, 1);
+
+    let backend = FakeBackend::new();
+    let watch = Arc::new(DirectoryWatch::new(
+        Arc::clone(&engine),
+        backend.clone(),
+        Duration::from_millis(30),
+    ));
+    let (recorder, sink) = RecordingSink::shared();
+    watch.declare(&target, sink).expect("watch declares");
+
+    // Changes happen while the backend read loop dies; only the terminal
+    // signal arrives, and the final degraded refresh must recover them.
+    fs::write(dir.path().join("b.txt"), "b").expect("add b");
+    backend.emit(0, WatchNotification::Stopped);
+    assert!(
+        recorder.wait_for(1, Duration::from_secs(3)),
+        "termination delivers a final degraded refresh"
+    );
+    let deliveries = recorder.drain();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].cause, WatchCause::Overflow);
+    let report = deliveries[0].refresh.as_ref().expect("refresh succeeds");
+    assert_eq!(report.total, 2);
+    #[cfg(windows)]
+    assert_eq!(report.added, 1);
+    assert!(
+        !watch.is_watching(&target),
+        "a terminated declaration is no longer reported as watched"
+    );
+
+    backend.emit(0, WatchNotification::Overflow);
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(recorder.drain().is_empty());
+
+    // Declaring again re-arms cleanly with a fresh backend subscription.
+    let (new_recorder, new_sink) = RecordingSink::shared();
+    watch
+        .declare(&target, new_sink)
+        .expect("dead declaration can be replaced");
+    assert_eq!(backend.watch_count(), 2);
+    assert!(backend.is_closed(0));
+    assert!(watch.is_watching(&target));
+    backend.emit(1, WatchNotification::Overflow);
+    assert!(new_recorder.wait_for(1, Duration::from_secs(3)));
     watch.release(&target);
     assert!(backend.is_closed(1));
 }

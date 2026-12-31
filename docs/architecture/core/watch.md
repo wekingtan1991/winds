@@ -13,7 +13,7 @@
 
 - **声明**：`DirectoryWatch::declare(target, sink)` 返回后后端已就绪，返回之后发生的变更不会漏掉；对同一目标重复声明会替换旧声明、停止旧订阅，旧声明已进入送达的批次在本次调用返回前完成。
 - **注销**：`DirectoryWatch::release(target)` 停止后端订阅并置目标失效，排队中与迟到的通知一律丢弃；已交给 sink 的一次送达在注销返回前完成，返回后不再开始新的送达。`DirectoryNavigation::navigate` 切换到不同目录时对上一目标调用 `DirectoryPort::unwatch_directory`，离开即注销；重复导航到同一目录不注销当前监视。
-- **sink 约束**：`WatchSink::deliver` 在后台线程执行，实现不得在同一目标上同步回调 `DirectoryWatch::release` / `declare`，需要反应时经自身事件循环派发，保证注销等待在途送达时不死锁。
+- **sink 约束**：`WatchSink::deliver` 在后台线程执行；实现不得在同一目标上同步调用 `DirectoryWatch::declare`（替换声明会等待旧订阅回收），需要反应时经自身事件循环派发。`DirectoryWatch::release` 若由送达回调内同一线程重入会跳过等待以避免自锁，但仍推荐异步派发。
 - **当前目标声明**：`DirectoryNavigation::watch(sink)` 为活动导航目标声明监视；没有活动导航时不调用端口并返回成功。
 
 ## 去抖合并与送达
@@ -29,10 +29,15 @@
 - `DirectoryWatch` 收到溢出后在静默窗口到点执行与普通批次相同的刷新重枚举，送达 `cause` 为 `WatchCause::Overflow`：即使溢出期间丢失了具体事件，`RefreshReport` 与替换快照仍按 `EntryId` token 比较恢复丢失的增删更新。
 - 溢出与已知变更同时存在时，已知的条目级差异保留在 `changes` 中，重枚举结果同样完整。
 
+## 后端终止
+
+- 后端在就绪之后遇到不可恢复的读失败时投递终态信号 `WatchNotification::Stopped`，与可恢复的缓冲溢出区分。
+- `DirectoryWatch` 收到终止信号后以 `WatchCause::Overflow` 完成最后一次降级重枚举送达（恢复订阅失效期间可能丢失的变更），并把该声明置为失效：`is_watching` 返回 `false` 并在查询时清理失效声明，之后迟到通知不再送达；需要继续监视时重新 `declare`。
+
 ## 当前实现
 
 - 能力接口、编排与合并规则位于 `crates/winds-core/src/watch.rs`；集成测试 `crates/winds-core/tests/watch.rs` 用可控后端与真实临时目录覆盖去抖合并、刷新联动、溢出降级与注销生命周期。
-- Windows 后端位于 `src-gpui/src/platform/watch.rs`：每个声明的目录由一个后台线程执行 overlapped `ReadDirectoryChangesW` 非递归监视，停止时以 `CancelIoEx` 唤醒并回收线程；解析 `FILE_NOTIFY_INFORMATION` 记录时跳过无法表示或非法的名字。后端就绪后遇到读失败时投递一次 `Overflow` 触发重枚举并停止该订阅，不静默丢事件；需要继续监视时重新声明。场景测试 `scenario_case_watch_merges_events_and_unregisters_on_leave` 用真实临时目录与真实后端覆盖增删改名合并送达与离开注销。
+- Windows 后端位于 `src-gpui/src/platform/watch.rs`：每个声明的目录由一个后台线程执行 overlapped `ReadDirectoryChangesW` 非递归监视，停止时以 `CancelIoEx` 唤醒并回收线程；解析 `FILE_NOTIFY_INFORMATION` 记录时跳过无法表示或非法的名字。后端就绪后遇到读失败时投递 `WatchNotification::Stopped`，由核心做最后一次降级重枚举并清除失效声明，不静默丢事件。场景测试 `scenario_case_watch_merges_events_and_unregisters_on_leave` 用真实临时目录与真实后端覆盖增删改名合并送达与离开注销。
 - 宿主 `src-gpui/src/host.rs` 启动时创建 `DirectoryWatch` 并经 `EngineDirectoryPort::with_watch` 注入；`EngineDirectoryPort::new` 不注入监视，声明返回 `Unavailable`。未注入监视的端口与未带监视的测试适配器沿用同一保守降级。
 - 视图层消费送达并重新请求页面的联动随界面票接入；当前刷新在 `winds-core` 快照层完成。契约类型见[数据契约](contract.md)。
 
