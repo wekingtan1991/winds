@@ -23,7 +23,11 @@ pub const UNDO_SCOPE_DEPTH: usize = 20;
 ///
 /// Windows implementations live in the host platform layer and are injected at
 /// startup (ADR-0009). The engine only calls it while rolling back a delete.
-pub trait RecycleBin {
+///
+/// Rollback is real blocking I/O that the host schedules on a background
+/// executor (ADR-0007), so capability objects must be transferable and
+/// shareable across threads.
+pub trait RecycleBin: Send + Sync {
     /// Restores `entry` from the recycle bin to `target` without replacing an
     /// existing entry.
     ///
@@ -44,7 +48,10 @@ pub trait RecycleBin {
 /// cross-volume move degrades to copy plus delete with an exclusive create,
 /// never replacing a late occupant. The interface lives in core while the
 /// Windows implementation lives in the host platform layer (ADR-0009).
-pub trait NoReplaceRename {
+///
+/// Rollback runs on the host's background executor (ADR-0007), so capability
+/// objects must be transferable and shareable across threads.
+pub trait NoReplaceRename: Send + Sync {
     /// Moves `from` to `to` only while `to` stays free.
     ///
     /// Returns [`io::ErrorKind::AlreadyExists`] when `to` is occupied. On
@@ -59,8 +66,10 @@ pub trait NoReplaceRename {
 /// Estimating a step against the 4 MiB / 20000-entry limits and the
 /// `undoDegraded` outcome land with the operations ticket. The scope asks this
 /// slot before a transaction enters the stack; without an installed slot every
-/// transaction is admitted.
-pub trait UndoStepBudget {
+/// transaction is admitted. The slot object must be transferable across
+/// threads because the scope may live on the host's background executor
+/// (ADR-0007).
+pub trait UndoStepBudget: Send + Sync {
     /// Returns whether `transaction` fits within the per-step budget.
     fn admits(&self, transaction: &Transaction) -> bool;
 }
@@ -71,8 +80,9 @@ pub trait UndoStepBudget {
 /// the overwrite ticket. The scope notifies the slot when a transaction's
 /// backups become unreachable: when its step is evicted from the stack, when
 /// the step is undone, or when the budget rejects the transaction before it
-/// ever enters the stack.
-pub trait OverwriteStaging {
+/// ever enters the stack. The slot object must be transferable across threads
+/// because the scope may live on the host's background executor (ADR-0007).
+pub trait OverwriteStaging: Send + Sync {
     /// Releases the backups staged for `transaction`.
     fn release(&mut self, transaction: &Transaction);
 }

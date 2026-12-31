@@ -6,6 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use tempfile::tempdir;
 use winds_core::contract::{DirTarget, RootId};
@@ -443,8 +445,8 @@ impl MediaProbe for ConstantMediumProbe {
 /// `TempRecycleBin` stub in the undo tests.
 struct TempRecycleSink {
     bin_dir: PathBuf,
-    purged: RefCell<Vec<PathBuf>>,
-    next_token: Cell<u32>,
+    purged: Mutex<Vec<PathBuf>>,
+    next_token: AtomicU32,
 }
 
 impl TempRecycleSink {
@@ -453,13 +455,13 @@ impl TempRecycleSink {
         fs::create_dir(&bin_dir).expect("bin directory is created");
         Self {
             bin_dir,
-            purged: RefCell::new(Vec::new()),
-            next_token: Cell::new(1),
+            purged: Mutex::new(Vec::new()),
+            next_token: AtomicU32::new(1),
         }
     }
 
     fn purged_paths(&self) -> Vec<PathBuf> {
-        self.purged.borrow().clone()
+        self.purged.lock().expect("purged record lock").clone()
     }
 }
 
@@ -468,8 +470,7 @@ impl RecycleBinSink for TempRecycleSink {
         if fs::symlink_metadata(path).is_err() {
             return Err(io::Error::from(io::ErrorKind::NotFound));
         }
-        let token = format!("bin-{}", self.next_token.get());
-        self.next_token.set(self.next_token.get() + 1);
+        let token = format!("bin-{}", self.next_token.fetch_add(1, Ordering::SeqCst));
         fs::rename(path, self.bin_dir.join(&token))?;
         Ok(RecycleEntry::new(token))
     }
@@ -479,7 +480,10 @@ impl RecycleBinSink for TempRecycleSink {
             return Err(io::Error::from(io::ErrorKind::NotFound));
         }
         fs::remove_file(path)?;
-        self.purged.borrow_mut().push(path.to_path_buf());
+        self.purged
+            .lock()
+            .expect("purged record lock")
+            .push(path.to_path_buf());
         Ok(())
     }
 }

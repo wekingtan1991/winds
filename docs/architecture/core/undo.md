@@ -26,5 +26,6 @@
 - 目标位置已被占用时不覆盖占用者，改为在同一目录下使用冲突恢复名，格式来自 `locales/` 的 `undo.conflict_recovery_name` 键（`{stem}` 与 `{ext}` 占位符，花括号转义遵循 `docs/development/i18n.md`，经 `ConflictNameTemplate` 注入），改名清单由 `UndoOutcome::conflict_renames` 回传。冲突恢复名也被占用时按条目跳过。
 - 回滚失败按条目跳过并汇总在 `UndoOutcome` 中：视图层只消费 `EntryId`、冲突改名显示名与 `UndoSkipped::reason` 给出的 `MessageKey`；`UndoSkipped::error` 保留领域错误（操作名、路径与错误源）仅供本地诊断，不进入界面或日志。`UndoStep`、`Transaction`、`UndoSkipped` 与 `UndoOutcome` 的 `Debug` 实现排除路径与回收站 token，使脱敏不依赖调用点自觉。
 - 覆盖暂存区与单步上限降级只留接口位：`OverwriteStaging` 在事务的暂存备份不再可达时收到释放通知（步骤被挤出栈、被撤销，或因预算被拒绝而丢弃）；`UndoStepBudget` 在事务入栈前做预算判定，拒绝时不进栈也不挤出已有步骤。容量、超期淘汰与 4 MiB / 20000 条目估算随后续票实现。
+- 回滚是真实阻塞 I/O，按 [ADR-0007](../../adr/0007-async-port-model.md) 由宿主调度到后台执行器执行：`RecycleBin`、`NoReplaceRename`、`UndoStepBudget` 与 `OverwriteStaging` 四个能力 trait 均要求 `Send + Sync`，`UndoScope`、`UndoContext` 与 `UndoOutcome` 可跨线程转移，测试以静态断言锁定该约束。
 
 回收站能力的 Windows 实现由宿主注入，归属边界见 [ADR-0009](../../adr/0009-windows-fs-capability-ownership.md)。回滚跳过、冲突改名与 `undoDegraded` 的用户可见呈现见[错误与跳过汇总](../../design/error-summary.md)。
