@@ -11,6 +11,7 @@ use gpui_kit::{AppContext, Context, TestAppContext, Window, px, size};
 use winds_app::cancellation::CancelToken;
 use winds_app::ports::directory::{DirectoryError, DirectoryPort};
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
+use winds_app::usecases::entry_ops::EntryOperations;
 use winds_core::contract::{
     DirTarget, EntryAttributes, EntryIdIssuer, EntryIdStability, EntryKind, EntryName, EntryRow,
     FileEntry, PageCursor, PageRequest, PageResponse, PlaceholderState, RootId, SnapshotId,
@@ -21,6 +22,7 @@ use winds_core::listing::ListingEngine;
 use winds_core::paths::{AddressLocation, PathsError};
 
 use crate::directory_port::EngineDirectoryPort;
+use crate::operations_port::EngineOperationsPort;
 
 use super::i18n::{Catalogs, SOURCE_LOCALE};
 use super::pages::ProductPage;
@@ -229,14 +231,17 @@ fn product_page_sort_column_clicks_cycle_three_states_on_real_entries(cx: &mut T
         .expect("describe the temp directory root");
     let sub_path = root.join("folder");
     let sub_text = sub_path.to_string_lossy().into_owned();
+    let engine = Arc::new(engine);
     let port = EngineDirectoryPort::new(
-        Arc::new(engine),
+        Arc::clone(&engine),
         root.clone(),
         cx.background_executor.clone(),
     );
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(target.clone());
 
+    let operations_port =
+        EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor.clone());
     let palette = load_palette().expect("theme.json should be readable from the repo");
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);
@@ -248,6 +253,7 @@ fn product_page_sort_column_clicks_cycle_three_states_on_real_entries(cx: &mut T
                 fonts.clone(),
                 &catalogs,
                 Rc::clone(&navigation),
+                Rc::new(EntryOperations::new(operations_port)),
                 location.clone(),
                 window,
                 cx,
@@ -622,6 +628,12 @@ fn product_page_sort_requests_reuse_snapshots_and_retry_invalid_cursors(cx: &mut
         Rc::clone(&invalid_once),
     )));
     navigation.navigate(location.target().clone());
+    // The synthetic navigation never triggers mutations; the ops port is a
+    // throwaway instance satisfying the page's concrete field.
+    let ops = Rc::new(EntryOperations::new(EngineOperationsPort::new(
+        Arc::new(ListingEngine::new()),
+        cx.background_executor.clone(),
+    )));
 
     let mut page = None;
     let build = |window: &mut Window, cx: &mut Context<Root>| {
@@ -631,6 +643,7 @@ fn product_page_sort_requests_reuse_snapshots_and_retry_invalid_cursors(cx: &mut
                 fonts.clone(),
                 &catalogs,
                 Rc::clone(&navigation),
+                Rc::clone(&ops),
                 location.clone(),
                 window,
                 cx,
@@ -845,6 +858,12 @@ fn rapid_sort_clicks_discard_superseded_page_requests(cx: &mut TestAppContext) {
     let location = synthetic_location();
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(location.target().clone());
+    // The synthetic navigation never triggers mutations; the ops port is a
+    // throwaway instance satisfying the page's concrete field.
+    let ops = Rc::new(EntryOperations::new(EngineOperationsPort::new(
+        Arc::new(ListingEngine::new()),
+        cx.background_executor.clone(),
+    )));
 
     let mut page = None;
     let build = |window: &mut Window, cx: &mut Context<Root>| {
@@ -854,6 +873,7 @@ fn rapid_sort_clicks_discard_superseded_page_requests(cx: &mut TestAppContext) {
                 fonts.clone(),
                 &catalogs,
                 Rc::clone(&navigation),
+                Rc::clone(&ops),
                 location.clone(),
                 window,
                 cx,
@@ -960,8 +980,9 @@ fn sort_clears_then_paginates_with_the_new_default_snapshot_cursor(cx: &mut Test
     let location = engine
         .describe_location(&target)
         .expect("describe the temp directory root");
+    let engine = Arc::new(engine);
     let port = EngineDirectoryPort::new(
-        Arc::new(engine),
+        Arc::clone(&engine),
         root.clone(),
         cx.background_executor.clone(),
     );
@@ -973,6 +994,8 @@ fn sort_clears_then_paginates_with_the_new_default_snapshot_cursor(cx: &mut Test
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(target.clone());
 
+    let operations_port =
+        EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor.clone());
     let palette = load_palette().expect("theme.json should be readable from the repo");
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);
@@ -984,6 +1007,7 @@ fn sort_clears_then_paginates_with_the_new_default_snapshot_cursor(cx: &mut Test
                 fonts.clone(),
                 &catalogs,
                 Rc::clone(&navigation),
+                Rc::new(EntryOperations::new(operations_port)),
                 location.clone(),
                 window,
                 cx,

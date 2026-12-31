@@ -7,6 +7,7 @@ mod directory_port;
 mod frontend;
 mod host;
 mod logging;
+mod operations_port;
 mod platform;
 
 fn main() {

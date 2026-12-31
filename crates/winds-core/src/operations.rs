@@ -482,6 +482,84 @@ impl<'a> FileOperationsEngine<'a> {
         })
     }
 
+    /// Creates an empty folder under `parent`, falling back to the smallest
+    /// free `{stem} ({n}){ext}` suffix when the requested name is occupied.
+    ///
+    /// The fallback mirrors the paste `CollisionPolicy::AutoRename` so the
+    /// default name of a new entry never blocks creation; other failures
+    /// (including invalid names) propagate unchanged.
+    pub fn create_folder_auto(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<CreatedEntry, OperationsError> {
+        self.create_entry_auto(parent, name, true)
+    }
+
+    /// Creates an empty file under `parent`, falling back to the smallest
+    /// free `{stem} ({n}){ext}` suffix when the requested name is occupied.
+    ///
+    /// The fallback mirrors [`Self::create_folder_auto`]; the exclusive
+    /// create is kept so an existing entry is never replaced.
+    pub fn create_file_auto(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<CreatedEntry, OperationsError> {
+        self.create_entry_auto(parent, name, false)
+    }
+
+    /// Shared create-with-fallback body for [`Self::create_folder_auto`] and
+    /// [`Self::create_file_auto`].
+    fn create_entry_auto(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+        folder: bool,
+    ) -> Result<CreatedEntry, OperationsError> {
+        let plain = if folder {
+            self.create_folder(parent, name)
+        } else {
+            self.create_file(parent, name)
+        };
+        match plain {
+            Ok(created) => Ok(created),
+            Err(OperationsError::Conflict { .. }) => {
+                let parent = self.resolve_parent(parent)?;
+                let (new_absolute, entry_name) =
+                    auto_rename_candidate(&parent.absolute, OsStr::new(name), "create_entry")?;
+                let new_relative = parent.relative.join(entry_name.as_str());
+                let entry_id = self.paths.make_entry_id(&parent.root_id, &new_relative)?;
+                let (operation, step) = if folder {
+                    const OPERATION: &str = "create_folder";
+                    fs::create_dir(extended_io_path(&new_absolute))
+                        .map_err(|source| create_error(OPERATION, &new_absolute, source))?;
+                    (
+                        UndoOperation::CreateFolder,
+                        UndoStep::created_folder(entry_id.clone(), new_absolute),
+                    )
+                } else {
+                    const OPERATION: &str = "create_file";
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(extended_io_path(&new_absolute))
+                        .map_err(|source| create_error(OPERATION, &new_absolute, source))?;
+                    (
+                        UndoOperation::CreateFile,
+                        UndoStep::created_file(entry_id.clone(), new_absolute),
+                    )
+                };
+                Ok(CreatedEntry {
+                    entry_id,
+                    name: entry_name,
+                    transaction: Transaction::complete(operation, vec![step]),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Renames an entry in place under its current parent.
     ///
     /// The new name must pass [`validate_new_entry_name`]; an occupied target

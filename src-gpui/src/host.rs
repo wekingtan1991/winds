@@ -11,6 +11,7 @@ use gpui_kit::{
     WindowHandle, WindowOptions, px, size,
 };
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
+use winds_app::usecases::entry_ops::EntryOperations;
 use winds_core::listing::ListingEngine;
 use winds_core::paths::AddressLocation;
 
@@ -22,6 +23,7 @@ use crate::frontend::test_control::{
     EXIT_INVALID, TEST_ID_ENV, TestAction, execute_action, load_actions, validate_test_id,
 };
 use crate::frontend::theme::{Fonts, Palette, install_component_theme, load_palette};
+use crate::operations_port::EngineOperationsPort;
 use crate::platform::instance::{
     EnterInstance, ProductStart, enter_instance, home_directory, product_start,
     product_start_directory,
@@ -330,8 +332,19 @@ fn run_window(runtime: WindowRuntime) -> i32 {
             );
             let navigation = Rc::new(DirectoryNavigation::new(port));
             navigation.navigate(location.target().clone());
+            let operations_port =
+                EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor().clone());
             cx.new(|cx| {
-                ProductPage::new(palette, fonts, &catalogs, navigation, location, window, cx)
+                ProductPage::new(
+                    palette,
+                    fonts,
+                    &catalogs,
+                    navigation,
+                    Rc::new(EntryOperations::new(operations_port)),
+                    location,
+                    window,
+                    cx,
+                )
             })
         });
         let WindowCapture { screenshot, state } = capture;

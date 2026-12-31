@@ -1,17 +1,19 @@
 //! File-operations side-effect port and its dedicated error enum.
 //!
-//! The port carries the transfer use case (paste): the host adapter runs the
-//! synchronous `winds-core` engine on a background executor (ADR-0007) and
-//! forwards progress snapshots while honouring the cancel token. The
-//! `undo_degraded` field of [`TransferOutcome`] is the ADR-0004 terminal
-//! hook: it stays `false` until the single-step budget judgment lands and
-//! marks a transfer whose undo was refused as not undoable.
+//! The port carries the transfer use case (paste) and the entry-mutation use
+//! case (inline create and rename): the host adapter runs the synchronous
+//! `winds-core` engine on a background executor (ADR-0007) and forwards
+//! progress snapshots while honouring the cancel token. The `undo_degraded`
+//! field of [`TransferOutcome`] is the ADR-0004 terminal hook: it stays
+//! `false` until the single-step budget judgment lands and marks a transfer
+//! whose undo was refused as not undoable.
 
 use thiserror::Error;
 
 use winds_core::contract::{DirTarget, EntryId, EntryName};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
 use winds_core::operations::{CollisionPolicy, OperationsError, PasteIntent, TransferProgress};
+use winds_core::undo::Transaction;
 
 use crate::cancellation::CancelToken;
 
@@ -41,7 +43,38 @@ pub struct TransferOutcome {
     pub undo_degraded: bool,
 }
 
-/// Side-effect port for file transfers: paste with progress and cancellation.
+/// Which entry kind a create makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewEntryKind {
+    /// Create an empty folder.
+    Folder,
+    /// Create an empty file.
+    File,
+}
+
+/// One create-entry request for [`OperationsPort::create_entry`].
+#[derive(Clone, Debug)]
+pub struct CreateEntryRequest {
+    /// Logical target of the folder that receives the new entry.
+    pub parent: DirTarget,
+    /// Requested name; an occupied name resolves to a free suffix.
+    pub name: String,
+    /// Whether the new entry is a folder or a file.
+    pub kind: NewEntryKind,
+}
+
+/// Result of one completed create or rename.
+#[derive(Clone, Debug)]
+pub struct EntryMutationOutcome {
+    /// Logical identifier of the entry after the mutation.
+    pub entry_id: EntryId,
+    /// Entry name after the mutation (the fallback suffix on create).
+    pub name: EntryName,
+    /// Undo transaction for the use case's scope; empty for a no-op rename.
+    pub transaction: Transaction,
+}
+
+/// Side-effect port for file operations: paste transfers and entry mutations.
 ///
 /// Implementations run the synchronous engine off the caller thread and check
 /// `cancel` at the engine's cancellation points; a cancelled transfer leaves
@@ -59,7 +92,31 @@ pub trait OperationsPort {
         on_progress: P,
     ) -> Result<TransferOutcome, OperationsPortError>
     where
-        P: Fn(TransferProgress) + Send;
+        P: Fn(TransferProgress) + Send + 'static;
+
+    /// Creates one empty entry under `parent`.
+    ///
+    /// An occupied name resolves to the smallest free `{stem} ({n}){ext}`
+    /// suffix (the paste `CollisionPolicy::AutoRename`), so the default name
+    /// of a new entry never blocks creation; invalid names are rejected.
+    async fn create_entry(
+        &self,
+        request: CreateEntryRequest,
+    ) -> Result<EntryMutationOutcome, OperationsPortError>;
+
+    /// Renames one entry in place under its current parent.
+    ///
+    /// The entry is addressed by its parent target and its current name, so
+    /// the adapter can bridge to a path-derived entry target; snapshot-issued
+    /// entry identifiers are not resolved by the path engine. Renaming to the
+    /// identical name succeeds as a no-op; an occupied target name is
+    /// rejected so an entry is never replaced.
+    async fn rename_entry(
+        &self,
+        parent: DirTarget,
+        old_name: String,
+        new_name: String,
+    ) -> Result<EntryMutationOutcome, OperationsPortError>;
 }
 
 /// Errors produced by [`OperationsPort`].

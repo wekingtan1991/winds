@@ -84,6 +84,16 @@ impl ListingEngine {
         self.lock_paths_mut()
     }
 
+    /// Runs `read` against the shared path engine while holding its lock.
+    ///
+    /// Mutation-capable consumers (the file-operations engine) borrow the
+    /// registered-root authority this way without taking `&mut self`, so the
+    /// engine stays shareable behind an `Arc`.
+    pub fn with_path_engine<R>(&self, read: impl FnOnce(&PathEngine) -> R) -> R {
+        let paths = self.lock_paths();
+        read(&paths)
+    }
+
     /// Creates a logical directory target for a root-relative path.
     pub fn directory_target(
         &self,
@@ -113,6 +123,19 @@ impl ListingEngine {
         name: &str,
     ) -> Result<AddressLocation, PathsError> {
         self.lock_paths().child_location(parent, name)
+    }
+
+    /// Creates the path-derived entry target of a child entry of `parent`.
+    ///
+    /// Snapshot-issued entry identifiers encode filesystem identity and the
+    /// path engine cannot resolve them; entry-targeting operations bridge
+    /// through this target instead of carrying snapshot ids.
+    pub fn child_entry_target(
+        &self,
+        parent: &DirTarget,
+        name: &str,
+    ) -> Result<DirTarget, PathsError> {
+        self.lock_paths().child_entry_target(parent, name)
     }
 
     /// Resolves address-bar text into a navigable location.

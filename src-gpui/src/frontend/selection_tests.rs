@@ -10,9 +10,11 @@ use gpui_kit::{
     px, size,
 };
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
+use winds_app::usecases::entry_ops::EntryOperations;
 use winds_core::listing::ListingEngine;
 
 use crate::directory_port::EngineDirectoryPort;
+use crate::operations_port::EngineOperationsPort;
 
 use super::i18n::{Catalogs, SOURCE_LOCALE};
 use super::pages::ProductPage;
@@ -106,14 +108,17 @@ fn setup(cx: &mut TestAppContext, files: usize, with_subdir: bool) -> Fixture {
     let location = engine
         .describe_location(&target)
         .expect("describe the temp directory root");
+    let engine = Arc::new(engine);
     let port = EngineDirectoryPort::new(
-        Arc::new(engine),
+        Arc::clone(&engine),
         root.clone(),
         cx.background_executor.clone(),
     );
     let navigation = Rc::new(DirectoryNavigation::new(port));
     navigation.navigate(target);
 
+    let operations_port =
+        EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor.clone());
     let palette = load_palette().expect("theme.json should be readable");
     let catalogs = Catalogs::load(SOURCE_LOCALE).expect("locale catalogs should load");
     let fonts = Fonts::resolve(&[], &palette);
@@ -125,6 +130,7 @@ fn setup(cx: &mut TestAppContext, files: usize, with_subdir: bool) -> Fixture {
                 fonts.clone(),
                 &catalogs,
                 Rc::clone(&navigation),
+                Rc::new(EntryOperations::new(operations_port)),
                 location.clone(),
                 window,
                 cx,

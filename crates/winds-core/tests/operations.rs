@@ -1221,3 +1221,67 @@ fn scenario_case_conflict_rename_produces_predictable_name() {
         "the source stays in place"
     );
 }
+
+#[test]
+fn create_folder_auto_picks_the_next_free_suffix_when_occupied() {
+    let dir = tempdir().expect("temporary directory");
+    fs::create_dir(dir.path().join("新建资料夹")).expect("occupant folder is pre-placed");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+
+    let created = engine
+        .create_folder_auto(&parent, "新建资料夹")
+        .expect("the fallback suffix is picked");
+    assert_eq!(created.name().as_str(), "新建资料夹 (2)");
+    assert!(dir.path().join("新建资料夹 (2)").is_dir());
+    assert!(created.into_transaction().operation() == UndoOperation::CreateFolder);
+}
+
+#[test]
+fn create_file_auto_keeps_the_extension_in_the_fallback_suffix() {
+    let dir = tempdir().expect("temporary directory");
+    fs::write(dir.path().join("笔记.txt"), b"occupied").expect("occupant file is pre-placed");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+
+    let created = engine
+        .create_file_auto(&parent, "笔记.txt")
+        .expect("the fallback suffix is picked");
+    assert_eq!(created.name().as_str(), "笔记 (2).txt");
+    assert!(dir.path().join("笔记 (2).txt").is_file());
+}
+
+#[test]
+fn create_auto_variants_still_reject_invalid_names() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+
+    for name in ["CON.txt", ""] {
+        let error = engine
+            .create_folder_auto(&parent, name)
+            .expect_err("invalid names are rejected without a fallback");
+        assert!(matches!(error, OperationsError::InvalidName { .. }));
+    }
+    assert_eq!(
+        fs::read_dir(dir.path()).expect("root is readable").count(),
+        0
+    );
+}
+
+#[test]
+fn create_auto_uses_the_requested_name_when_it_is_free() {
+    let dir = tempdir().expect("temporary directory");
+    let (paths, root) = engine_with_root(dir.path());
+    let engine = FileOperationsEngine::new(&paths);
+    let parent = parent_target(&paths, &root);
+
+    let created = engine
+        .create_folder_auto(&parent, "唯一的名字")
+        .expect("the free name is used unchanged");
+    assert_eq!(created.name().as_str(), "唯一的名字");
+    assert!(dir.path().join("唯一的名字").is_dir());
+}
