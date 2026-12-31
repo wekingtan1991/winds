@@ -16,8 +16,8 @@ use winds_core::operations::{
 };
 use winds_core::paths::{PathEngine, PathsError, RootKind};
 use winds_core::undo::{
-    ConflictNameTemplate, RecordOutcome, RecycleBin, RecycleEntry, UndoContext, UndoError,
-    UndoOperation, UndoScope,
+    ConflictNameTemplate, NoReplaceRename, RecordOutcome, RecycleBin, RecycleEntry, UndoContext,
+    UndoError, UndoOperation, UndoScope,
 };
 
 /// Stand-in recycle-bin capability: create and rename rollback never touches
@@ -113,7 +113,7 @@ fn scenario_case_create_folder_registers_undo_transaction() {
 
     let bin = NoBin;
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&TempNoReplaceRename);
     let outcome = scope.undo(&context).expect("undo runs");
     assert_eq!(outcome.operation(), UndoOperation::CreateFolder);
     assert!(outcome.skipped().is_empty());
@@ -143,7 +143,7 @@ fn scenario_case_rename_commits_and_undo_restores() {
 
     let bin = NoBin;
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&TempNoReplaceRename);
     let outcome = scope.undo(&context).expect("undo runs");
     assert_eq!(outcome.operation(), UndoOperation::Rename);
     assert!(outcome.skipped().is_empty());
@@ -213,7 +213,7 @@ fn create_file_rolls_back_while_empty_and_keeps_user_content() {
     let parent = parent_target(&paths, &root);
     let bin = NoBin;
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&TempNoReplaceRename);
 
     // An empty created file rolls back completely.
     let created = engine
@@ -318,7 +318,7 @@ fn rename_accepts_case_only_changes_and_treats_identical_names_as_noops() {
     scope.push(renamed.into_transaction());
     let bin = NoBin;
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&TempNoReplaceRename);
     let outcome = scope.undo(&context).expect("undo runs");
     assert_eq!(outcome.rolled_back(), &[outcome_id]);
     assert!(original.is_file(), "case-only rename rolls back");
@@ -394,7 +394,7 @@ fn operations_work_over_unc_paths_with_chinese_names() {
     scope.push(renamed.into_transaction());
     let bin = NoBin;
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&TempNoReplaceRename);
     let outcome = scope.undo(&context).expect("UNC undo runs");
     assert!(outcome.skipped().is_empty());
     assert!(unc.join("网络资料").is_dir(), "the old name is restored");
@@ -492,10 +492,47 @@ impl RecycleBin for TempRecycleSink {
                 context: DiagnosticContext::with_path("restore_recycle_entry", target),
             });
         }
+        if fs::symlink_metadata(target).is_ok() {
+            return Err(UndoError::Conflict {
+                context: DiagnosticContext::with_path("restore_recycle_entry", target),
+            });
+        }
         fs::rename(&stored, target).map_err(|source| UndoError::RollbackFailed {
             context: DiagnosticContext::with_path("restore_recycle_entry", target),
             source,
         })
+    }
+}
+
+/// Real-I/O stand-in for the host atomic no-replace rename capability.
+struct TempNoReplaceRename;
+
+impl NoReplaceRename for TempNoReplaceRename {
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        // A case-only rename targets the same entry on Windows.
+        if !from.as_os_str().eq_ignore_ascii_case(to.as_os_str())
+            && fs::symlink_metadata(to).is_ok()
+        {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        match fs::rename(from, to) {
+            Ok(()) => Ok(()),
+            Err(error) if error.raw_os_error() == Some(17) => {
+                let mut reader = fs::File::open(from)?;
+                let mut target = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(to)?;
+                let result = io::copy(&mut reader, &mut target)
+                    .and_then(|_| fs::remove_file(from))
+                    .map(|_| ());
+                if result.is_err() {
+                    let _ = fs::remove_file(to);
+                }
+                result
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -528,7 +565,7 @@ fn delete_on_fixed_medium_recycles_and_undo_restores() {
     let mut scope = UndoScope::new();
     assert_eq!(scope.push(transaction), RecordOutcome::Recorded);
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&sink, &template);
+    let context = UndoContext::new(&sink, &template).with_no_replace_rename(&TempNoReplaceRename);
     let outcome = scope.undo(&context).expect("undo runs");
     assert_eq!(outcome.operation(), UndoOperation::Delete);
     assert_eq!(outcome.rolled_back(), &[deleted_id]);
@@ -770,7 +807,7 @@ fn move_within_volume_renames_and_undo_restores() {
     assert_eq!(scope.push(transaction), RecordOutcome::Recorded);
     let bin = NoBin;
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&TempNoReplaceRename);
     let outcome = scope.undo(&context).expect("undo runs");
     assert_eq!(outcome.operation(), UndoOperation::Move);
     assert!(outcome.skipped().is_empty());
@@ -824,7 +861,7 @@ fn moving_a_folder_within_one_volume_renames() {
     scope.push(moved.into_transaction());
     let bin = NoBin;
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&TempNoReplaceRename);
     scope.undo(&context).expect("undo runs");
     assert!(
         dir.path().join("归档").join("内文.txt").is_file(),
@@ -929,7 +966,7 @@ fn cross_volume_move_degrades_to_copy_and_delete_and_undo_restores() {
     scope.push(moved.into_transaction());
     let bin = NoBin;
     let template = locale_template("zh-CN");
-    let context = UndoContext::new(&bin, &template);
+    let context = UndoContext::new(&bin, &template).with_no_replace_rename(&TempNoReplaceRename);
     let outcome = scope.undo(&context).expect("undo runs");
     assert!(outcome.skipped().is_empty());
     assert!(

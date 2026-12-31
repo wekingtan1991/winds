@@ -18,8 +18,8 @@ use crate::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey, UserFaci
 
 pub use naming::ConflictNameTemplate;
 pub use scope::{
-    ConflictRename, OverwriteStaging, RecordOutcome, RecycleBin, UNDO_SCOPE_DEPTH, UndoContext,
-    UndoOutcome, UndoScope, UndoSkipped, UndoStepBudget,
+    ConflictRename, NoReplaceRename, OverwriteStaging, RecordOutcome, RecycleBin, UNDO_SCOPE_DEPTH,
+    UndoContext, UndoOutcome, UndoScope, UndoSkipped, UndoStepBudget,
 };
 pub use transaction::{RecycleEntry, Transaction, TransactionCompletion, UndoOperation, UndoStep};
 
