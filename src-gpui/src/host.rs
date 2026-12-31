@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, AsyncApp, Bounds, Entity, TitlebarOptions, WindowBounds,
+    WindowOptions, px, size,
 };
 use winds_app::usecases::directory_navigation::DirectoryNavigation;
 use winds_app::usecases::entry_ops::EntryOperations;
@@ -313,53 +313,61 @@ fn run_window(runtime: WindowRuntime) -> i32 {
     } = runtime;
     let exit_code = Rc::new(Cell::new(0));
     let failure_code = Rc::clone(&exit_code);
-    gpui_kit::application().run(move |cx: &mut App| {
-        gpui_kit::init(cx);
-        install_component_theme(&palette, cx);
-        let fonts = Fonts::resolve(&cx.text_system().all_font_names(), &palette);
-        let title = catalogs.resolve("window.title", &[]);
-        let bounds = Bounds::centered(
-            None,
-            size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-            cx,
-        );
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..TitlebarOptions::default()
-            }),
-            focus,
-            window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
-            ..WindowOptions::default()
-        };
-        let opened = cx.open_window(options, move |window, cx| {
-            let port = EngineDirectoryPort::with_watch(
-                Arc::clone(&engine),
-                home.clone(),
-                cx.background_executor().clone(),
-                Arc::clone(&watch),
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_kit::init(cx);
+            install_component_theme(&palette, cx);
+            let fonts = Fonts::resolve(&cx.text_system().all_font_names(), &palette);
+            let title = catalogs.resolve("window.title", &[]);
+            let bounds = Bounds::centered(
+                None,
+                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+                cx,
             );
-            let navigation = Rc::new(DirectoryNavigation::new(port));
-            navigation.navigate(location.target().clone());
-            let operations_port =
-                EngineOperationsPort::new(Arc::clone(&engine), cx.background_executor().clone());
-            cx.new(|cx| {
-                ProductPage::new(
-                    palette,
-                    fonts,
-                    &catalogs,
-                    navigation,
-                    Rc::new(EntryOperations::new(operations_port)),
-                    location,
-                    window,
-                    cx,
-                )
-            })
-        });
-        let WindowCapture { screenshot, state } = capture;
-        cx.spawn(async move |cx| {
-            let Ok(window) = opened.await else {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.into()),
+                    ..TitlebarOptions::default()
+                }),
+                focus,
+                window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
+                ..WindowOptions::default()
+            };
+            // The library window-opening helper wraps the page in the component
+            // root (`base::Root`), which mounts the dialog/notification state the
+            // modal layers need, and still yields the plain `ProductPage` entity
+            // so the test-control snapshot keeps reading the page itself.
+            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+                let port = EngineDirectoryPort::with_watch(
+                    Arc::clone(&engine),
+                    home.clone(),
+                    cx.background_executor().clone(),
+                    Arc::clone(&watch),
+                );
+                let navigation = Rc::new(DirectoryNavigation::new(port));
+                navigation.navigate(location.target().clone());
+                let operations_port = EngineOperationsPort::new(
+                    Arc::clone(&engine),
+                    cx.background_executor().clone(),
+                );
+                cx.new(|cx| {
+                    ProductPage::new(
+                        palette,
+                        fonts,
+                        &catalogs,
+                        navigation,
+                        Rc::new(EntryOperations::new(operations_port)),
+                        location,
+                        window,
+                        cx,
+                    )
+                })
+            });
+            let WindowCapture { screenshot, state } = capture;
+            cx.spawn(async move |cx| {
+            let Ok((any_window, page)) = opened.await else {
                 eprintln!("winds: cannot open the product window");
                 failure_code.set(EXIT_INVALID);
                 cx.update(|app| app.quit());
@@ -371,11 +379,10 @@ fn run_window(runtime: WindowRuntime) -> i32 {
             if actions.is_none() && screenshot.is_none() && state.is_none() {
                 if let Some(delay) = exit_after {
                     cx.background_executor().timer(delay).await;
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                    let _ = any_window.update(cx, |_, window, _| window.remove_window());
                 }
                 return;
             }
-            let any_window: AnyWindowHandle = window.into();
             settle_frame(any_window, cx).await;
             for action in actions.iter().flatten() {
                 if let TestAction::Wait { ms } = action {
@@ -385,7 +392,7 @@ fn run_window(runtime: WindowRuntime) -> i32 {
                     continue;
                 }
                 if let TestAction::WaitLoaded { max_ms } = action {
-                    match wait_loaded(window, cx, Duration::from_millis(*max_ms)).await {
+                    match wait_loaded(any_window, &page, cx, Duration::from_millis(*max_ms)).await {
                         Ok((total, enumeration_ms)) => {
                             eprintln!(
                                 "winds: page loaded entries={total} enumerationMs={enumeration_ms}"
@@ -427,7 +434,8 @@ fn run_window(runtime: WindowRuntime) -> i32 {
                 }
             }
             if let Some(path) = state.as_deref() {
-                let snapshot = window.update(cx, |page, window, _| state::snapshot(window, page));
+                let snapshot =
+                    any_window.update(cx, |_, window, app| state::snapshot(window, page.read(app)));
                 match snapshot {
                     Ok(snapshot) => {
                         if let Err(error) = write_snapshot(path, &snapshot) {
@@ -448,7 +456,7 @@ fn run_window(runtime: WindowRuntime) -> i32 {
             let _ = any_window.update(cx, |_, window, _| window.remove_window());
         })
         .detach();
-    });
+        });
     exit_code.get()
 }
 
@@ -482,15 +490,20 @@ async fn settle_frame(window: AnyWindowHandle, cx: &mut AsyncApp) {
 
 /// Waits until the page of the current location has loaded and returns its
 /// total with the enumeration duration the port observed.
+///
+/// The page is read through the entity the library window helper returned,
+/// so the wait never depends on the wrapping window root.
 async fn wait_loaded(
-    window: WindowHandle<ProductPage<EngineDirectoryPort>>,
+    window: AnyWindowHandle,
+    page: &Entity<ProductPage<EngineDirectoryPort>>,
     cx: &mut AsyncApp,
     limit: Duration,
 ) -> Result<(usize, u64), String> {
     let started = std::time::Instant::now();
     loop {
         let loaded = window
-            .update(cx, |page, _, _| {
+            .update(cx, |_, _, app| {
+                let page = page.read(app);
                 let (loaded_once, total, observation) = page.load_state();
                 (loaded_once && page.page_request_idle(), total, observation)
             })

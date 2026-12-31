@@ -27,6 +27,7 @@ use winds_view_logic::sort::{
 };
 use winds_view_logic::window::{LIST_PAGE_SIZE, PageRange, PageWindow, visible_rows};
 
+use super::dialogs::{self, ConfirmDecision};
 use super::i18n::Catalogs;
 use super::keys;
 use super::menus::{self, ContextMenuPlan, MenuCommand};
@@ -44,6 +45,8 @@ const ADDRESS_EDIT_ZONE_W: f32 = 44.0;
 const PROBE_NAME_SAMPLE: usize = 16;
 /// Leading file names included in probe snapshots to skip the directory group.
 const PROBE_FILE_SAMPLE: usize = 8;
+/// Entry names the permanent-delete confirm preview lists before a count.
+const CONFIRM_PREVIEW_LIMIT: usize = 3;
 
 fn is_navigation_intent(intent: CommandIntent) -> bool {
     matches!(
@@ -121,6 +124,21 @@ struct EditReady {
 /// may sit outside the loaded page window and never show in it.
 const MAX_EDIT_READY_MISSES: u8 = 3;
 
+/// The open permanent-delete strong confirm (WND-138).
+///
+/// The dialog is owned by the window's dialog layer; the page keeps only the
+/// data it needs to record the decision and report the gate through probe
+/// state. The gate never deletes: the deletion wiring lands with its
+/// consuming ticket and consumes the recorded decision.
+struct ConfirmState {
+    /// Number of entries the delete would act on.
+    count: usize,
+    /// Names shown in the preview (first three selected entries).
+    preview: Vec<String>,
+    /// Decision recorded so far in this opening, if any.
+    decision: Option<ConfirmDecision>,
+}
+
 /// Root view of the product window: address/breadcrumb region, paged list region and status bar.
 pub struct ProductPage<P: DirectoryPort> {
     palette: Palette,
@@ -181,6 +199,10 @@ pub struct ProductPage<P: DirectoryPort> {
     last_edit_commit: Option<&'static str>,
     /// Wall-clock stamps of navigations and page fills; absent outside probes.
     experience: Option<Rc<ExperienceRecorder>>,
+    /// The open permanent-delete strong confirm, if any.
+    confirm: Option<ConfirmState>,
+    /// Probe key of the last decision the strong confirm returned.
+    last_confirm: Option<&'static str>,
 }
 
 impl<P: DirectoryPort + 'static> ProductPage<P> {
@@ -262,6 +284,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             edit_error: None,
             last_edit_commit: None,
             experience: None,
+            confirm: None,
+            last_confirm: None,
         }
     }
 
@@ -338,6 +362,30 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     .edit_error
                     .map(|key| self.catalogs.resolve(key.as_str(), &[])),
                 "lastCommit": self.last_edit_commit,
+            },
+            "confirm": {
+                "open": self.confirm.is_some(),
+                "count": self.confirm.as_ref().map(|state| state.count),
+                "preview": self
+                    .confirm
+                    .as_ref()
+                    .map(|state| state.preview.clone())
+                    .unwrap_or_default(),
+                "title": self
+                    .confirm
+                    .as_ref()
+                    .map(|_| self.catalogs.resolve("confirm.permanent_delete_title", &[])),
+                "dangerLabel": self.confirm.as_ref().map(|state| {
+                    self.catalogs.resolve(
+                        "action.permanent_delete_count",
+                        &[("count", &state.count.to_string())],
+                    )
+                }),
+                "decision": self
+                    .confirm
+                    .as_ref()
+                    .and_then(|state| state.decision.map(ConfirmDecision::probe_key)),
+                "lastDecision": self.last_confirm,
             },
             "lastLoad": self.navigation.last_page_observation().map(|observation| {
                 serde_json::json!({
@@ -1154,9 +1202,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.open_context_menu(position, window, cx);
     }
 
-    /// Menu commands dispatch into the page's action path. Delete and
-    /// refresh stay record-only until their consuming tickets land; rename,
-    /// create and open act immediately.
+    /// Menu commands dispatch into the page's action path. Refresh stays
+    /// record-only until its consuming ticket lands; delete routes through
+    /// the permanent-delete strong confirm (WND-138), whose recorded
+    /// decision the delete wiring consumes when it lands; rename, create
+    /// and open act immediately.
     fn on_menu_command(
         &mut self,
         command: MenuCommand,
@@ -1169,9 +1219,109 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             MenuCommand::RenameEntry => self.begin_inline_rename(window, cx),
             MenuCommand::NewFolder => self.begin_create(EditOrigin::NewFolder, window, cx),
             MenuCommand::NewFile => self.begin_create(EditOrigin::NewFile, window, cx),
-            MenuCommand::DeleteEntry | MenuCommand::Refresh => {}
+            MenuCommand::DeleteEntry => self.begin_permanent_delete_confirm(window, cx),
+            MenuCommand::Refresh => {}
         }
         cx.notify();
+    }
+
+    /// Opens the permanent-delete strong confirm for the selected entries of
+    /// the loaded page window.
+    ///
+    /// The gate records only the decision (allow/deny) and never deletes:
+    /// the irreversible action is wired by the delete ticket, which consumes
+    /// [`Self::last_confirm`]. A deny — cancel button, Escape or the close
+    /// button — and an allow both leave the selection untouched.
+    fn begin_permanent_delete_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.confirm.is_some() {
+            return;
+        }
+        let selected: Vec<String> = self
+            .window
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                EntryRow::Data(entry) if self.selection.is_selected(&entry.id) => {
+                    Some(entry.name.as_str().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        if selected.is_empty() {
+            return;
+        }
+        let count = selected.len();
+        let preview: Vec<String> = selected.into_iter().take(CONFIRM_PREVIEW_LIMIT).collect();
+        let more = (count > CONFIRM_PREVIEW_LIMIT).then(|| {
+            self.catalogs.resolve(
+                "confirm.permanent_delete_more",
+                &[("count", &(count - CONFIRM_PREVIEW_LIMIT).to_string())],
+            )
+        });
+        let texts = dialogs::PermanentDeleteTexts {
+            title: self.catalogs.resolve("confirm.permanent_delete_title", &[]),
+            description: self.catalogs.resolve("confirm.permanent_delete_desc", &[]),
+            cancel: self.catalogs.resolve("dialog.cancel", &[]),
+            danger: self.catalogs.resolve(
+                "action.permanent_delete_count",
+                &[("count", &count.to_string())],
+            ),
+            more,
+        };
+        let cancel_focus = cx.focus_handle();
+        let page = cx.entity().downgrade();
+        let decision_page = page.clone();
+        let closed_page = page.clone();
+        dialogs::open_permanent_delete_confirm(
+            texts,
+            preview.clone(),
+            cancel_focus.clone(),
+            Rc::new(move |decision: ConfirmDecision, cx: &mut gpui::App| {
+                // A failed update means the page entity is gone with the
+                // window; there is no state left to record a decision on.
+                let _ =
+                    decision_page.update(cx, |page, cx| page.record_confirm_decision(decision, cx));
+            }),
+            Rc::new(move |window: &mut gpui::Window, cx: &mut gpui::App| {
+                let page = closed_page.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = page.update(cx, |page, cx| page.finish_confirm(window, cx));
+                });
+            }),
+            window,
+            cx,
+        );
+        self.confirm = Some(ConfirmState {
+            count,
+            preview,
+            decision: None,
+        });
+        cx.notify();
+    }
+
+    /// Records the decision the strong confirm returned and exposes it to
+    /// probes. The dialog stays open until the library closes it.
+    fn record_confirm_decision(&mut self, decision: ConfirmDecision, cx: &mut Context<Self>) {
+        if let Some(state) = &mut self.confirm {
+            state.decision = Some(decision);
+        }
+        self.last_confirm = Some(decision.probe_key());
+        cx.notify();
+    }
+
+    /// Marks the strong confirm closed: the gate state clears and focus
+    /// returns to the page, whose list is the trigger behind the gate.
+    fn finish_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.confirm.take() {
+            // A close path that never dispatched a decision still denies:
+            // the gate must never leave a stale allow from an earlier
+            // opening behind for the delete wiring to consume.
+            if state.decision.is_none() {
+                self.last_confirm = Some(ConfirmDecision::Deny.probe_key());
+            }
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
     }
 
     /// Starts the inline rename editor on the focused or selected row.

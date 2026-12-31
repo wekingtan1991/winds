@@ -120,19 +120,17 @@
 
 ## 文案键提案
 
-下表列出本页文件操作控件新增界面交互所需的文案键，当前均未进入 `locales/` 文案文件；实现对应界面时在实现票内同时写入简体中文与英文文件并运行文案检查。分级提醒卡与非模态详情面板专用的查看动作与定位提示键统一归[错误与跳过汇总](error-summary.md)的文案键表维护；已存在的 `dialog.cancel`、`dialog.close`、`error.batch.partial`、`error.undo.degraded` 等键直接复用，不在下表重复。
+下表列出本页文件操作控件新增界面交互所需的文案键提案，已随实现票写入 `locales/` 的键从本表移除（永久删除强确认已落地的 `confirm.permanent_delete_*`、`action.permanent_delete_count` 与复用的 `dialog.cancel`、`dialog.close` 不再列出）。实现对应界面时在实现票内同时写入简体中文与英文文件并运行文案检查。分级提醒卡与非模态详情面板专用的查看动作与定位提示键统一归[错误与跳过汇总](error-summary.md)的文案键表维护；`error.batch.partial`、`error.undo.degraded` 等已存在的键直接复用，不在下表重复。
 
 | 键 | 简体中文源文案 | 英文参考 | 用途 |
 | --- | --- | --- | --- |
 | `action.continue_edit` | 继续编辑 | Continue editing | 失焦失败草稿恢复动作 |
 | `action.undo` | 撤销 | Undo | 回收站提示卡撤销动作 |
-| `action.permanent_delete_count` | 永久删除 {count} 个项目 | Permanently delete {count} items | 强确认危险主按钮 |
 | `action.replace` | 替换目标项目 | Replace item | 可撤销覆盖主按钮 |
 | `action.keep_both` | 保留两者 | Keep both | 冲突保留双方动作 |
 | `action.skip` | 跳过 | Skip | 冲突跳过当前项动作 |
 | `action.cancel_remaining` | 取消后续任务 | Cancel remaining tasks | 批量冲突中止按钮 |
 | `confirm.cancel_no_rollback_hint` | 取消后，已处理的项目不会回滚 | Cancelling does not roll back completed items | 批量冲突取消辅助说明 |
-| `confirm.permanent_delete_desc` | 所选项目所在介质不支持回收站，删除后无法恢复。 | Selected items cannot be recovered after deletion. | 永久删除强确认正文 |
 | `confirm.replace_undo_hint` | 被替换的项目可在本次会话内撤销恢复。 | Replaced items can be restored with Undo in this session. | 可撤销覆盖提示 |
 | `progress.cancelling` | 正在取消… | Cancelling… | 协作取消即时状态 |
 | `summary.locate_hint` | 点击明细行可在列表中定位（本面板保持打开） | Select a row to locate it in the list | 非模态详情面板底部说明 |

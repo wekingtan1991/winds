@@ -1,0 +1,172 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "behavior",
+      "id": "delete-confirm-opens-with-count",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 102
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "confirm": {
+            "open": true,
+            "count": 1,
+            "title": "永久删除项目",
+            "dangerLabel": "永久删除 1 个项目",
+            "lastDecision": null
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "delete-confirm-escape-denies",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 102
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        },
+        {
+          "action": "key",
+          "key": "escape"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "confirm": {
+            "open": false,
+            "lastDecision": "deny"
+          },
+          "selection": {
+            "rows": [0],
+            "selectAll": false
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "delete-confirm-danger-allows",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 102
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "down"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        },
+        {
+          "action": "key",
+          "key": "tab"
+        },
+        {
+          "action": "key",
+          "key": "enter"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "confirm": {
+            "open": false,
+            "lastDecision": "allow"
+          },
+          "selection": {
+            "rows": [0],
+            "selectAll": false
+          }
+        }
+      }
+    }
+  ]
+}
