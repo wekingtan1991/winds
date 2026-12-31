@@ -514,7 +514,7 @@ fn render_file_row(
 ) -> Div {
     let is_dir = entry.kind == EntryKind::Directory;
     let glyph_color = if is_dir {
-        with_alpha_factor(palette.accent, 0.8 * enter)
+        with_alpha_factor(palette.fg_muted, 0.8 * enter)
     } else {
         with_alpha_factor(palette.fg_faint, enter)
     };
@@ -535,7 +535,7 @@ fn render_file_row(
         .border_b_1()
         .border_color(palette.line)
         .bg(with_alpha_factor(
-            palette.accent,
+            palette.fg,
             palette.selection_tint * selection * enter,
         ))
         .text_size(px(palette.fs_sm))

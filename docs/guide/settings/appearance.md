@@ -4,7 +4,7 @@
 
 ## 已拍板
 
-- 默认主题为「暖石墨」（`warm-graphite`，深色）；主题模型与新增主题条件见 [ADR-0008](../../adr/0008-theme-model.md)。
+- 默认主题为「石墨深色」（`graphite`，深色）；主题模型与新增主题条件见 [ADR-0008](../../adr/0008-theme-model.md)。
 - 色值以 `resources/theme.json` 为唯一真相源，决策依据见 [ADR-0003](../../adr/0003-visual-tokens.md)。
 
 ## 待定
