@@ -93,13 +93,14 @@ Winds 是 Windows 文件管理器：Rust + GPUI Kit 原生界面。`winds-core` 
 - **开发目录与并行边界**：默认在主工作树目录开发——确认 `git status` 干净后基于最新 `origin/main` 切 `<票号>-<短名>` 分支，共享主目录 `target/` 热缓存，不每票新建 worktree；仅主工作树被占用或不干净、或手动多窗口并行写不同票时用 `worktree.mjs add` 隔离（Agent 写码窗口同时不超过 2 个，不自建并行 Worker 池）。合入后切回 `main` 快进 `origin/main`、删已合本地分支、保持工作区干净，`target/` 保留复用；临时 worktree 用 `worktree.mjs remove` 连工作树清理，不在主工作树删共享 `target/`。
 - **开 PR 前自检与中断条件**：开 PR 前先跑 `node scripts/verify.mjs <本次改动文件…>` 全绿再推送；评审规则（低风险免独立评审、代码改动一次独立评审包裹、一次列全与复审限增量）见 `docs/coding-standards.md` 的「代码评审」。仅在以下情况中断停下汇报：① 方向歧义或 T1 事项待用户拍板（票正文顶部写一行 `> 待拍板` 后暂停）；② CI、测试或评审自修连续 3 轮仍失败；③ `blocks` 前置未合入或 rebase 语义冲突解不动；④ 用户喊停或本票完成（简报一屏内）。
 - docs-only 改动允许直推 main（范围见 `docs/coding-standards.md` 的「Commit 规范」）；CI 红先修实现再重跑，连续 3 轮不绿停下上报。
-- 仓库钩子需要每个克隆启用一次：`git config core.hooksPath .githooks`。commit-msg 校验提交信息，pre-commit 扫暂存区，pre-push 推送前验证并拒绝含非文档改动的直推；被拦下时改内容，`--no-verify` 仅限 `docs/development/README.md`「Git 钩子」列出的场景。
+- 仓库钩子需要每个克隆启用一次：`git config core.hooksPath .githooks`。commit-msg 校验提交信息、用 secret-scan 扫提交说明，非 noreply 作者邮箱只打印警告不拦截；pre-commit 扫暂存区（含文件名与 PNG 文本元数据块），pre-push 推送前验证并拒绝含非文档改动的直推；被拦下时改内容，`--no-verify` 仅限 `docs/development/README.md`「Git 钩子」列出的场景。
 
 ## 日志与隐私
 
 - 日志会附在公开缺陷报告里：不要写入进程命令行、凭据、URL 参数、账户名、文件内容或未经筛选的异常原文。
 - 日志路径为 `%LOCALAPPDATA%\Winds\logs\`；门面为 `tracing`，普通档 `info`、诊断档（`--diagnostics`）`debug`，脱敏由日志格式化层统一出口，细则见 `docs/development/security.md` 的「日志与隐私」。文件路径不得进入日志、遥测或错误文案；后端错误对象内部可保留路径供本地诊断，用户可见错误只给摘要。
 - 提交进仓库的内容（文档、AGENTS、注释、模拟数据）不描述开发者自己的机器与使用习惯：不写用户名、用户目录、装了哪些软件、后台在跑什么、真实序列号 / MAC / IP。验证环境的硬件规格可以写；模拟数据用虚构值。
+- `scripts/secret-scan.mjs` 扫文件内容、文件名与路径、提交说明与历史提交元数据，并拦截带 `tEXt` / `iTXt` / `zTXt` / `eXIf` 元数据块的 PNG；额外身份字面量只从环境变量或未跟踪的 `.scratch/secret-scan-identities.txt` 读取，不写进仓库；`--history` 全引用历史扫描仅供本地按需运行。非 noreply 作者邮箱只警告不拦截，本地钩子与 CI `commit-lint` 退出码均为 0。
 
 ## 性能测量
 
