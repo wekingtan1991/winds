@@ -4,12 +4,13 @@
 //! recycle-bin capability is a filesystem-backed test implementation so the
 //! restore path performs real moves instead of synthetic assertions.
 
-use std::cell::RefCell;
 use std::error::Error as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tempfile::tempdir;
 use winds_core::contract::{EntryId, EntryIdIssuer, EntryName, RootId};
@@ -17,7 +18,7 @@ use winds_core::diagnostics::{DiagnosedError, DiagnosticContext, MessageKey};
 use winds_core::undo::{
     ConflictNameTemplate, NoReplaceRename, OverwriteStaging, RecordOutcome, RecycleBin,
     RecycleEntry, Transaction, TransactionCompletion, UNDO_SCOPE_DEPTH, UndoContext, UndoError,
-    UndoOperation, UndoScope, UndoStep, UndoStepBudget,
+    UndoOperation, UndoOutcome, UndoScope, UndoStep, UndoStepBudget,
 };
 
 fn test_id(ordinal: u64) -> EntryId {
@@ -120,13 +121,12 @@ impl NoReplaceRename for TempNoReplaceRename {
 struct LateOccupantRename {
     occupant: PathBuf,
     contents: &'static str,
-    injected: RefCell<bool>,
+    injected: AtomicBool,
 }
 
 impl NoReplaceRename for LateOccupantRename {
     fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
-        if !*self.injected.borrow() {
-            *self.injected.borrow_mut() = true;
+        if !self.injected.swap(true, Ordering::SeqCst) {
             fs::write(&self.occupant, self.contents)?;
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
@@ -140,13 +140,12 @@ struct LateOccupantRecycleBin {
     bin_dir: PathBuf,
     occupant: PathBuf,
     contents: &'static str,
-    injected: RefCell<bool>,
+    injected: AtomicBool,
 }
 
 impl RecycleBin for LateOccupantRecycleBin {
     fn restore(&self, entry: &RecycleEntry, target: &Path) -> Result<(), UndoError> {
-        if !*self.injected.borrow() {
-            *self.injected.borrow_mut() = true;
+        if !self.injected.swap(true, Ordering::SeqCst) {
             fs::write(&self.occupant, self.contents).map_err(|source| {
                 UndoError::RollbackFailed {
                     context: DiagnosticContext::with_path("restore_recycle_entry", target),
@@ -222,13 +221,27 @@ impl UndoStepBudget for RejectingBudget {
 }
 
 struct RecordingStaging {
-    released: Rc<RefCell<Vec<UndoOperation>>>,
+    released: Arc<Mutex<Vec<UndoOperation>>>,
 }
 
 impl OverwriteStaging for RecordingStaging {
     fn release(&mut self, transaction: &Transaction) {
-        self.released.borrow_mut().push(transaction.operation());
+        self.released
+            .lock()
+            .expect("staging released record lock")
+            .push(transaction.operation());
     }
+}
+
+/// Rollback is real blocking I/O that the host schedules on a background
+/// executor (ADR-0007), so the scope, the rollback context, and the outcome
+/// handed back to the host must all be transferable across threads.
+#[test]
+fn undo_scope_context_and_outcome_are_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<UndoScope>();
+    assert_send::<UndoContext<'_>>();
+    assert_send::<UndoOutcome>();
 }
 
 #[test]
@@ -896,11 +909,11 @@ fn step_budget_slot_can_reject_a_transaction_without_touching_the_stack() {
     fs::write(&from, "data").expect("create file");
     fs::rename(&from, &to).expect("rename file");
 
-    let released = Rc::new(RefCell::new(Vec::new()));
+    let released = Arc::new(Mutex::new(Vec::new()));
     let mut scope = UndoScope::new();
     scope.set_step_budget(Box::new(RejectingBudget));
     scope.set_overwrite_staging(Box::new(RecordingStaging {
-        released: Rc::clone(&released),
+        released: Arc::clone(&released),
     }));
     let transaction = Transaction::complete(
         UndoOperation::Rename,
@@ -908,7 +921,10 @@ fn step_budget_slot_can_reject_a_transaction_without_touching_the_stack() {
     );
     assert_eq!(scope.push(transaction), RecordOutcome::Degraded);
     assert_eq!(scope.depth(), 0);
-    assert_eq!(*released.borrow(), vec![UndoOperation::Rename]);
+    assert_eq!(
+        *released.lock().expect("staging released record lock"),
+        vec![UndoOperation::Rename]
+    );
     assert!(!from.exists());
     assert!(to.exists());
 }
@@ -917,10 +933,10 @@ fn step_budget_slot_can_reject_a_transaction_without_touching_the_stack() {
 fn staging_slot_releases_backups_on_eviction_and_undo() {
     let dir = tempdir().expect("temporary directory");
     let bin = TempRecycleBin::new(&dir.path().join("bin"));
-    let released = Rc::new(RefCell::new(Vec::new()));
+    let released = Arc::new(Mutex::new(Vec::new()));
     let mut scope = UndoScope::new();
     scope.set_overwrite_staging(Box::new(RecordingStaging {
-        released: Rc::clone(&released),
+        released: Arc::clone(&released),
     }));
 
     let from = dir.path().join("source.txt");
@@ -940,17 +956,28 @@ fn staging_slot_releases_backups_on_eviction_and_undo() {
             RecordOutcome::Recorded
         );
     }
-    assert!(released.borrow().is_empty());
+    assert!(
+        released
+            .lock()
+            .expect("staging released record lock")
+            .is_empty()
+    );
     assert_eq!(
         scope.push(make_transaction(UNDO_SCOPE_DEPTH as u64)),
         RecordOutcome::Recorded
     );
-    assert_eq!(released.borrow().len(), 1);
+    assert_eq!(
+        released.lock().expect("staging released record lock").len(),
+        1
+    );
 
     let template = locale_template("zh-CN");
     let outcome = scope.undo(&context(&bin, &template)).expect("undo runs");
     assert!(outcome.skipped().is_empty());
-    assert_eq!(released.borrow().len(), 2);
+    assert_eq!(
+        released.lock().expect("staging released record lock").len(),
+        2
+    );
 }
 
 #[test]
@@ -963,7 +990,7 @@ fn rollback_recovers_via_conflict_name_when_an_occupant_appears_after_precheck()
     let late = LateOccupantRename {
         occupant: from.clone(),
         contents: "late occupant",
-        injected: RefCell::new(false),
+        injected: AtomicBool::new(false),
     };
 
     let mut scope = UndoScope::new();
@@ -1005,7 +1032,7 @@ fn rollback_skips_when_both_desired_and_recovery_paths_are_occupied_after_preche
     let late = LateOccupantRename {
         occupant: from.clone(),
         contents: "late occupant",
-        injected: RefCell::new(false),
+        injected: AtomicBool::new(false),
     };
 
     let mut scope = UndoScope::new();
@@ -1047,7 +1074,7 @@ fn undoing_a_delete_recovers_via_conflict_name_when_an_occupant_appears_after_pr
         bin_dir: bin_dir.clone(),
         occupant: original.clone(),
         contents: "late occupant",
-        injected: RefCell::new(false),
+        injected: AtomicBool::new(false),
     };
 
     let mut scope = UndoScope::new();
