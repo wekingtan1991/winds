@@ -81,10 +81,12 @@
 ## 设计
 
 - [设计原则](design/README.md)：深色主题、视觉 tokens、界面与交互基线
-- [窗口与主题](design/window.md)：窗口外观、主题与待定项
-- [文件视图](design/views.md)：视图类型、排列与分组计划
+- [窗口与主题](design/window.md)：窗口外观、单窗格三区、地址栏与列表反馈设计
+- [文件视图](design/views.md)：视图类型、列布局、响应式与排序选区规则
+- [文件操作界面](design/file-operations-ui.md)：重命名状态机、删除确认、冲突、进度与撤销提示设计
+- [右键菜单设计](design/context-menu.md)：自绘菜单内容模型、弹层边界与键盘隔离
 - [快捷键](design/hotkey.md)：已记录键位与键盘交互边界
-- [错误与跳过汇总](design/error-summary.md)：状态栏汇总项、可展开详情、重试与跳过口径及不可撤销明示
+- [错误与跳过汇总](design/error-summary.md)：分级提醒、状态栏汇总项、详情面板、重试与不可撤销明示
 
 ## 规划与决策
 
