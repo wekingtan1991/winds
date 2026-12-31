@@ -26,4 +26,4 @@
 - 回滚失败按条目跳过并汇总在 `UndoOutcome` 中：视图层只消费 `EntryId`、冲突改名显示名与 `UndoSkipped::reason` 给出的 `MessageKey`；`UndoSkipped::error` 保留领域错误（操作名、路径与错误源）仅供本地诊断，不进入界面或日志。
 - 覆盖暂存区与单步上限降级只留接口位：`OverwriteStaging` 在事务的暂存备份不再可达时收到释放通知（步骤被挤出栈、被撤销，或因预算被拒绝而丢弃）；`UndoStepBudget` 在事务入栈前做预算判定，拒绝时不进栈也不挤出已有步骤。容量、超期淘汰与 4 MiB / 20000 条目估算随后续票实现。
 
-回收站能力的 Windows 实现由宿主注入，归属边界见 [ADR-0009](../../adr/0009-windows-fs-capability-ownership.md)。
+回收站能力的 Windows 实现由宿主注入，归属边界见 [ADR-0009](../../adr/0009-windows-fs-capability-ownership.md)。回滚跳过、冲突改名与 `undoDegraded` 的用户可见呈现见[错误与跳过汇总](../../design/error-summary.md)。

@@ -83,6 +83,7 @@
 - [窗口与主题](design/window.md)：窗口外观、主题与待定项
 - [文件视图](design/views.md)：视图类型、排列与分组计划
 - [快捷键](design/hotkey.md)：已记录键位与键盘交互边界
+- [错误与跳过汇总](design/error-summary.md)：状态栏汇总项、可展开详情、重试与跳过口径及不可撤销明示
 
 ## 规划与决策
 
