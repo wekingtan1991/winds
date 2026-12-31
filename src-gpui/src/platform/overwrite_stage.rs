@@ -95,8 +95,9 @@ impl SessionOverwriteStage {
 
     /// Enforces the ADR-0004 capacity: drops expired backups first, then the
     /// oldest ones until the area fits both limits again. Removal failures
-    /// are ignored after the transient retries: a stale backup that still
-    /// resists removal only overcounts and is cleared at the next startup.
+    /// are ignored after the transient retries: a backup that still resists
+    /// removal drops out of the bookkeeping while its file lingers until the
+    /// next startup clear.
     ///
     /// The FIFO eviction may drop a backup whose overwrite step is still on
     /// the undo stack; undoing that step then skips its restore. This is the
