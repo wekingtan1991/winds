@@ -80,6 +80,8 @@
   "error.undo.failed": "Undo failed",
   "error.undo.degraded": "This operation cannot be undone",
   "error.undo.entry_unavailable": "The entry required for undo is unavailable",
+  "error.undo.directory_not_empty": "The target directory is not empty and was kept",
+  "error.undo.target_occupied": "The target is occupied and was kept",
   "undo.conflict_recovery_name": "{stem} (conflict recovery){ext}",
   "error.paths.out_of_bounds": "The path is outside the allowed scope",
   "error.paths.invalid_drive": "Invalid drive letter",

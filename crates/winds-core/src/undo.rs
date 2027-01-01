@@ -52,9 +52,24 @@ pub enum UndoError {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
-    /// The restore target or its conflict-recovery name cannot be used.
+    /// The restore target or its conflict-recovery name is occupied.
     #[error("undo rollback target conflicts with an existing entry")]
     Conflict {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+    },
+    /// A created directory is no longer empty and was kept intact.
+    #[error("undo rollback target directory is not empty")]
+    DirectoryNotEmpty {
+        /// Internal diagnosis context.
+        context: DiagnosticContext,
+        /// Underlying IO error.
+        #[source]
+        source: io::Error,
+    },
+    /// A required rollback capability was not injected by the host.
+    #[error("undo rollback capability is unavailable")]
+    CapabilityUnavailable {
         /// Internal diagnosis context.
         context: DiagnosticContext,
     },
@@ -63,8 +78,12 @@ pub enum UndoError {
 impl UserFacingError for UndoError {
     fn message_key(&self) -> MessageKey {
         match self {
-            Self::RollbackFailed { .. } | Self::Conflict { .. } => MessageKey::UNDO_FAILED,
+            Self::DirectoryNotEmpty { .. } => MessageKey::UNDO_DIRECTORY_NOT_EMPTY,
+            Self::Conflict { .. } => MessageKey::UNDO_TARGET_OCCUPIED,
             Self::EntryUnavailable { .. } => MessageKey::UNDO_ENTRY_UNAVAILABLE,
+            Self::RollbackFailed { .. } | Self::CapabilityUnavailable { .. } => {
+                MessageKey::UNDO_FAILED
+            }
             Self::OverBudget { .. } => MessageKey::UNDO_DEGRADED,
         }
     }
@@ -74,9 +93,11 @@ impl DiagnosedError for UndoError {
     fn diagnostic_context(&self) -> &DiagnosticContext {
         match self {
             Self::RollbackFailed { context, .. }
+            | Self::DirectoryNotEmpty { context, .. }
             | Self::OverBudget { context }
             | Self::EntryUnavailable { context }
-            | Self::Conflict { context } => context,
+            | Self::Conflict { context }
+            | Self::CapabilityUnavailable { context } => context,
         }
     }
 }
