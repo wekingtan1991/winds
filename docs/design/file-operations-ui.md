@@ -120,7 +120,7 @@
 
 ## 文案键提案
 
-本页文件操作控件的文案键提案只剩两项，已随实现票写入 `locales/` 的键从提案移除（永久删除强确认的 `confirm.permanent_delete_*` 与 `action.permanent_delete_count`、覆盖冲突对话框的 `conflict.*` 键族、进度卡组的 `action.undo` 与 `progress.*` 键族，以及复用的 `dialog.cancel`、`dialog.close`）。实现对应界面时在实现票内同时写入简体中文与英文文件并运行文案检查；`error.batch.partial`、`error.undo.degraded` 等已存在的键直接复用。
+本页文件操作控件的文案键提案只剩两项，已随实现票写入 `locales/` 的键从提案移除（永久删除强确认的 `confirm.permanent_delete_*` 与 `action.permanent_delete_count`、覆盖冲突对话框的 `conflict.*` 键族、进度卡组的 `action.undo`、`progress.*` 与 `summary.ops_in_progress` 键族，以及复用的 `dialog.cancel`、`dialog.close`）。实现对应界面时在实现票内同时写入简体中文与英文文件并运行文案检查；`error.batch.partial`、`error.undo.degraded` 等已存在的键直接复用。
 
 - `action.continue_edit`（继续编辑 / Continue editing）：失焦失败草稿恢复动作。
 - `summary.locate_hint`（点击明细行可在列表中定位，本面板保持打开 / Select a row to locate it in the list）：非模态详情面板底部说明，归[错误与跳过汇总](error-summary.md)的文案键表维护。

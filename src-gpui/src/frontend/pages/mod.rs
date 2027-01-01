@@ -486,7 +486,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             cards: CardGroup::new(),
             paste_card: None,
             card_focuses: CardFocusMap::new(),
-            ops_button_focus: cx.focus_handle(),
+            ops_button_focus: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -516,13 +516,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     }
 
     /// The status-bar "N operations in progress" button, present while a
-    /// transfer runs and while the card group stays collapsed so a fold
-    /// always keeps a re-expand entry; folding or re-expanding keeps the
-    /// task state, only the visual container hides. The button is
-    /// keyboard-focusable and does not steal focus from the page.
+    /// transfer runs and while a non-empty card group stays collapsed, so
+    /// a fold always keeps a re-expand entry; folding or re-expanding
+    /// keeps the task state, only the visual container hides. The button
+    /// is a Tab stop and does not steal focus from the page.
     fn render_ops_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let running = self.cards.running_count();
-        if running == 0 && !self.cards.collapsed() {
+        if running == 0 && (self.cards.is_empty() || !self.cards.collapsed()) {
             return None;
         }
         let label = if running > 0 {
@@ -1889,7 +1889,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 any_undoable,
                 std::time::Instant::now(),
             );
-            self.card_focuses.insert(id, cx.focus_handle());
+            self.card_focuses
+                .insert(id, cx.focus_handle().tab_stop(true));
         }
         cx.notify();
     }
@@ -2254,7 +2255,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let card_id = self
             .cards
             .begin_paste(card_kind, request.sources.len() as u64);
-        self.card_focuses.insert(card_id, cx.focus_handle());
+        self.card_focuses
+            .insert(card_id, cx.focus_handle().tab_stop(true));
         self.paste_card = Some(card_id);
         let progress = Arc::new(Mutex::new(None));
         self.paste_progress = Arc::clone(&progress);
