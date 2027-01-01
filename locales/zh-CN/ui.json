@@ -43,6 +43,7 @@
   "confirm.permanent_delete_desc": "所选项目所在介质不支持回收站，删除后无法恢复。",
   "confirm.permanent_delete_more": "及另外 {count} 个项目",
   "action.permanent_delete_count": "永久删除 {count} 个项目",
+  "action.continue_edit": "继续编辑",
   "conflict.title": "目标位置已存在同名项目",
   "conflict.apply_all": "对后续所有冲突执行相同操作",
   "conflict.role_target": "目标项目",

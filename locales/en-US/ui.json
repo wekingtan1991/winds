@@ -43,6 +43,7 @@
   "confirm.permanent_delete_desc": "Selected items cannot be recovered after deletion.",
   "confirm.permanent_delete_more": "and {count} more items",
   "action.permanent_delete_count": "Permanently delete {count} items",
+  "action.continue_edit": "Continue editing",
   "conflict.title": "An item with the same name already exists here",
   "conflict.apply_all": "Do this for all remaining conflicts",
   "conflict.role_target": "Existing item",

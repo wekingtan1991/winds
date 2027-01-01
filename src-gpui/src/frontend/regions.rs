@@ -2,7 +2,8 @@
 //! address/breadcrumb region, the list region and the status bar.
 
 use gpui_kit::{
-    AnyElement, App, Div, FontWeight, IntoElement, TestSupportExt, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Div, FontWeight, IntoElement, TestSupportExt, Window, div,
+    prelude::*, px,
 };
 use winds_core::contract::{SortDirection, SortField, SortIntent};
 use winds_view_logic::sort::ColumnSortState;
@@ -50,6 +51,10 @@ pub const LIST_HEADER_ID: &str = "list-header";
 pub const LIST_BODY_ID: &str = "list-body";
 /// Element id of the status bar.
 pub const STATUS_BAR_ID: &str = "status-bar";
+/// Element id of the non-interactive inline-edit bubble below the editor.
+pub const EDIT_BUBBLE_ID: &str = "inline-edit-error";
+/// Element id of the non-modal continue-edit action inside the bubble.
+pub const EDIT_CONTINUE_ID: &str = "inline-edit-continue";
 
 /// Horizontal sizing of a list column header.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -238,7 +243,10 @@ pub fn render_address_region(palette: &Palette, fonts: &Fonts, bar: AnyElement) 
 /// Renders the list region: a column header strip over a flexible list body.
 ///
 /// `sort` carries the explicit sort intent for indicator and accessible-label
-/// state; `on_sort_click` receives the clicked column's sort field.
+/// state; `on_sort_click` receives the clicked column's sort field. `overlay`
+/// renders inside the list body as absolutely positioned content — the
+/// inline-edit rejection bubble — without taking layout space.
+#[allow(clippy::too_many_arguments)]
 pub fn render_list_region(
     palette: &Palette,
     fonts: &Fonts,
@@ -247,6 +255,7 @@ pub fn render_list_region(
     sort: HeaderSortState,
     on_sort_click: impl Fn(&SortField, &mut Window, &mut App) + 'static,
     body: AnyElement,
+    overlay: Option<AnyElement>,
 ) -> AnyElement {
     let on_sort_click = std::rc::Rc::new(on_sort_click);
     let mut header = with_ui_font(
@@ -342,7 +351,8 @@ pub fn render_list_region(
             .min_h_0()
             .relative()
             .bg(palette.canvas)
-            .child(body),
+            .child(body)
+            .children(overlay),
     );
     region.into_any_element()
 }
@@ -409,4 +419,89 @@ pub fn render_status_bar(palette: &Palette, fonts: &Fonts, text: &str) -> AnyEle
             .child(text.to_owned()),
     );
     region.into_any_element()
+}
+
+/// Handler the bubble's continue-edit action invokes.
+pub type EditContinueHandler = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// Maximum width of the inline-edit rejection bubble in logical pixels.
+pub const EDIT_BUBBLE_MAX_W: f32 = 360.0;
+/// Estimated single-line height of the inline-edit rejection bubble.
+pub const EDIT_BUBBLE_H: f32 = 28.0;
+/// Left offset of the rejection bubble, aligned with the name column text.
+pub const EDIT_BUBBLE_LEFT_X: f32 = 44.0;
+
+/// Renders the non-interactive inline-edit rejection bubble anchored inside
+/// the list body: the redacted reason of the last inline edit with a danger
+/// marker, and — after a blur failure — the non-modal continue-edit action
+/// that restores the stashed draft. The bubble takes no layout space, does
+/// not join the Tab sequence, keeps its accessible label complete, and
+/// truncates its visible text with an ellipsis.
+#[allow(clippy::too_many_arguments)]
+pub fn render_edit_bubble(
+    palette: &Palette,
+    fonts: &Fonts,
+    message: String,
+    continue_label: Option<String>,
+    on_continue: Option<EditContinueHandler>,
+    top: f32,
+    left: f32,
+) -> AnyElement {
+    let mut bubble = with_ui_font(
+        div()
+            .absolute()
+            .top(px(top))
+            .left(px(left))
+            .max_w(px(EDIT_BUBBLE_MAX_W))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .py(px(5.0))
+            .bg(palette.surface_2)
+            .border_1()
+            .border_color(palette.line)
+            .rounded(px(palette.radius_ctl / 2.0))
+            .text_size(px(palette.fs_sm))
+            .line_height(px(palette.lh_sm))
+            .text_color(palette.fg),
+        fonts,
+    )
+    .id(EDIT_BUBBLE_ID)
+    .test_support()
+    .aria_label(message.clone())
+    .child(
+        div()
+            .size(px(6.0))
+            .flex_none()
+            .rounded_full()
+            .bg(palette.danger),
+    )
+    .child(
+        div()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(message),
+    );
+    if let (Some(label), Some(on_continue)) = (continue_label, on_continue) {
+        bubble = bubble.child(
+            div()
+                .id(EDIT_CONTINUE_ID)
+                .test_support()
+                .flex_none()
+                .cursor_pointer()
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded(px(palette.radius_ctl / 2.0))
+                .border_1()
+                .border_color(palette.line_strong)
+                .text_color(palette.accent)
+                .aria_label(label.clone())
+                .child(label)
+                .on_click(move |event, window, cx| on_continue(event, window, cx)),
+        );
+    }
+    bubble.into_any_element()
 }

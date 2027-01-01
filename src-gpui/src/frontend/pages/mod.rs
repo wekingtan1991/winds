@@ -123,6 +123,46 @@ struct InlineEditState {
     /// (possibly fallback) name.
     row_name: String,
     origin: EditOrigin,
+    /// Draft revision, bumped on every input change. A commit submits with
+    /// the revision it saw; an outcome arriving for an older revision is
+    /// stale and never touches the newer draft.
+    draft_version: u64,
+}
+
+/// The editor context a rename commit captured at submit time: the outcome
+/// needs it because the editor may have closed before the engine answered.
+struct RenameCommitContext {
+    /// Entry the rename addresses.
+    target: EntryId,
+    /// The rename source name the commit went through.
+    row_name: String,
+    /// The draft name the rename was submitted with.
+    submitted_name: String,
+    /// The draft revision at submit time; `None` for a blur commit whose
+    /// editor had already closed.
+    version: Option<u64>,
+}
+
+/// A finished create or rename awaiting its consuming frame. A rename
+/// outcome carries the editor context and any blur draft captured after the
+/// submit; a create outcome has none.
+struct StagedEditOutcome {
+    origin: EditOrigin,
+    rename: Option<RenameCommitContext>,
+    blur_draft: Option<String>,
+    result: Result<EntryMutation, OperationsPortError>,
+}
+
+/// The draft of a failed blur commit, kept for the non-modal continue-edit
+/// action: the row shows the original value while the draft waits here.
+struct EditDraftStash {
+    origin: EditOrigin,
+    /// Entry the editor acted on.
+    target: EntryId,
+    /// The rename source name a resumed commit goes through.
+    row_name: String,
+    /// The draft text a resumed editor starts with.
+    draft: String,
 }
 
 /// A finished create whose editor waits for the reloaded row, with the
@@ -267,13 +307,20 @@ pub struct ProductPage<P: DirectoryPort> {
     edit_ready: Option<EditReady>,
     /// Result of an in-flight mutation staged for the next frame's window
     /// context, where the editor state is updated.
-    staged_edit: Option<(EditOrigin, Result<EntryMutation, OperationsPortError>)>,
+    staged_edit: Option<StagedEditOutcome>,
     /// Whether a create or rename request is still awaiting its outcome; set
     /// synchronously so repeated submits while one is in flight are ignored.
     edit_busy: bool,
     /// Redacted message key of the last rejected inline edit or create,
-    /// shown in the status bar until the next input change.
+    /// shown in the bubble below the editor until the next input change.
     edit_error: Option<MessageKey>,
+    /// The stashed draft of a failed blur commit, if any: the editor is
+    /// closed and the row shows the original value while a non-modal
+    /// continue-edit action restores the draft.
+    edit_stash: Option<EditDraftStash>,
+    /// Draft text captured when the editor blurred while its commit was in
+    /// flight; the staged outcome consumes it when deciding the stash.
+    pending_blur_draft: Option<String>,
     /// Probe key of the last committed inline edit.
     last_edit_commit: Option<&'static str>,
     /// Wall-clock stamps of navigations and page fills; absent outside probes.
@@ -403,6 +450,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             staged_edit: None,
             edit_busy: false,
             edit_error: None,
+            edit_stash: None,
+            pending_blur_draft: None,
             last_edit_commit: None,
             experience: None,
             confirm: None,
@@ -519,6 +568,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     .edit_error
                     .map(|key| self.catalogs.resolve(key.as_str(), &[])),
                 "lastCommit": self.last_edit_commit,
+                "stashed": self.edit_stash.is_some(),
             },
             "confirm": {
                 "open": self.confirm.is_some(),
@@ -758,15 +808,10 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             "status.item_count",
             &[("count", &self.window.total().to_string())],
         );
-        let mut text = match self.edit_error {
+        match self.op_error {
             Some(key) => format!("{base}    {}", self.catalogs.resolve(key.as_str(), &[])),
             None => base,
-        };
-        if let Some(key) = self.op_error {
-            text.push_str("    ");
-            text.push_str(&self.catalogs.resolve(key.as_str(), &[]));
         }
-        text
     }
 
     /// Switches to `location` and starts loading its first page.
@@ -909,6 +954,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 }
                 _ => {}
             }
+            return;
+        }
+        if bound == Some(CommandIntent::CancelOrClearSelection) && self.edit_stash.is_some() {
+            // Escape over a stashed blur failure removes the placeholder.
+            self.edit_stash = None;
+            self.edit_error = None;
+            cx.notify();
+            cx.stop_propagation();
             return;
         }
         if self.address_editing {
@@ -2092,6 +2145,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.open_editor_for_entry(
             entry.id.clone(),
             entry.name.as_str().to_owned(),
+            entry.name.as_str().to_owned(),
             EditOrigin::Rename,
             window,
             cx,
@@ -2123,7 +2177,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 // A navigation while the create was in flight owns the page
                 // now; its state was already reset and the outcome is stale.
                 if page.epoch == epoch {
-                    page.staged_edit = Some((origin, result));
+                    page.staged_edit = Some(StagedEditOutcome {
+                        origin,
+                        rename: None,
+                        blur_draft: None,
+                        result,
+                    });
                     cx.notify();
                 }
             });
@@ -2133,10 +2192,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     }
 
     /// Builds the editor input for one entry, takes the editing focus and
-    /// installs the submit subscription.
+    /// installs the submit subscription. `row_name` is the name a commit
+    /// addresses the entry through; `initial` is the draft it starts with.
     fn open_editor_for_entry(
         &mut self,
         target: EntryId,
+        row_name: String,
         initial: String,
         origin: EditOrigin,
         window: &mut Window,
@@ -2163,13 +2224,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.inline_edit = Some(InlineEditState {
             input,
             target,
-            row_name: initial,
+            row_name,
             origin,
+            draft_version: 0,
         });
         cx.notify();
     }
 
-    /// Handles the editor input's change and submit events.
+    /// Handles the editor input's change, submit and blur events.
     fn on_edit_input_event(
         &mut self,
         event: InputEvent,
@@ -2178,6 +2240,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     ) {
         match event {
             InputEvent::Change => {
+                // The draft moved on: any error shown for an older draft is
+                // obsolete, and the revision the next commit submits with.
+                if let Some(edit) = &mut self.inline_edit {
+                    edit.draft_version += 1;
+                }
                 if self.edit_error.take().is_some() {
                     cx.notify();
                 }
@@ -2186,12 +2253,52 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 secondary: false,
                 shift: false,
             } => self.commit_inline_edit(window, cx),
+            InputEvent::Blur => self.on_edit_blur(window, cx),
             _ => {}
         }
     }
 
+    /// Blur of the editor input (WND-136): an unchanged or empty draft
+    /// cancels the edit without touching anything; a non-empty change tries
+    /// to commit without taking the focus back. The editor closes either
+    /// way — the focus already belongs to whatever the user clicked, and a
+    /// failed blur commit keeps its draft in the stash instead of forcing
+    /// the editor open again.
+    fn on_edit_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.inline_edit.as_ref() else {
+            return;
+        };
+        let draft = edit.input.read(cx).value().to_string();
+        if edit.row_name == draft || draft.trim().is_empty() {
+            // A quiet cancel: the focus already belongs to whatever the
+            // user clicked, so it is left where it is.
+            self.inline_edit = None;
+            self.edit_error = None;
+            cx.notify();
+            return;
+        }
+        // Capture everything the commit needs before the editor leaves.
+        let target = edit.target.clone();
+        let row_name = edit.row_name.clone();
+        let origin = edit.origin;
+        if self.edit_busy || self.staged_edit.is_some() {
+            // A commit from this editor is already in flight: keep the last
+            // typed draft for its outcome and stay out of the way.
+            self.pending_blur_draft = Some(draft);
+            self.inline_edit = None;
+            self.edit_error = None;
+            cx.notify();
+            return;
+        }
+        self.inline_edit = None;
+        self.edit_error = None;
+        self.spawn_inline_rename(target, row_name, draft, origin, None, window, cx);
+    }
+
     /// Reads the draft name and hands the mutation to the use case; the
-    /// outcome lands in [`Self::consume_staged_edit`] on a later frame.
+    /// outcome lands in [`Self::consume_staged_edit`] on a later frame. An
+    /// empty draft never reaches the engine: the immediate redacted hint
+    /// keeps the editor, its draft and its focus in place.
     fn commit_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(edit) = self.inline_edit.as_ref() else {
             return;
@@ -2199,18 +2306,56 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         if self.staged_edit.is_some() || self.edit_busy {
             return;
         }
-        let name = edit.input.read(cx).value().to_owned();
-        let old_name = edit.row_name.clone();
+        let name = edit.input.read(cx).value().to_string();
+        if name.trim().is_empty() {
+            self.edit_error = Some(MessageKey::PATHS_INVALID_ENTRY_NAME);
+            cx.notify();
+            return;
+        }
+        let target = edit.target.clone();
+        let row_name = edit.row_name.clone();
         let origin = edit.origin;
+        let version = edit.draft_version;
+        self.spawn_inline_rename(target, row_name, name, origin, Some(version), window, cx);
+    }
+
+    /// Spawns one rename request on the background executor (ADR-0007).
+    ///
+    /// The outcome is staged with the editor context the submit captured so
+    /// a response arriving after the editor closed still knows which entry
+    /// and draft it belongs to.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_inline_rename(
+        &mut self,
+        target: EntryId,
+        row_name: String,
+        new_name: String,
+        origin: EditOrigin,
+        version: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_busy = true;
         let parent = self.location.target().clone();
         let ops = Rc::clone(&self.ops);
         let epoch = self.epoch;
-        self.edit_busy = true;
         cx.spawn(async move |this, cx| {
-            let result = ops.rename_entry(&parent, &old_name, &name).await;
+            let result = ops.rename_entry(&parent, &row_name, &new_name).await;
             let _ = this.update(cx, |page, cx| {
+                // A navigation while the rename was in flight owns the page
+                // now; its state was already reset and the outcome is stale.
                 if page.epoch == epoch {
-                    page.staged_edit = Some((origin, result));
+                    page.staged_edit = Some(StagedEditOutcome {
+                        origin,
+                        rename: Some(RenameCommitContext {
+                            target,
+                            row_name,
+                            submitted_name: new_name,
+                            version,
+                        }),
+                        blur_draft: page.pending_blur_draft.take(),
+                        result,
+                    });
                     cx.notify();
                 }
             });
@@ -2221,13 +2366,16 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
 
     /// Drops every inline-editor state when the page moves to another epoch
     /// (navigation or a sort re-request): the open editor, a pending
-    /// post-create opening, a staged outcome and the in-flight flag.
+    /// post-create opening, a staged outcome, the in-flight flag, the
+    /// stashed blur draft and its pending capture.
     fn reset_inline_edit_state(&mut self) {
         self.inline_edit = None;
         self.edit_ready = None;
         self.staged_edit = None;
         self.edit_busy = false;
         self.edit_error = None;
+        self.edit_stash = None;
+        self.pending_blur_draft = None;
     }
 
     /// Leaves the editor without committing; focus returns to the list.
@@ -2286,34 +2434,105 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         None
     }
 
-    /// Applies the staged mutation outcome: a success closes the editor and
-    /// reloads the page (a create also queues its editor for the reloaded
-    /// row), a failure keeps the editor with a status-bar message.
+    /// Applies the staged mutation outcome (WND-136): a success closes the
+    /// editor and reloads the page (a create also queues its editor for the
+    /// reloaded row); a failure keeps an open editor with its draft and
+    /// shows the redacted reason in the bubble below it, and when the
+    /// editor already left through a blur the draft is stashed behind the
+    /// non-modal continue-edit action instead. A rename outcome whose draft
+    /// revision has moved on since the submit is stale and is dropped
+    /// without touching the newer draft.
     fn consume_staged_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((origin, result)) = self.staged_edit.take() else {
+        let Some(outcome) = self.staged_edit.take() else {
             return;
         };
         self.edit_busy = false;
-        match result {
-            Ok(mutation) => {
-                self.inline_edit = None;
-                self.edit_error = None;
-                self.last_edit_commit = Some(origin.probe_key());
-                window.focus(&self.focus, cx);
-                if origin != EditOrigin::Rename {
+        let Some(rename) = outcome.rename else {
+            // A create outcome: no editor is open while it runs, so no
+            // draft revision guards it.
+            match outcome.result {
+                Ok(mutation) => {
+                    self.edit_error = None;
+                    self.last_edit_commit = Some(outcome.origin.probe_key());
                     self.edit_ready = Some(EditReady {
                         name: mutation.name.as_str().to_owned(),
-                        origin,
+                        origin: outcome.origin,
                         misses: 0,
                     });
+                    self.reload_current_page(window, cx);
                 }
+                Err(error) => {
+                    self.edit_error = Some(error.message_key());
+                }
+            }
+            cx.notify();
+            return;
+        };
+        let stale = self.inline_edit.as_ref().is_some_and(|edit| {
+            rename
+                .version
+                .is_some_and(|version| edit.draft_version != version)
+        });
+        if stale {
+            // The user kept typing after the submit: the response belongs
+            // to an older draft and must not close the editor, surface an
+            // error into it, or reload over the row being edited.
+            return;
+        }
+        match outcome.result {
+            Ok(_) => {
+                self.edit_error = None;
+                self.edit_stash = None;
+                self.last_edit_commit = Some(outcome.origin.probe_key());
+                if self.inline_edit.take().is_some() {
+                    // The editor was still open: return focus to the list.
+                    window.focus(&self.focus, cx);
+                }
+                // A blur commit closes the editor before its outcome; the
+                // focus already belongs to whatever the user clicked.
                 self.reload_current_page(window, cx);
             }
             Err(error) => {
-                // A failed create has no editor to attach the message to; the
-                // status bar carries the feedback either way.
-                self.edit_error = Some(error.message_key());
+                let key = error.message_key();
+                if self.inline_edit.is_some() {
+                    // Enter failure: the editor keeps its focus and draft,
+                    // the bubble under it carries the reason, and any input
+                    // change clears the message again.
+                    self.edit_error = Some(key);
+                } else {
+                    // Blur failure: no focus steal, no modal. The row still
+                    // shows the original value and the last typed draft
+                    // waits in the stash for the continue-edit action.
+                    self.edit_stash = Some(EditDraftStash {
+                        origin: outcome.origin,
+                        target: rename.target,
+                        row_name: rename.row_name,
+                        draft: outcome.blur_draft.unwrap_or(rename.submitted_name),
+                    });
+                    self.edit_error = Some(key);
+                }
             }
+        }
+        cx.notify();
+    }
+
+    /// Restores the stashed draft of a failed blur commit into a reopened
+    /// editor on the same entry. A stash whose entry no longer shows is
+    /// dropped: there is no row left to anchor the editor to.
+    fn resume_stashed_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(stash) = self.edit_stash.take() else {
+            return;
+        };
+        self.edit_error = None;
+        if self.row_of_entry(&stash.target).is_some() {
+            self.open_editor_for_entry(
+                stash.target,
+                stash.row_name,
+                stash.draft,
+                stash.origin,
+                window,
+                cx,
+            );
         }
         cx.notify();
     }
@@ -2355,6 +2574,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.open_editor_for_entry(
             entry_id,
             entry.name.as_str().to_owned(),
+            entry.name.as_str().to_owned(),
             ready.origin,
             window,
             cx,
@@ -2393,6 +2613,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         on_row_click: RowClickHandler,
         on_row_menu: RowMenuHandler,
         edit_cell: Option<(usize, Entity<InputState>)>,
+        edit_error: Option<String>,
     ) -> AnyElement {
         if let Some(key) = self.failed {
             let message = self.catalogs.resolve(key.as_str(), &[]);
@@ -2417,7 +2638,72 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             on_row_click,
             on_row_menu,
             edit_cell,
+            edit_error,
         )
+    }
+
+    /// The non-interactive bubble below the editor, when the last inline
+    /// edit was rejected: the redacted reason, plus the continue-edit
+    /// action while a blur failure holds a stashed draft. The bubble
+    /// anchors to the edited row's bottom edge and flips above the row near
+    /// the client area's bottom edge; without a visible row it sits above
+    /// the list body's bottom edge.
+    fn edit_bubble_element(
+        &self,
+        viewport_height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = self.edit_error?;
+        let message = self.catalogs.resolve(key.as_str(), &[]);
+        let continue_label = self
+            .edit_stash
+            .is_some()
+            .then(|| self.catalogs.resolve("action.continue_edit", &[]));
+        let on_continue: Option<regions::EditContinueHandler> =
+            self.edit_stash.is_some().then(|| {
+                Rc::new(cx.listener(|this, _, window, cx| {
+                    this.resume_stashed_edit(window, cx);
+                })) as regions::EditContinueHandler
+            });
+
+        // The row the rejection belongs to: the open editor's target, or
+        // the entry whose row still shows the original value.
+        let anchor_row = self
+            .inline_edit
+            .as_ref()
+            .and_then(|edit| self.row_of_entry(&edit.target))
+            .or_else(|| {
+                self.edit_stash
+                    .as_ref()
+                    .and_then(|stash| self.row_of_entry(&stash.target))
+            });
+        let body_height = (viewport_height - regions::LIST_CHROME_H).max(0.0);
+        let row_height = self.palette.row_h;
+        let scroll_y = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        let top = match anchor_row {
+            Some(row) => {
+                let editor_top = row as f32 * row_height - scroll_y;
+                let editor_bottom = editor_top + row_height;
+                winds_view_logic::bubble::bubble_anchor(
+                    editor_top,
+                    editor_bottom,
+                    body_height,
+                    regions::EDIT_BUBBLE_H,
+                    6.0,
+                )
+                .top
+            }
+            None => (body_height - regions::EDIT_BUBBLE_H).max(0.0),
+        };
+        Some(regions::render_edit_bubble(
+            &self.palette,
+            &self.fonts,
+            message,
+            continue_label,
+            on_continue,
+            top,
+            regions::EDIT_BUBBLE_LEFT_X,
+        ))
     }
 }
 
@@ -2439,6 +2725,19 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             self.row_of_entry(&edit.target)
                 .map(|row| (row, edit.input.clone()))
         });
+        // The rejection rides with the focused input as its accessible
+        // label while the editor is open; the bubble node carries it
+        // visually and for assistive tech.
+        let edit_error = self
+            .inline_edit
+            .is_some()
+            .then(|| {
+                self.edit_error
+                    .map(|key| self.catalogs.resolve(key.as_str(), &[]))
+            })
+            .flatten();
+        let viewport_height = f32::from(window.viewport_size().height);
+        let bubble = self.edit_bubble_element(viewport_height, cx);
         let body = div()
             .size_full()
             .on_mouse_down(
@@ -2447,7 +2746,7 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                     this.on_row_context_menu(&event.position, window, cx);
                 }),
             )
-            .child(self.render_body(on_row_click, on_row_menu, edit_cell))
+            .child(self.render_body(on_row_click, on_row_menu, edit_cell, edit_error))
             .into_any_element();
         let address = self.render_address_region(cx);
         let status = self.status_text();
@@ -2505,6 +2804,7 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                     this.on_sort_column_clicked(*field, cx);
                 }),
                 body,
+                bubble,
             ))
             .child(regions::render_status_bar(
                 &self.palette,
