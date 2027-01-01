@@ -3,7 +3,7 @@
   "steps": [
     {
       "type": "behavior",
-      "id": "context-menu-entry-family",
+      "id": "context-menu-single-file",
       "fixture": "typical-500",
       "actions": [
         {
@@ -11,8 +11,9 @@
           "maxMs": 20000
         },
         {
-          "action": "key",
-          "key": "ctrl+a"
+          "action": "click",
+          "x": 300,
+          "y": 102
         },
         {
           "action": "key",
@@ -27,14 +28,60 @@
         "page": {
           "menu": {
             "open": true,
+            "target": "singleFolder",
             "commands": [
               "open",
-              "copy",
               "cut",
+              "copy",
+              "rename",
+              "delete"
+            ],
+            "disabled": [],
+            "lastCommand": null
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "context-menu-single-file-shift-variant",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 102
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 102,
+          "button": "right",
+          "modifiers": "shift"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "menu": {
+            "open": true,
+            "target": "singleFolder",
+            "commands": [
+              "open",
+              "cut",
+              "copy",
               "rename",
               "delete",
-              "undo"
+              "deletePermanent"
             ],
+            "disabled": [],
             "lastCommand": null
           }
         }
@@ -50,8 +97,9 @@
           "maxMs": 20000
         },
         {
-          "action": "key",
-          "key": "ctrl+a"
+          "action": "click",
+          "x": 300,
+          "y": 102
         },
         {
           "action": "key",
@@ -70,7 +118,9 @@
         "page": {
           "menu": {
             "open": false,
+            "target": null,
             "commands": [],
+            "disabled": [],
             "lastCommand": null
           }
         }
@@ -86,8 +136,9 @@
           "maxMs": 20000
         },
         {
-          "action": "key",
-          "key": "ctrl+a"
+          "action": "click",
+          "x": 300,
+          "y": 102
         },
         {
           "action": "key",
@@ -110,8 +161,115 @@
         "page": {
           "menu": {
             "open": false,
+            "target": null,
             "commands": [],
+            "disabled": [],
             "lastCommand": "open"
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "context-menu-multi-within-open-limit",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 102
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 138,
+          "modifiers": "ctrl"
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 174,
+          "modifiers": "ctrl"
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 210,
+          "modifiers": "ctrl"
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 246,
+          "modifiers": "ctrl"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "menu": {
+            "open": true,
+            "target": "multiWithin",
+            "commands": [
+              "open",
+              "cut",
+              "copy",
+              "delete"
+            ],
+            "disabled": [],
+            "lastCommand": null
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "context-menu-multi-over-open-limit",
+      "fixture": "typical-500",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "key",
+          "key": "ctrl+a"
+        },
+        {
+          "action": "key",
+          "key": "shift-f10"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "menu": {
+            "open": true,
+            "target": "multiOver",
+            "commands": [
+              "open",
+              "cut",
+              "copy",
+              "delete"
+            ],
+            "disabled": [
+              "open"
+            ],
+            "lastCommand": null
           }
         }
       }
@@ -126,8 +284,9 @@
           "maxMs": 20000
         },
         {
-          "action": "key",
-          "key": "ctrl+a"
+          "action": "click",
+          "x": 300,
+          "y": 102
         },
         {
           "action": "key",
@@ -158,10 +317,17 @@
         "page": {
           "menu": {
             "open": true,
+            "target": "background",
             "commands": [
               "newFolder",
               "newFile",
+              "paste",
+              "undo",
               "refresh",
+              "selectAll"
+            ],
+            "disabled": [
+              "paste",
               "undo"
             ],
             "lastCommand": "open"
@@ -179,8 +345,9 @@
           "maxMs": 20000
         },
         {
-          "action": "key",
-          "key": "ctrl+a"
+          "action": "click",
+          "x": 300,
+          "y": 102
         },
         {
           "action": "key",
@@ -227,8 +394,51 @@
         "page": {
           "menu": {
             "open": false,
+            "target": null,
             "commands": [],
+            "disabled": [],
             "lastCommand": "refresh"
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "context-menu-background-right-click",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "click",
+          "x": 300,
+          "y": 300,
+          "button": "right"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "menu": {
+            "open": true,
+            "target": "background",
+            "commands": [
+              "newFolder",
+              "newFile",
+              "paste",
+              "undo",
+              "refresh",
+              "selectAll"
+            ],
+            "disabled": [
+              "paste",
+              "undo"
+            ],
+            "lastCommand": null
           }
         }
       }

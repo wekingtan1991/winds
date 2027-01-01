@@ -13,7 +13,7 @@ use thiserror::Error;
 use winds_core::contract::{DirTarget, EntryId, EntryName};
 use winds_core::diagnostics::{MessageKey, UserFacingError};
 use winds_core::operations::{
-    BatchPasteReport, CollisionDecision, ConflictInfo, OperationsError, PasteIntent,
+    BatchPasteReport, CollisionDecision, ConflictInfo, MediaKind, OperationsError, PasteIntent,
     TransferProgress,
 };
 use winds_core::undo::{ConflictRename, Transaction, UndoOperation};
@@ -154,7 +154,11 @@ pub struct UndoRecord {
 ///
 /// Implementations run the synchronous engine off the caller thread and check
 /// `cancel` at the engine's cancellation points; a cancelled transfer leaves
-/// no partial output behind (the engine removes what it created).
+/// no partial output behind (the engine removes what it created). The
+/// exception is [`OperationsPort::medium_of`], a cheap classification query
+/// the caller runs synchronously: the host answers it from injected state
+/// without scheduling work, so menu code can grade a delete before any run
+/// starts.
 #[allow(async_fn_in_trait)]
 pub trait OperationsPort {
     /// Transfers several entries for one batch paste, reporting merged
@@ -209,6 +213,17 @@ pub trait OperationsPort {
         &self,
         request: DeleteRequest,
     ) -> Result<DeleteOutcome, OperationsPortError>;
+
+    /// Classifies the medium that backs `target` through the host probe
+    /// (WND-137), so the context menu can grade its delete entry before any
+    /// delete runs.
+    ///
+    /// The default reports no classification: conservative callers treat the
+    /// medium as lacking recycle-bin semantics, which matches how the delete
+    /// engine treats an absent probe.
+    fn medium_of(&self, _target: &DirTarget) -> Option<MediaKind> {
+        None
+    }
 
     /// Rolls one transaction back on a background executor (ADR-0007).
     ///

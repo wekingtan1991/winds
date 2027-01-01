@@ -1,15 +1,18 @@
 //! Host-side operations port adapter over the `winds-core` file-operations
 //! engine.
 //!
-//! Every call schedules the synchronous engine on GPUI's background executor
-//! (ADR-0007), borrowing the shared path engine through
+//! Every mutating call schedules the synchronous engine on GPUI's background
+//! executor (ADR-0007), borrowing the shared path engine through
 //! [`ListingEngine::with_path_engine`] so the adapter can live behind an
 //! `Arc` next to the directory port. Create falls back to the smallest free
 //! suffix on an occupied name; rename never replaces an entry. Delete follows
 //! the medium policy (ADR-0004, ADR-0009) through the host capabilities in
 //! [`OperationCapabilities`]; the undo rollback runs the popped transaction
 //! on the background executor with the same injected capabilities and never
-//! touches the path engine.
+//! touches the path engine. The one exception is [`OperationsPort::medium_of`],
+//! a cheap classification query that runs on the caller thread: it holds the
+//! path-engine lock for the classification alone, so a blocking transfer run
+//! that owns the lock can delay it until the run finishes.
 
 use std::sync::Arc;
 
@@ -23,18 +26,14 @@ use winds_core::contract::DirTarget;
 use winds_core::listing::ListingEngine;
 use winds_core::operations::{
     BatchPasteReport, CollisionDecision, ConflictInfo, CreatedEntry, DeletedEntry,
-    FileOperationsEngine, MediaProbe, OperationsError, RecycleBinSink, TransferObserver,
+    FileOperationsEngine, MediaKind, MediaProbe, OperationsError, RecycleBinSink, TransferObserver,
     TransferProgress, TransferRun,
 };
+use winds_core::paths::PathIntent;
 use winds_core::undo::{
     ConflictNameTemplate, NoReplaceRename, OverwriteStageSink, RecycleBin, Transaction,
     UndoContext, UndoOutcome,
 };
-
-/// Only the test stubs classify media; the production host injects the real
-/// probe and the engine keeps the trait reference opaque.
-#[cfg(test)]
-use winds_core::operations::MediaKind;
 
 /// Host capabilities the operations engine and the undo rollback consume.
 ///
@@ -317,6 +316,22 @@ impl OperationsPort for EngineOperationsPort {
         )
         .await?;
         Ok(deleted_outcome(deleted))
+    }
+
+    fn medium_of(&self, target: &DirTarget) -> Option<MediaKind> {
+        // Menu-time classification (WND-137): the probe query is a synchronous
+        // drive-type lookup through the same injected probe the deletes use,
+        // so the menu grade and the engine decision always agree. The path
+        // lookup holds the path-engine lock on the caller thread; a blocking
+        // transfer run that owns the lock can delay it until the run ends,
+        // which is acceptable for the one-shot menu grading but is why the
+        // mutating calls must stay on the executor.
+        let probe = self.capabilities.media.as_ref()?;
+        let resolved = self
+            .engine
+            .with_path_engine(|paths| paths.resolve_dir_target(target, PathIntent::LocateDirectory))
+            .ok()?;
+        probe.classify(resolved.absolute()).ok()
     }
 
     async fn undo_transaction(

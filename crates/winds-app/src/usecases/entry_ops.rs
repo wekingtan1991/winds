@@ -19,7 +19,7 @@ use std::sync::Mutex;
 
 use winds_core::contract::{DirTarget, EntryId, EntryName};
 use winds_core::diagnostics::MessageKey;
-use winds_core::operations::TransferProgress;
+use winds_core::operations::{MediaKind, TransferProgress};
 use winds_core::undo::{RecordOutcome, StaticStepBudget, Transaction, UndoOperation, UndoScope};
 
 use crate::cancellation::CancelToken;
@@ -146,6 +146,13 @@ impl<P: OperationsPort> EntryOperations<P> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .depth()
+    }
+
+    /// Classifies the medium that backs `target` through the port's host
+    /// probe (WND-137). `None` means the host has no probe, which the menu
+    /// grades like any medium without recycle-bin semantics.
+    pub fn medium_of(&self, target: &DirTarget) -> Option<MediaKind> {
+        self.port.medium_of(target)
     }
 
     /// Deletes one entry under `parent` and records its undo transaction.
