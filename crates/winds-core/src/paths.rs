@@ -238,8 +238,98 @@ impl PathRoot {
     }
 
     fn same_root(&self, other: &Self) -> bool {
-        self.path == other.path && self.kind == other.kind
+        let kind_matches = match (&self.kind, &other.kind) {
+            // UNC server and share names compare case-insensitively like
+            // the rest of the Windows path; only the variant matters here,
+            // the case-insensitive path check below settles the text.
+            (RootKind::Unc { .. }, RootKind::Unc { .. }) => true,
+            (left, right) => left == right,
+        };
+        kind_matches && paths_equal_ci(&self.path, &other.path)
     }
+}
+
+/// Windows path semantics compare case-insensitively; POSIX stays exact.
+/// Comparisons fold to lowercase on Windows and keep the original text in
+/// displays and entry ids untouched.
+#[cfg(windows)]
+fn paths_equal_ci(left: &Path, right: &Path) -> bool {
+    let mut right_parts = right.components();
+    for left_part in left.components() {
+        match right_parts.next() {
+            Some(right_part) => {
+                if !components_match_ci(&left_part, &right_part) {
+                    return false;
+                }
+            }
+            None => return false,
+        }
+    }
+    right_parts.next().is_none()
+}
+
+#[cfg(not(windows))]
+fn paths_equal_ci(left: &Path, right: &Path) -> bool {
+    left == right
+}
+
+/// True when `prefix` matches the leading components of `full` under the
+/// same case rules as [`paths_equal_ci`].
+#[cfg(windows)]
+fn is_case_insensitive_prefix(prefix: &Path, full: &Path) -> bool {
+    let mut prefix_parts = prefix.components();
+    for full_part in full.components() {
+        match prefix_parts.next() {
+            None => return true,
+            Some(prefix_part) => {
+                if !components_match_ci(&prefix_part, &full_part) {
+                    return false;
+                }
+            }
+        }
+    }
+    prefix_parts.next().is_none()
+}
+
+#[cfg(not(windows))]
+fn is_case_insensitive_prefix(prefix: &Path, full: &Path) -> bool {
+    full.starts_with(prefix)
+}
+
+// Only the Windows helpers fold case, so this exists on Windows alone; the
+// non-Windows fallbacks compare paths exactly and never call it.
+#[cfg(windows)]
+fn components_match_ci(left: &Component, right: &Component) -> bool {
+    left.as_os_str().to_string_lossy().to_lowercase()
+        == right.as_os_str().to_string_lossy().to_lowercase()
+}
+
+/// Strips a case-insensitive `base` prefix from `full`, returning the
+/// remaining components. `None` when `base` does not case-insensitively
+/// match the leading components of `full`.
+#[cfg(windows)]
+fn strip_prefix_ci(base: &Path, full: &Path) -> Option<PathBuf> {
+    let mut base_parts = base.components();
+    let mut remainder = PathBuf::new();
+    for full_part in full.components() {
+        match base_parts.next() {
+            None => remainder.push(full_part.as_os_str()),
+            Some(base_part) => {
+                if !components_match_ci(&base_part, &full_part) {
+                    return None;
+                }
+            }
+        }
+    }
+    if base_parts.next().is_some() {
+        return None;
+    }
+    Some(remainder)
+}
+
+#[cfg(not(windows))]
+fn strip_prefix_ci(base: &Path, full: &Path) -> Option<PathBuf> {
+    full.strip_prefix(base).ok().map(Path::to_path_buf)
 }
 
 /// A normalized absolute path together with its registered root and relative path.
@@ -378,7 +468,9 @@ impl PathEngine {
     /// Registers a validated absolute root, returning its logical identifier.
     ///
     /// Registering the same root twice is idempotent and returns the original
-    /// identifier. Drive letters are compared case-insensitively.
+    /// identifier. Paths are compared case-insensitively on Windows, so
+    /// drive-letter and tail-segment variants (including UNC server and
+    /// share names) collapse onto the first registration.
     pub fn register_root(&mut self, absolute: impl Into<PathBuf>) -> Result<RootId, PathsError> {
         let absolute = absolute.into();
         let root = parse_root(&absolute)?;
@@ -559,9 +651,11 @@ impl PathEngine {
 
     /// Resolves address-bar text into a navigable location.
     ///
-    /// Text inside an already registered root anchors at the longest matching
-    /// root; any other absolute path registers its volume root (drive or UNC
-    /// share) as the anchor and resolves relative to it.
+    /// Text inside an already registered root anchors at the longest
+    /// matching root (case-insensitively on Windows); any other absolute
+    /// path registers its volume root (drive or UNC share) as the anchor
+    /// and resolves relative to it. Display text keeps the case the user
+    /// typed; only the anchor carries the registered spelling.
     pub fn resolve_address(
         &mut self,
         input: &str,
@@ -582,17 +676,15 @@ impl PathEngine {
                 (root_id, anchor)
             }
         };
-        let relative = absolute
-            .strip_prefix(&anchor)
-            .map(Path::to_path_buf)
-            .map_err(|_| unknown_root("resolve_address", &absolute))?;
+        let relative = strip_prefix_ci(&anchor, &absolute)
+            .ok_or_else(|| unknown_root("resolve_address", &absolute))?;
         self.location_at(&root_id, &anchor, &relative)
     }
 
     fn match_registered_root(&self, absolute: &Path) -> Option<(&RootId, &Path)> {
         self.roots
             .iter()
-            .filter(|(_, root)| absolute.starts_with(root.path()))
+            .filter(|(_, root)| is_case_insensitive_prefix(root.path(), absolute))
             .max_by_key(|(_, root)| root.path().as_os_str().len())
             .map(|(id, root)| (id, root.path()))
     }
@@ -1106,5 +1198,138 @@ mod tests {
                 .relative(),
             relative
         );
+    }
+
+    /// Flips the case of every ASCII letter so a real directory name gets
+    /// a differently-cased spelling of the same path.
+    #[cfg(windows)]
+    fn flip_case(text: &str) -> String {
+        text.chars()
+            .map(|c| {
+                if c.is_ascii_uppercase() {
+                    c.to_ascii_lowercase()
+                } else if c.is_ascii_lowercase() {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registering_the_same_root_with_different_tail_case_is_idempotent() {
+        let dir = tempfile::tempdir().expect("real temporary directory is available");
+        let name = dir
+            .path()
+            .file_name()
+            .expect("temporary directory has a name")
+            .to_string_lossy()
+            .into_owned();
+        let variant = dir
+            .path()
+            .parent()
+            .expect("parent exists")
+            .join(flip_case(&name));
+        let mut engine = PathEngine::new();
+
+        let first = engine
+            .register_root(dir.path())
+            .expect("real root is valid");
+        let second = engine
+            .register_root(&variant)
+            .expect("case variant is valid");
+
+        assert_eq!(
+            first, second,
+            "case variants collapse onto the first registration"
+        );
+        assert_eq!(engine.roots().len(), 1, "no duplicate root is stored");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_address_with_different_tail_case_hits_the_registered_root() {
+        let dir = tempfile::tempdir().expect("real temporary directory is available");
+        let name = dir
+            .path()
+            .file_name()
+            .expect("temporary directory has a name")
+            .to_string_lossy()
+            .into_owned();
+        let variant = dir
+            .path()
+            .parent()
+            .expect("parent exists")
+            .join(flip_case(&name));
+        let variant_text = variant.to_string_lossy().into_owned();
+        let home = dir
+            .path()
+            .ancestors()
+            .last()
+            .expect("ancestor exists")
+            .to_path_buf();
+        let mut engine = PathEngine::new();
+        engine.register_root(dir.path()).expect("root registers");
+
+        let at_anchor = engine
+            .resolve_address(&variant_text, &home)
+            .expect("address resolves");
+        assert_eq!(
+            at_anchor.segments.len(),
+            1,
+            "the case variant anchors at the registered root, not a volume"
+        );
+        assert_eq!(
+            at_anchor.segments[0].label, name,
+            "the anchor keeps the registered spelling"
+        );
+
+        let below = engine
+            .resolve_address(&format!("{variant_text}\\资料"), &home)
+            .expect("sub address resolves");
+        assert_eq!(below.segments.len(), 2);
+        assert_eq!(
+            below.segments[1].label, "资料",
+            "typed case stays in the label"
+        );
+        assert_eq!(
+            below.segments[1].display,
+            format!("{}\\资料", dir.path().to_string_lossy()),
+            "display joins the registered anchor with the typed tail"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_roots_and_addresses_compare_case_insensitively() {
+        let mut engine = PathEngine::new();
+
+        // Fictitious share names; the real machine never hosts them.
+        let first = engine
+            .register_root(r"\\Server\Share") // secret-scan:allow (fictional)
+            .expect("unc root is valid");
+        let second = engine
+            .register_root(r"\\server\share") // secret-scan:allow (fictional)
+            .expect("case variant is valid");
+        assert_eq!(first, second, "unc variants collapse onto one root");
+        assert_eq!(engine.roots().len(), 1);
+
+        let home = Path::new(r"C:\winds-fixture");
+        let location = engine
+            .resolve_address(r"\\SERVER\Share\资料", home) // secret-scan:allow (fictional)
+            .expect("address resolves");
+        assert_eq!(
+            location.segments.len(),
+            2,
+            "the address anchors at the registered share instead of failing"
+        );
+        assert_eq!(
+            location.segments[0].label,
+            r"\\Server\Share", // secret-scan:allow (fictional)
+            "the anchor keeps the registered share spelling"
+        );
+        assert_eq!(location.segments[1].label, "资料");
     }
 }
