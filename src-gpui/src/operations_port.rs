@@ -203,6 +203,20 @@ impl OperationsPort for EngineOperationsPort {
         if cancel.is_cancelled() {
             return Err(OperationsPortError::CancelledBeforeStart);
         }
+        // The source entries are addressed by parent plus page-row name; the
+        // bridge to path-derived targets runs here, on the caller side, the
+        // same way the rename and delete calls bridge. A source folder that
+        // no longer resolves fails the run with the redacted target error;
+        // an entry that vanished after the copy fails per entry inside the
+        // engine's batch report.
+        let mut sources = Vec::with_capacity(request.sources.len());
+        for source in &request.sources {
+            let target = self
+                .engine
+                .child_entry_target(&source.parent, &source.name)
+                .map_err(|error| OperationsPortError::Core(error.into()))?;
+            sources.push(target);
+        }
         let task_cancel = cancel.clone();
         let mut progress = Some(on_progress);
         let mut decide = Some(decide);
@@ -222,7 +236,7 @@ impl OperationsPort for EngineOperationsPort {
                     is_cancelled: &|| task_cancel.is_cancelled(),
                 };
                 ops.transfer_batch(
-                    &request.sources,
+                    &sources,
                     &request.dest_parent,
                     request.intent,
                     &run,

@@ -20,11 +20,27 @@ use winds_core::undo::{ConflictRename, Transaction, UndoOperation};
 
 use crate::cancellation::CancelToken;
 
+/// One source entry of a batch paste request for
+/// [`OperationsPort::transfer_batch`].
+///
+/// The entry is addressed the way the view layer addresses entries: its
+/// source folder plus the page-row name. Snapshot-issued identifiers cannot
+/// reach the path engine, so the port adapter bridges every source to a
+/// path-derived target before the engine runs (the same bridge the rename
+/// and delete calls use).
+#[derive(Clone, Debug)]
+pub struct BatchTransferSource {
+    /// Logical target of the folder holding the source entry.
+    pub parent: DirTarget,
+    /// Name of the entry inside that folder.
+    pub name: String,
+}
+
 /// One batch paste request for [`OperationsPort::transfer_batch`].
 #[derive(Clone, Debug)]
 pub struct BatchTransferRequest {
-    /// Logical targets of the entries to transfer.
-    pub sources: Vec<DirTarget>,
+    /// Source entries to transfer, in paste order.
+    pub sources: Vec<BatchTransferSource>,
     /// Logical target of the destination folder.
     pub dest_parent: DirTarget,
     /// Whether the paste copies or moves the entries.

@@ -27,6 +27,9 @@ actions!(
         MenuNewFile,
         MenuRefresh,
         MenuUndoEntry,
+        MenuCopyEntry,
+        MenuCutEntry,
+        MenuPasteEntry,
     ]
 );
 
@@ -39,6 +42,13 @@ pub enum MenuCommand {
     RenameEntry,
     /// Delete the selected entry through the medium policy (WND-141).
     DeleteEntry,
+    /// Copy the selected entries into the window clipboard.
+    CopyEntry,
+    /// Cut the selected entries into the window clipboard.
+    CutEntry,
+    /// Paste the clipboard content into the current directory; offered only
+    /// while the clipboard holds content.
+    PasteEntry,
     /// Create a folder in the current directory.
     NewFolder,
     /// Create a file in the current directory.
@@ -56,6 +66,9 @@ impl MenuCommand {
             Self::OpenEntry => "menu.open",
             Self::RenameEntry => "menu.rename",
             Self::DeleteEntry => "menu.delete",
+            Self::CopyEntry => "menu.copy",
+            Self::CutEntry => "menu.cut",
+            Self::PasteEntry => "menu.paste",
             Self::NewFolder => "menu.new_folder",
             Self::NewFile => "menu.new_file",
             Self::Refresh => "menu.refresh",
@@ -69,6 +82,9 @@ impl MenuCommand {
             Self::OpenEntry => "open",
             Self::RenameEntry => "rename",
             Self::DeleteEntry => "delete",
+            Self::CopyEntry => "copy",
+            Self::CutEntry => "cut",
+            Self::PasteEntry => "paste",
             Self::NewFolder => "newFolder",
             Self::NewFile => "newFile",
             Self::Refresh => "refresh",
@@ -81,6 +97,9 @@ impl MenuCommand {
             Self::OpenEntry => Box::new(MenuOpenEntry),
             Self::RenameEntry => Box::new(MenuRenameEntry),
             Self::DeleteEntry => Box::new(MenuDeleteEntry),
+            Self::CopyEntry => Box::new(MenuCopyEntry),
+            Self::CutEntry => Box::new(MenuCutEntry),
+            Self::PasteEntry => Box::new(MenuPasteEntry),
             Self::NewFolder => Box::new(MenuNewFolder),
             Self::NewFile => Box::new(MenuNewFile),
             Self::Refresh => Box::new(MenuRefresh),
@@ -98,27 +117,29 @@ pub struct ContextMenuPlan {
 
 impl ContextMenuPlan {
     /// Menu content for the current selection state: entries act on the
-    /// selection, the empty area acts on the directory.
-    pub fn for_selection(selected: bool) -> Self {
-        if selected {
-            Self {
-                commands: vec![
-                    MenuCommand::OpenEntry,
-                    MenuCommand::RenameEntry,
-                    MenuCommand::DeleteEntry,
-                    MenuCommand::UndoEntry,
-                ],
-            }
+    /// selection, the empty area acts on the directory. Paste appears only
+    /// while the window clipboard holds content (`can_paste`).
+    pub fn for_selection(selected: bool, can_paste: bool) -> Self {
+        let mut commands = if selected {
+            vec![
+                MenuCommand::OpenEntry,
+                MenuCommand::CopyEntry,
+                MenuCommand::CutEntry,
+                MenuCommand::RenameEntry,
+                MenuCommand::DeleteEntry,
+            ]
         } else {
-            Self {
-                commands: vec![
-                    MenuCommand::NewFolder,
-                    MenuCommand::NewFile,
-                    MenuCommand::Refresh,
-                    MenuCommand::UndoEntry,
-                ],
-            }
+            vec![
+                MenuCommand::NewFolder,
+                MenuCommand::NewFile,
+                MenuCommand::Refresh,
+            ]
+        };
+        if can_paste {
+            commands.push(MenuCommand::PasteEntry);
         }
+        commands.push(MenuCommand::UndoEntry);
+        Self { commands }
     }
 
     /// Probe keys of the commands, in menu order.

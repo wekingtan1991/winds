@@ -155,6 +155,12 @@ pub enum CommandIntent {
     PermanentDeleteSelected,
     /// Roll back the newest transaction of the window's undo scope.
     UndoLast,
+    /// Copy the selected entries into the window clipboard.
+    CopySelected,
+    /// Cut the selected entries into the window clipboard.
+    CutSelected,
+    /// Paste the clipboard content into the current directory.
+    Paste,
 }
 
 /// Error returned when constructing an invalid key table.
@@ -256,6 +262,9 @@ pub fn default_bindings() -> Vec<(KeyChord, CommandIntent)> {
             CommandIntent::PermanentDeleteSelected,
         ),
         bind(ctrl, LogicalKey::Char('Z'), CommandIntent::UndoLast),
+        bind(ctrl, LogicalKey::Char('C'), CommandIntent::CopySelected),
+        bind(ctrl, LogicalKey::Char('X'), CommandIntent::CutSelected),
+        bind(ctrl, LogicalKey::Char('V'), CommandIntent::Paste),
     ]
 }
 
@@ -402,6 +411,18 @@ mod tests {
         assert_eq!(
             table.resolve(chord(true, false, false, LogicalKey::Char('Z'))),
             Some(CommandIntent::UndoLast)
+        );
+        assert_eq!(
+            table.resolve(chord(true, false, false, LogicalKey::Char('C'))),
+            Some(CommandIntent::CopySelected)
+        );
+        assert_eq!(
+            table.resolve(chord(true, false, false, LogicalKey::Char('X'))),
+            Some(CommandIntent::CutSelected)
+        );
+        assert_eq!(
+            table.resolve(chord(true, false, false, LogicalKey::Char('V'))),
+            Some(CommandIntent::Paste)
         );
     }
 

@@ -387,8 +387,8 @@ mod tests {
     use super::EntryOperations;
     use crate::cancellation::CancelToken;
     use crate::ports::operations::{
-        BatchTransferRequest, CreateEntryRequest, DeleteOutcome, DeleteRequest,
-        EntryMutationOutcome, OperationsPort, OperationsPortError, UndoRecord,
+        BatchTransferRequest, BatchTransferSource, CreateEntryRequest, DeleteOutcome,
+        DeleteRequest, EntryMutationOutcome, OperationsPort, OperationsPortError, UndoRecord,
     };
     use winds_core::operations::{
         BatchPasteReport, CollisionDecision, ConflictInfo, TransferProgress, TransferredEntry,
@@ -601,6 +601,13 @@ mod tests {
         ))
     }
 
+    fn source(name: &str) -> BatchTransferSource {
+        BatchTransferSource {
+            parent: root_target(),
+            name: name.to_owned(),
+        }
+    }
+
     #[test]
     fn create_folder_forwards_the_name_and_records_the_undo_step() {
         let (stub, names) = stub();
@@ -740,7 +747,7 @@ mod tests {
 
         let record = block_on(ops.paste_batch(
             BatchTransferRequest {
-                sources: vec![root_target(), root_target()],
+                sources: vec![source("一.txt"), source("二.txt")],
                 dest_parent: root_target(),
                 intent: PasteIntent::Move,
                 allow_permanent_overwrite: false,
@@ -776,7 +783,7 @@ mod tests {
 
         let record = block_on(ops.paste_batch(
             BatchTransferRequest {
-                sources: vec![root_target()],
+                sources: vec![source("一.txt")],
                 dest_parent: root_target(),
                 intent: PasteIntent::Move,
                 allow_permanent_overwrite: false,

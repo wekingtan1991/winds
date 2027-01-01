@@ -1,6 +1,7 @@
 //! Page views: the product window root page composing the single-pane skeleton.
 
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -10,17 +11,24 @@ use gpui_kit::{
     MouseDownEvent, Pixels, Point, Render, Subscription, TestSupportExt, UniformListScrollHandle,
     Window, div, point, prelude::*, px,
 };
+use winds_app::cancellation::CancelToken;
 use winds_app::ports::directory::{DirectoryPort, PageObservation};
-use winds_app::ports::operations::{DeleteRecord, OperationsPortError, UndoRecord};
+use winds_app::ports::operations::{
+    BatchTransferRequest, BatchTransferSource, DeleteRecord, OperationsPortError, UndoRecord,
+};
 use winds_app::usecases::directory_navigation::{DirectoryNavigation, PageLoad};
-use winds_app::usecases::entry_ops::{EntryMutation, EntryOperations};
+use winds_app::usecases::entry_ops::{EntryMutation, EntryOperations, PasteRecord};
 use winds_core::contract::{
     EntryId, EntryKind, EntryName, EntryRow, FilterIntent, PageRequest, SnapshotId, SortField,
     SortIntent,
 };
 use winds_core::diagnostics::{MessageKey, UserFacingError};
-use winds_core::operations::{ConflictInfo, ConflictSide, OperationsError};
+use winds_core::operations::{
+    CollisionAnswer, CollisionDecision, ConflictInfo, ConflictSide, OperationsError, PasteIntent,
+    TransferProgress,
+};
 use winds_core::paths::AddressLocation;
+use winds_view_logic::clipboard::{Clipboard, ClipboardEntry, ClipboardIntent};
 use winds_view_logic::history::NavigationHistory;
 use winds_view_logic::keybinding::{CommandIntent, Modifiers as LogicalModifiers};
 use winds_view_logic::navigation::{ScrollFollow, navigation_target, scroll_follow};
@@ -162,12 +170,15 @@ pub(crate) fn conflict_sample(undoable: bool) -> ConflictInfo {
     }
 }
 
-/// The open overwrite-conflict decision dialog (WND-142).
+/// The open overwrite-conflict decision dialog.
 ///
 /// The dialog is owned by the window's dialog layer; the page keeps the
 /// conflict metadata it was opened with, to report the dialog through probe
 /// state and to record the resolution. The dialog never transfers on its
-/// own: the paste wiring (WND-139) consumes the resolution.
+/// own: a paste conflict wiring consumes the resolution. The current paste
+/// run answers conflicts with the keep-both auto-rename policy before any
+/// dialog is raised, so the dialog stays reachable through test control
+/// until that wiring lands.
 struct ConflictState {
     /// The dialog opening this state belongs to.
     dialog_id: DialogId,
@@ -297,6 +308,22 @@ pub struct ProductPage<P: DirectoryPort> {
     /// Redacted message key of the last failed delete or undo step, shown
     /// in the status bar until the next operation starts.
     op_error: Option<MessageKey>,
+    /// Window-local clipboard logical state: the copied or cut entries,
+    /// their source directory and the cut intent.
+    clipboard: Clipboard,
+    /// Whether a paste run is still awaiting its outcome; set synchronously
+    /// so repeated paste commands and the other file operations are ignored
+    /// while one is in flight.
+    paste_busy: bool,
+    /// Paste outcome staged for the next frame's window context.
+    staged_paste: Option<Result<PasteRecord, OperationsPortError>>,
+    /// Cooperative cancellation of the running paste; navigation cancels it.
+    paste_cancel: Option<CancelToken>,
+    /// Latest progress snapshot the running paste reported, shared with the
+    /// background callback for the probe state.
+    paste_progress: Arc<Mutex<Option<TransferProgress>>>,
+    /// Probe key of the last paste run's outcome.
+    last_paste: Option<&'static str>,
 }
 
 impl<P: DirectoryPort + 'static> ProductPage<P> {
@@ -390,12 +417,38 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             staged_undo: None,
             last_undo: None,
             op_error: None,
+            clipboard: Clipboard::new(),
+            paste_busy: false,
+            staged_paste: None,
+            paste_cancel: None,
+            paste_progress: Arc::new(Mutex::new(None)),
+            last_paste: None,
         }
     }
 
     /// Stamps navigations and page fills into `recorder` from now on.
     pub fn record_experience(&mut self, recorder: Rc<ExperienceRecorder>) {
         self.experience = Some(recorder);
+    }
+
+    /// Latest progress snapshot the running paste reported, or `null` before
+    /// the first snapshot and after a new run replaced the shared cell.
+    fn paste_progress_snapshot(&self) -> serde_json::Value {
+        let progress = self
+            .paste_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        progress
+            .as_ref()
+            .map(|snapshot| {
+                serde_json::json!({
+                    "entriesTotal": snapshot.entries_total,
+                    "entriesDone": snapshot.entries_done,
+                    "bytesTotal": snapshot.bytes_total,
+                    "bytesDone": snapshot.bytes_done,
+                })
+            })
+            .unwrap_or(serde_json::Value::Null)
     }
 
     /// Returns the displayed page texts as probe state assertions see them.
@@ -527,6 +580,16 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 "pending": self.pending_delete.len(),
                 "busy": self.delete_busy,
             },
+            "clipboard": {
+                "count": self.clipboard.entries().len(),
+                "cut": self.clipboard.intent() == Some(ClipboardIntent::Cut),
+                "canPaste": self.clipboard.can_paste(),
+            },
+            "paste": {
+                "last": self.last_paste,
+                "busy": self.paste_busy,
+                "progress": self.paste_progress_snapshot(),
+            },
             "undo": {
                 "last": self.last_undo,
                 "depth": self.ops.undo_depth(),
@@ -560,6 +623,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             && self.staged_delete.is_none()
             && !self.undo_busy
             && self.staged_undo.is_none()
+            && !self.paste_busy
+            && self.staged_paste.is_none()
     }
 
     /// Snapshot of the loaded page window used by host tests.
@@ -908,6 +973,18 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             }
             Some(CommandIntent::UndoLast) => {
                 self.begin_undo(window, cx);
+                cx.stop_propagation();
+            }
+            Some(CommandIntent::CopySelected) => {
+                self.begin_copy();
+                cx.stop_propagation();
+            }
+            Some(CommandIntent::CutSelected) => {
+                self.begin_cut();
+                cx.stop_propagation();
+            }
+            Some(CommandIntent::Paste) => {
+                self.begin_paste(window, cx);
                 cx.stop_propagation();
             }
             Some(intent) if is_navigation_intent(intent) => {
@@ -1312,9 +1389,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         }
     }
 
-    /// The context menu plan for the current selection state.
+    /// The context menu plan for the current selection state; paste is
+    /// offered only while the window clipboard holds content.
     fn context_menu_plan(&self) -> ContextMenuPlan {
-        ContextMenuPlan::for_selection(!self.visible_selected_rows().is_empty())
+        ContextMenuPlan::for_selection(
+            !self.visible_selected_rows().is_empty(),
+            self.clipboard.can_paste(),
+        )
     }
 
     /// Opens the context menu anchored at `position` and installs the
@@ -1389,6 +1470,9 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             MenuCommand::NewFile => self.begin_create(EditOrigin::NewFile, window, cx),
             MenuCommand::DeleteEntry => self.begin_delete(window, cx),
             MenuCommand::UndoEntry => self.begin_undo(window, cx),
+            MenuCommand::CopyEntry => self.begin_copy(),
+            MenuCommand::CutEntry => self.begin_cut(),
+            MenuCommand::PasteEntry => self.begin_paste(window, cx),
             MenuCommand::Refresh => {}
         }
         cx.notify();
@@ -1419,7 +1503,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// raises the strong confirm here. No entry is deleted without that
     /// confirmation when its medium has no recycle bin.
     fn begin_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.delete_busy || self.undo_busy || self.confirm.is_some() || self.conflict.is_some() {
+        if self.delete_busy
+            || self.undo_busy
+            || self.paste_busy
+            || self.confirm.is_some()
+            || self.conflict.is_some()
+        {
             return;
         }
         let targets = self.selected_delete_targets();
@@ -1436,7 +1525,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// to the permanent-delete run; a deny — cancel button, Escape or the
     /// close button — leaves everything untouched.
     fn begin_permanent_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.is_some() || self.conflict.is_some() || self.delete_busy || self.undo_busy {
+        if self.confirm.is_some()
+            || self.conflict.is_some()
+            || self.delete_busy
+            || self.undo_busy
+            || self.paste_busy
+        {
             return;
         }
         let targets = self.selected_delete_targets();
@@ -1655,8 +1749,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     ///
     /// A dialog that is already open (strong confirm or conflict) keeps the
     /// page from stacking a second one; the caller re-asks on its next
-    /// conflict. The dialog only decides: the paste wiring consumes the
-    /// resolution through the recorded probe state and its own callback.
+    /// conflict. The dialog only decides: a paste conflict wiring consumes
+    /// the resolution through the recorded probe state and its own callback.
     pub(crate) fn open_conflict_dialog(
         &mut self,
         info: &ConflictInfo,
@@ -1719,7 +1813,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// Marks the conflict dialog closed: the state clears and focus returns
     /// to the page. A close path that never resolved (close icon, backdrop)
     /// records the same safe cancel as the cancel button, so no opening
-    /// leaves a stale resolution behind for the paste wiring to consume.
+    /// leaves a stale resolution behind for a paste conflict wiring to
+    /// consume.
     fn finish_conflict(
         &mut self,
         dialog_id: DialogId,
@@ -1756,7 +1851,12 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         // While the strong confirm is open an undo must not race the pending
         // decision: a rollback under an open gate could resurrect an entry
         // the confirm is about to purge permanently.
-        if self.undo_busy || self.delete_busy || self.confirm.is_some() || self.conflict.is_some() {
+        if self.undo_busy
+            || self.delete_busy
+            || self.paste_busy
+            || self.confirm.is_some()
+            || self.conflict.is_some()
+        {
             return;
         }
         self.op_error = None;
@@ -1805,15 +1905,172 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         cx.notify();
     }
 
+    /// Collects the selected entries of the loaded page window as clipboard
+    /// entries: their snapshot identifiers plus the page-row names that
+    /// bridge to the path engine. No path string is stored.
+    fn selected_clipboard_entries(&self) -> Vec<ClipboardEntry> {
+        self.window
+            .rows()
+            .iter()
+            .filter_map(|row| match row {
+                EntryRow::Data(entry) if self.selection.is_selected(&entry.id) => {
+                    Some(ClipboardEntry {
+                        entry_id: entry.id.clone(),
+                        name: entry.name.clone(),
+                    })
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Copies the selected entries into the window clipboard.
+    fn begin_copy(&mut self) {
+        let entries = self.selected_clipboard_entries();
+        self.clipboard.copy(self.location.target().clone(), entries);
+    }
+
+    /// Cuts the selected entries into the window clipboard; the cut intent
+    /// survives navigation and clears only on a successful paste.
+    fn begin_cut(&mut self) {
+        let entries = self.selected_clipboard_entries();
+        self.clipboard.cut(self.location.target().clone(), entries);
+    }
+
+    /// Pastes the clipboard content into the current directory through the
+    /// transfer port.
+    ///
+    /// The cut intent chooses move over copy; a move within one volume is a
+    /// rename and a cross-volume move degrades to copy plus delete in
+    /// `winds-core` (ADR-0004). Destination-name conflicts take the
+    /// keep-both auto-rename policy, so the run never replaces an occupant
+    /// and never needs the overwrite confirmation. Cancellation and
+    /// progress reach the page through the shared cancel token and the
+    /// progress snapshot; the outcome lands in
+    /// [`Self::consume_staged_paste`] on a later frame.
+    fn begin_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste_busy
+            || self.delete_busy
+            || self.undo_busy
+            || self.confirm.is_some()
+            || self.conflict.is_some()
+        {
+            return;
+        }
+        if !self.clipboard.can_paste() {
+            return;
+        }
+        let source = match self.clipboard.source() {
+            Some(source) => source.clone(),
+            None => return,
+        };
+        let intent = match self.clipboard.intent() {
+            Some(ClipboardIntent::Cut) => PasteIntent::Move,
+            _ => PasteIntent::Copy,
+        };
+        let request = BatchTransferRequest {
+            sources: self
+                .clipboard
+                .entries()
+                .iter()
+                .map(|entry| BatchTransferSource {
+                    parent: source.clone(),
+                    name: entry.name.as_str().to_owned(),
+                })
+                .collect(),
+            dest_parent: self.location.target().clone(),
+            intent,
+            allow_permanent_overwrite: false,
+        };
+        let cancel = CancelToken::new();
+        self.paste_cancel = Some(cancel.clone());
+        let progress = Arc::new(Mutex::new(None));
+        self.paste_progress = Arc::clone(&progress);
+        self.op_error = None;
+        self.paste_busy = true;
+        let ops = Rc::clone(&self.ops);
+        let epoch = self.epoch;
+        cx.spawn(async move |this, cx| {
+            let outcome = ops
+                .paste_batch(
+                    request,
+                    cancel,
+                    move |snapshot: TransferProgress| {
+                        *progress
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot);
+                    },
+                    // Destination-name conflicts keep both entries: the pasted
+                    // entry takes the smallest free suffix and the run never
+                    // destroys data it was not asked to destroy.
+                    |_info: &winds_app::usecases::entry_ops::ConflictInfo| CollisionDecision {
+                        action: CollisionAnswer::KeepBoth,
+                        apply_to_remaining: true,
+                    },
+                )
+                .await;
+            let _ = this.update(cx, |page, cx| {
+                // A navigation while the run was in flight owns the page
+                // now; its state was already reset and the outcome is stale.
+                if page.epoch == epoch {
+                    page.staged_paste = Some(outcome);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        window.refresh();
+    }
+
+    /// Applies the staged paste outcome: a fully successful cut clears the
+    /// clipboard, a cancelled or failed run keeps it so the move can be
+    /// retried; any run that touched the filesystem reloads the page.
+    fn consume_staged_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(result) = self.staged_paste.take() else {
+            return;
+        };
+        self.paste_busy = false;
+        self.paste_cancel = None;
+        match result {
+            Ok(record) => {
+                let failures = !record.failures.is_empty()
+                    || !record.skipped.is_empty()
+                    || record.cancelled_unprocessed > 0;
+                self.last_paste = Some(if failures { "partial" } else { "done" });
+                if let Some(failure) = record.failures.first() {
+                    self.op_error = Some(failure.1);
+                }
+                self.clipboard.paste_finished(!failures);
+                self.reload_current_page(window, cx);
+            }
+            Err(error) => {
+                let cancelled = matches!(
+                    error,
+                    OperationsPortError::CancelledBeforeStart
+                        | OperationsPortError::Core(OperationsError::Cancelled { .. })
+                );
+                self.last_paste = Some(if cancelled { "cancelled" } else { "failed" });
+                self.op_error = Some(error.message_key());
+            }
+        }
+        cx.notify();
+    }
+
     /// Drops every async-operation state when the page moves to another
-    /// epoch: staged delete and undo outcomes, in-flight flags and the
-    /// pending deletion behind a confirm that no longer applies.
+    /// epoch: staged delete, undo and paste outcomes, in-flight flags, the
+    /// pending deletion behind a confirm that no longer applies, and the
+    /// running paste whose transfer stops at its next cancellation point.
     fn reset_async_op_state(&mut self) {
         self.pending_delete = Vec::new();
         self.delete_busy = false;
         self.staged_delete = None;
         self.undo_busy = false;
         self.staged_undo = None;
+        if let Some(cancel) = self.paste_cancel.take() {
+            cancel.cancel();
+        }
+        self.paste_busy = false;
+        self.staged_paste = None;
         self.op_error = None;
     }
 
@@ -2001,6 +2258,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         if self.staged_undo.is_some() {
             cx.defer_in(window, |this, window, cx| {
                 this.consume_staged_undo(window, cx);
+            });
+        }
+        if self.staged_paste.is_some() {
+            cx.defer_in(window, |this, window, cx| {
+                this.consume_staged_paste(window, cx);
             });
         }
         // The post-create reload must have filled the rows before its entry
@@ -2221,6 +2483,15 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             .on_action(cx.listener(|this, _: &menus::MenuUndoEntry, window, cx| {
                 this.on_menu_command(MenuCommand::UndoEntry, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &menus::MenuCopyEntry, window, cx| {
+                this.on_menu_command(MenuCommand::CopyEntry, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::MenuCutEntry, window, cx| {
+                this.on_menu_command(MenuCommand::CutEntry, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::MenuPasteEntry, window, cx| {
+                this.on_menu_command(MenuCommand::PasteEntry, window, cx);
+            }))
             .child(address)
             .child(regions::render_list_region(
                 &self.palette,
@@ -2249,3 +2520,5 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
 mod delete_undo_tests;
 #[cfg(test)]
 mod inline_edit_tests;
+#[cfg(test)]
+mod paste_tests;
