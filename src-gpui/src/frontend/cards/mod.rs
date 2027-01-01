@@ -672,8 +672,10 @@ fn card_alpha(card: &OperationCard, now: Instant, reduce_motion: bool) -> f32 {
 }
 
 /// Renders the whole overlay: the stacked visible cards plus the fold bar
-/// when cards hide behind it. `None` when the group is empty or the
-/// status bar collapsed it.
+/// when cards hide behind it. `bottom` is the clearance from the window
+/// bottom edge; callers add the status bar height so the stack never
+/// covers the bar. `None` when the group is empty or the status bar
+/// collapsed it.
 #[allow(clippy::too_many_arguments)]
 pub fn render_card_group(
     palette: &Palette,
@@ -684,6 +686,7 @@ pub fn render_card_group(
     focuses: &CardFocusMap,
     now: Instant,
     reduce_motion: bool,
+    bottom: f32,
     on_cancel: CardHandler,
     on_undo: CardHandler,
     on_close: CardHandler,
@@ -696,7 +699,7 @@ pub fn render_card_group(
     let mut stack = div()
         .absolute()
         .right(px(CARD_MARGIN))
-        .bottom(px(CARD_MARGIN))
+        .bottom(px(bottom))
         .w(px(CARD_W))
         .flex()
         .flex_col()

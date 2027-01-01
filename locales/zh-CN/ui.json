@@ -110,5 +110,6 @@
   "progress.cancelling": "正在取消…",
   "progress.preparing": "正在准备…",
   "progress.fold_overflow": "还有 {folded} 个任务，{running} 项进行中",
+  "progress.expand": "展开操作卡组",
   "summary.ops_in_progress": "{count} 项操作进行中"
 }

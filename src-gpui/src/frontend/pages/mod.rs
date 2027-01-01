@@ -516,18 +516,23 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     }
 
     /// The status-bar "N operations in progress" button, present while a
-    /// transfer runs; folding or re-expanding the card group keeps the
+    /// transfer runs and while the card group stays collapsed so a fold
+    /// always keeps a re-expand entry; folding or re-expanding keeps the
     /// task state, only the visual container hides. The button is
     /// keyboard-focusable and does not steal focus from the page.
     fn render_ops_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let running = self.cards.running_count();
-        if running == 0 {
+        if running == 0 && !self.cards.collapsed() {
             return None;
         }
-        let label = self.catalogs.resolve(
-            "summary.ops_in_progress",
-            &[("count", &running.to_string())],
-        );
+        let label = if running > 0 {
+            self.catalogs.resolve(
+                "summary.ops_in_progress",
+                &[("count", &running.to_string())],
+            )
+        } else {
+            self.catalogs.resolve("progress.expand", &[])
+        };
         Some(
             div()
                 .id("ops-progress-button")
@@ -581,8 +586,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     .is_some_and(|handle| handle.contains_focused(window, cx))
             })
             .collect();
-        for id in focused_ids {
-            self.cards.set_focused(id, true, now);
+        for id in self.cards.succeeded_ids() {
+            self.cards.set_focused(id, focused_ids.contains(&id), now);
         }
         self.cards.tick(now, reduce_motion);
         let alive: Vec<u64> = self.cards.card_ids();
@@ -612,9 +617,18 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     }
 
     /// The undo action on a success card runs the same rollback as the
-    /// menu command; the card leaves the screen either way.
+    /// menu command; the card only leaves the screen once the rollback
+    /// can actually start, so a busy or gated undo keeps it visible.
     fn on_card_undo(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.undo_busy {
+        // The same gate as begin_undo: while a paste, a delete, another
+        // undo or an open decision dialog owns the operations, discarding
+        // the card would silently drop the user's undo request.
+        if self.undo_busy
+            || self.delete_busy
+            || self.paste_busy
+            || self.confirm.is_some()
+            || self.conflict.is_some()
+        {
             return;
         }
         self.cards.remove(id);
@@ -3007,6 +3021,7 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             &self.card_focuses,
             std::time::Instant::now(),
             cx.reduce_motion(),
+            self.palette.status_h + cards::CARD_MARGIN,
             on_card_cancel,
             on_card_undo,
             on_card_close,

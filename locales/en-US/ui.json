@@ -110,5 +110,6 @@
   "progress.cancelling": "Cancelling…",
   "progress.preparing": "Preparing…",
   "progress.fold_overflow": "{folded} more tasks, {running} running",
+  "progress.expand": "Expand operation cards",
   "summary.ops_in_progress": "{count} operations in progress"
 }
