@@ -156,7 +156,7 @@ pub struct HeaderSortState {
     pub intent: Option<SortIntent>,
 }
 
-fn with_ui_font(mut element: Div, fonts: &Fonts) -> Div {
+pub(crate) fn with_ui_font(mut element: Div, fonts: &Fonts) -> Div {
     if let Some(ui) = fonts.ui.clone() {
         element = element.font_family(ui);
     }
@@ -390,8 +390,15 @@ pub fn render_list_message(
         .into_any_element()
 }
 
-/// Renders the status bar: a surface-1 strip with the localized item count.
-pub fn render_status_bar(palette: &Palette, fonts: &Fonts, text: &str) -> AnyElement {
+/// Renders the status bar: a surface-1 strip with the localized item count
+/// and an optional trailing slot — the operations-in-progress button the
+/// card group contributes while a transfer runs.
+pub fn render_status_bar(
+    palette: &Palette,
+    fonts: &Fonts,
+    text: &str,
+    ops_slot: Option<AnyElement>,
+) -> AnyElement {
     let region = with_ui_font(
         div()
             .h(px(palette.status_h))
@@ -417,7 +424,9 @@ pub fn render_status_bar(palette: &Palette, fonts: &Fonts, text: &str) -> AnyEle
             .items_center()
             .whitespace_nowrap()
             .child(text.to_owned()),
-    );
+    )
+    .child(div().flex_1().min_w(px(0.0)))
+    .children(ops_slot);
     region.into_any_element()
 }
 

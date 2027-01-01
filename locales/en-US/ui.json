@@ -100,5 +100,16 @@
   "error.dialog.cancelled": "Dialog cancelled",
   "error.update.failed": "Update operation failed",
   "error.settings.load_failed": "Failed to load settings",
-  "error.settings.save_failed": "Failed to save settings"
+  "error.settings.save_failed": "Failed to save settings",
+  "action.undo": "Undo",
+  "progress.copy_running": "Copying {count} items",
+  "progress.move_running": "Moving {count} items",
+  "progress.copy_done": "Copied {count} items",
+  "progress.move_done": "Moved {count} items",
+  "progress.delete_done": "Deleted {count} items",
+  "progress.cancelling": "Cancelling…",
+  "progress.preparing": "Preparing…",
+  "progress.fold_overflow": "{folded} more tasks, {running} running",
+  "progress.expand": "Expand operation cards",
+  "summary.ops_in_progress": "{count} operations in progress"
 }

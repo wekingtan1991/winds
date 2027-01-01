@@ -1,5 +1,6 @@
-//! View-layer modules: theme, locale catalogs, regions, tables, pages, dialogs, menus and test control.
+//! View-layer modules: theme, locale catalogs, regions, tables, cards, pages, dialogs, menus and test control.
 
+pub mod cards;
 pub mod dialogs;
 pub mod i18n;
 pub mod keys;
