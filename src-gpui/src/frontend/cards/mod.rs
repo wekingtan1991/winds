@@ -454,9 +454,7 @@ impl CardGroup {
                     if paused_since.is_none() {
                         *paused_since = Some(now);
                     }
-                } else if !hovering
-                    && let Some(paused_at) = paused_since.take()
-                {
+                } else if !hovering && let Some(paused_at) = paused_since.take() {
                     *expires_at += now.saturating_duration_since(paused_at);
                 }
             }
