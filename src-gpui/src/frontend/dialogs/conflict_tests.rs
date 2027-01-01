@@ -4,13 +4,21 @@
 //! the resolution, Escape, the backdrop and the close button are the same
 //! safe cancel, and the modal keeps background keys and Tab inside.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
-use gpui_kit::{AppContext, TestAppContext};
+use gpui_kit::{AppContext, Role, TestAppContext};
 
 use super::super::pages::conflict_sample;
 use super::super::test_control::execute_action;
 use super::super::test_control::input::{TestAction, TestButton};
+use super::super::theme::{Fonts, load_palette};
 use super::confirm_tests::{Fixture, setup};
+use super::conflict::{
+    ConflictChoice, ConflictDialogModel, ResolutionHandler, open_conflict_dialog,
+};
 
 /// Opens the conflict dialog on the fixed sample conflict.
 fn open(cx: &mut TestAppContext, fixture: &Fixture, undoable: bool, batch: bool) {
@@ -132,6 +140,18 @@ fn the_apply_to_all_box_travels_with_the_resolution(cx: &mut TestAppContext) {
     // The checkbox is addressed by its label: the component owns its id.
     cx.update_window(fixture.window.into(), |_, window, cx| {
         window.render_frame(cx);
+        let checkbox = |window: &gpui_kit::Window| {
+            window
+                .find_all_by_role(Role::CheckBox)
+                .into_iter()
+                .find(|element| element.label() == Some("对后续所有冲突执行相同操作"))
+                .expect("the apply-to-all checkbox is rendered")
+        };
+        assert_eq!(
+            checkbox(window).checked(),
+            Some(false),
+            "the controlled box starts unchecked"
+        );
         let center = window
             .find_by_label("对后续所有冲突执行相同操作")
             .bounds()
@@ -145,12 +165,61 @@ fn the_apply_to_all_box_travels_with_the_resolution(cx: &mut TestAppContext) {
         };
         execute_action(window, cx, &action).expect("the checkbox toggles");
         window.render_frame(cx);
+        assert_eq!(
+            checkbox(window).checked(),
+            Some(true),
+            "the controlled box visibly reflects the click"
+        );
     })
     .unwrap();
     fixture.click_center(cx, "conflict-replace");
     fixture.settle(cx);
 
     assert_eq!(conflict_state(cx, &fixture)["lastDecision"], "replace+all");
+}
+
+#[gpui_kit::test]
+fn escape_fires_close_once_with_the_opening_id(cx: &mut TestAppContext) {
+    let fixture = setup(cx, &["a.txt"]);
+    let palette = load_palette().expect("palette");
+    let fonts = Fonts {
+        ui: None,
+        mono: None,
+    };
+    let resolutions = Rc::new(Cell::new(0usize));
+    let closed_ids = Rc::new(RefCell::new(Vec::new()));
+    let opened_id = Rc::new(Cell::new(None::<DialogId>));
+
+    cx.update_window(fixture.window.into(), |_, window, cx| {
+        let model = ConflictDialogModel::new(&conflict_sample(true), false, |key| key.to_owned());
+        let on_resolve = Rc::clone(&resolutions);
+        let on_closed = Rc::clone(&closed_ids);
+        let on_resolve: ResolutionHandler = Rc::new(move |resolution, _| {
+            assert_eq!(resolution.choice, ConflictChoice::Cancel);
+            on_resolve.set(on_resolve.get() + 1);
+        });
+        let id = open_conflict_dialog(
+            model,
+            palette,
+            fonts,
+            on_resolve,
+            Rc::new(move |id, _, _| on_closed.borrow_mut().push(id)),
+            window,
+            cx,
+        );
+        opened_id.set(Some(id));
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    fixture.press(cx, "escape");
+    fixture.settle(cx);
+    assert_eq!(resolutions.get(), 1, "escape resolves cancel exactly once");
+    assert_eq!(
+        closed_ids.borrow().as_slice(),
+        &[opened_id.get().expect("opened id")],
+        "escape dispatches one close bound to this opening"
+    );
 }
 
 #[gpui_kit::test]

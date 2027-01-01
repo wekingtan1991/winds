@@ -262,8 +262,11 @@ impl ConflictDialogModel {
 /// Called once with the resolution, before the dialog closes.
 pub type ResolutionHandler = Rc<dyn Fn(ConflictResolution, &mut App)>;
 
-/// Called when the dialog leaves the screen, on every close path.
-pub type ClosedHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Called once when the dialog leaves the screen, carrying the opening's id.
+pub type ClosedHandler = Rc<dyn Fn(DialogId, &mut Window, &mut App)>;
+
+/// Resolves one decision and notifies the dialog's close path.
+type DecisionCloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Opens the overwrite-conflict dialog on the window's dialog layer.
 ///
@@ -286,6 +289,24 @@ pub fn open_conflict_dialog(
     let undoable = *undoable;
     let initial_focus = Rc::new(Cell::new(true));
     let apply_all = Rc::new(Cell::new(false));
+    // Escape and backdrop dismissal dispatch `on_cancel` and then `on_close`,
+    // so the close notification is deduplicated per opening and carries that
+    // opening's id to keep a stale close from clearing a newer dialog.
+    let closed_once = Rc::new(Cell::new(false));
+    let dialog_id = Rc::new(Cell::new(None::<DialogId>));
+    let emit_closed = {
+        let on_closed = Rc::clone(&on_closed);
+        let closed_once = Rc::clone(&closed_once);
+        let dialog_id = Rc::clone(&dialog_id);
+        Rc::new(move |window: &mut Window, cx: &mut App| {
+            if !closed_once.replace(true) {
+                let id = dialog_id
+                    .get()
+                    .expect("dialog id is set before any close callback runs");
+                on_closed(id, window, cx);
+            }
+        })
+    };
     let replace_focus = cx.focus_handle();
     let cancel_focus = cx.focus_handle();
     let title = SharedString::from(texts.title.clone());
@@ -294,7 +315,7 @@ pub fn open_conflict_dialog(
     let skip_label = SharedString::from(texts.skip.clone());
     let keep_both_label = SharedString::from(texts.keep_both.clone());
     let replace_label = SharedString::from(texts.replace.clone());
-    window.open_dialog(cx, move |dialog, window, cx| {
+    let id = window.open_dialog(cx, move |dialog, window, cx| {
         // Focus lands exactly once on the first builder run: later runs are
         // layer rebuilds and must not pull focus away from the user.
         if initial_focus.replace(false) {
@@ -307,9 +328,9 @@ pub fn open_conflict_dialog(
         // Every decision button resolves once and reports the closed dialog
         // before the caller closes the dialog; the apply-to-all state
         // travels with the resolution.
-        let decide = |choice: ConflictChoice| -> ClosedHandler {
+        let decide = |choice: ConflictChoice| -> DecisionCloseHandler {
             let resolve = Rc::clone(&on_resolve);
-            let closed = Rc::clone(&on_closed);
+            let closed = Rc::clone(&emit_closed);
             let apply_all = Rc::clone(&apply_all);
             Rc::new(move |window: &mut Window, cx: &mut App| {
                 resolve(
@@ -322,7 +343,7 @@ pub fn open_conflict_dialog(
                 closed(window, cx);
             })
         };
-        let closed = Rc::clone(&on_closed);
+        let closed = Rc::clone(&emit_closed);
         let escape = decide(ConflictChoice::Cancel);
         dialog
             .title(title.clone())
@@ -332,7 +353,9 @@ pub fn open_conflict_dialog(
             // Enter never closes the dialog on its own: a decision needs an
             // explicit button so nothing is replaced by a stray key.
             .on_ok(|_, _, _| false)
-            // Escape is the same safe cancel as the cancel button.
+            // Escape is the same safe cancel as the cancel button. The library
+            // also invokes `on_close` on this path; `emit_closed` collapses
+            // the two into one notification.
             .on_cancel(move |_, window, cx| {
                 escape(window, cx);
                 true
@@ -399,7 +422,9 @@ pub fn open_conflict_dialog(
                 &palette,
                 &fonts,
             ))
-    })
+    });
+    dialog_id.set(Some(id));
+    id
 }
 
 /// The dialog body: the two comparison cards, the apply-to-all checkbox and
@@ -453,7 +478,12 @@ fn conflict_body(
                 .checked(apply_all.get())
                 .on_click({
                     let apply_all = Rc::clone(&apply_all);
-                    move |checked, _, _| apply_all.set(*checked)
+                    move |checked, window, _| {
+                        // The checkbox is controlled: the owner writes the
+                        // requested value and refreshes so the glyph follows.
+                        apply_all.set(*checked);
+                        window.refresh();
+                    }
                 }),
         );
     if *batch && let Some(hint) = &texts.cancel_hint {

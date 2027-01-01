@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, ShowContextMenu};
 use gpui_kit::{
@@ -168,6 +169,8 @@ pub(crate) fn conflict_sample(undoable: bool) -> ConflictInfo {
 /// state and to record the resolution. The dialog never transfers on its
 /// own: the paste wiring (WND-139) consumes the resolution.
 struct ConflictState {
+    /// The dialog opening this state belongs to.
+    dialog_id: DialogId,
     /// The conflict the dialog was opened with.
     info: ConflictInfo,
     /// Whether the conflict belongs to a batch paste.
@@ -1668,7 +1671,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let page = cx.entity().downgrade();
         let resolution_page = page.clone();
         let closed_page = page.clone();
-        dialogs::conflict::open_conflict_dialog(
+        let dialog_id = dialogs::conflict::open_conflict_dialog(
             model,
             self.palette.clone(),
             self.fonts.clone(),
@@ -1679,16 +1682,19 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     page.record_conflict_resolution(resolution, cx)
                 });
             }),
-            Rc::new(move |window: &mut gpui::Window, cx: &mut gpui::App| {
-                let page = closed_page.clone();
-                window.defer(cx, move |window, cx| {
-                    let _ = page.update(cx, |page, cx| page.finish_conflict(window, cx));
-                });
-            }),
+            Rc::new(
+                move |id: DialogId, window: &mut gpui::Window, cx: &mut gpui::App| {
+                    let page = closed_page.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = page.update(cx, |page, cx| page.finish_conflict(id, window, cx));
+                    });
+                },
+            ),
             window,
             cx,
         );
         self.conflict = Some(ConflictState {
+            dialog_id,
             info: info.clone(),
             batch,
             resolution: None,
@@ -1714,8 +1720,20 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// to the page. A close path that never resolved (close icon, backdrop)
     /// records the same safe cancel as the cancel button, so no opening
     /// leaves a stale resolution behind for the paste wiring to consume.
-    fn finish_conflict(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(state) = self.conflict.take() {
+    fn finish_conflict(
+        &mut self,
+        dialog_id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A deferred close from an earlier opening must not clear the state
+        // of a newer conflict dialog.
+        if self
+            .conflict
+            .as_ref()
+            .is_some_and(|state| state.dialog_id == dialog_id)
+            && let Some(state) = self.conflict.take()
+        {
             if state.resolution.is_none() {
                 self.last_conflict = Some(
                     ConflictResolution {
