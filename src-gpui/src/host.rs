@@ -450,6 +450,25 @@ fn run_window(runtime: WindowRuntime) -> i32 {
                     settle_frame(any_window, cx).await;
                     continue;
                 }
+                if let TestAction::OpenConflict { undoable, batch } = action {
+                    // The conflict dialog needs the page entity, so the host
+                    // opens the fixed sample conflict itself; the dialog only
+                    // decides and no entry is transferred.
+                    let opened = any_window.update(cx, |_, window, app| {
+                        let sample = crate::frontend::pages::conflict_sample(*undoable);
+                        page.update(app, |page, cx| {
+                            page.open_conflict_dialog(&sample, *batch, window, cx)
+                        });
+                    });
+                    if opened.is_err() {
+                        eprintln!("winds: the window closed before the conflict dialog opened");
+                        failure_code.set(EXIT_INVALID);
+                        cx.update(|app| app.quit());
+                        return;
+                    }
+                    settle_frame(any_window, cx).await;
+                    continue;
+                }
                 match any_window.update(cx, |_, window, app| execute_action(window, app, action)) {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {

@@ -1,0 +1,104 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "behavior",
+      "id": "conflict-dialog-opens-undoable",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "open-conflict",
+          "undoable": true
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "conflict": {
+            "open": true,
+            "name": "报告.txt",
+            "undoable": true,
+            "batch": false,
+            "targetBadges": [],
+            "incomingBadges": ["newer", "larger"],
+            "replaceLabel": "替换目标项目",
+            "cancelLabel": "取消",
+            "decision": null,
+            "lastDecision": null
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "conflict-dialog-permanent-batch-labels",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "open-conflict",
+          "undoable": false,
+          "batch": true
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "conflict": {
+            "open": true,
+            "name": "报告.txt",
+            "undoable": false,
+            "batch": true,
+            "replaceLabel": "永久覆盖",
+            "cancelLabel": "取消后续任务",
+            "decision": null,
+            "lastDecision": null
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "conflict-dialog-escape-cancels",
+      "actions": [
+        {
+          "action": "wait-loaded",
+          "maxMs": 20000
+        },
+        {
+          "action": "open-conflict",
+          "undoable": true,
+          "batch": true
+        },
+        {
+          "action": "key",
+          "key": "escape"
+        }
+      ],
+      "expect": {
+        "window": {
+          "active": false,
+          "visible": true
+        },
+        "page": {
+          "conflict": {
+            "open": false,
+            "decision": null,
+            "lastDecision": "cancel"
+          }
+        }
+      }
+    }
+  ]
+}

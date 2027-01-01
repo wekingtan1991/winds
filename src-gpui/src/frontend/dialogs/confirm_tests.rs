@@ -32,10 +32,10 @@ use super::super::test_control::execute_action;
 use super::super::test_control::input::{TestAction, TestButton};
 use super::super::theme::{Fonts, load_palette};
 
-struct Fixture {
-    root: PathBuf,
-    window: WindowHandle<Root>,
-    view: Entity<ProductPage<EngineDirectoryPort>>,
+pub(super) struct Fixture {
+    pub(super) root: PathBuf,
+    pub(super) window: WindowHandle<Root>,
+    pub(super) view: Entity<ProductPage<EngineDirectoryPort>>,
 }
 
 impl Fixture {
@@ -48,7 +48,7 @@ impl Fixture {
         result.expect("confirm snapshot was captured")
     }
 
-    fn probe(&self, cx: &mut TestAppContext) -> serde_json::Value {
+    pub(super) fn probe(&self, cx: &mut TestAppContext) -> serde_json::Value {
         let mut result = None;
         cx.update_window(self.window.into(), |_, _, cx| {
             result = Some(self.view.read(cx).probe_state());
@@ -57,14 +57,14 @@ impl Fixture {
         result.expect("probe snapshot was captured")
     }
 
-    fn render(&self, cx: &mut TestAppContext) {
+    pub(super) fn render(&self, cx: &mut TestAppContext) {
         cx.update_window(self.window.into(), |_, window, cx| {
             window.render_frame(cx);
         })
         .unwrap();
     }
 
-    fn settle(&self, cx: &mut TestAppContext) {
+    pub(super) fn settle(&self, cx: &mut TestAppContext) {
         for _ in 0..4 {
             self.render(cx);
             cx.run_until_parked();
@@ -72,7 +72,7 @@ impl Fixture {
         }
     }
 
-    fn click_row(&self, cx: &mut TestAppContext, row: usize) {
+    pub(super) fn click_row(&self, cx: &mut TestAppContext, row: usize) {
         cx.update_window(self.window.into(), |_, window, cx| {
             window.render_frame(cx);
             let center = window.find(("file-row", row)).bounds().center();
@@ -97,7 +97,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn press(&self, cx: &mut TestAppContext, chord: &str) {
+    pub(super) fn press(&self, cx: &mut TestAppContext, chord: &str) {
         cx.update_window(self.window.into(), |_, window, cx| {
             window.press(chord, cx);
             window.render_frame(cx);
@@ -105,7 +105,7 @@ impl Fixture {
         .unwrap();
     }
 
-    fn click_center(&self, cx: &mut TestAppContext, id: &'static str) {
+    pub(super) fn click_center(&self, cx: &mut TestAppContext, id: &'static str) {
         cx.update_window(self.window.into(), |_, window, cx| {
             window.render_frame(cx);
             let center = window.find(id).bounds().center();
@@ -123,7 +123,7 @@ impl Fixture {
     }
 }
 
-fn setup(cx: &mut TestAppContext, files: &[&str]) -> Fixture {
+pub(super) fn setup(cx: &mut TestAppContext, files: &[&str]) -> Fixture {
     cx.update(gpui_kit::init);
     let root = std::env::temp_dir().join(format!(
         "winds-wnd138-confirm-{}-{:?}",

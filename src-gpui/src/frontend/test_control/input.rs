@@ -125,6 +125,15 @@ pub enum TestAction {
         /// Upper bound for the wait in milliseconds.
         max_ms: u64,
     },
+    /// Opens the overwrite-conflict dialog on a fixed sample conflict, so
+    /// probe steps can drive the dialog before any paste wiring raises it.
+    /// No file is transferred; the dialog only decides.
+    OpenConflict {
+        /// Whether the sample replace is presented as undoable.
+        undoable: bool,
+        /// Whether the sample conflict belongs to a batch paste.
+        batch: bool,
+    },
 }
 
 /// Reads and parses an actions file. Errors never include the path or raw contents.
@@ -256,7 +265,23 @@ fn parse_action(raw: &Value, index: usize) -> Result<TestAction, String> {
                 .ok_or_else(|| action_error(index, "\"maxMs\" must be 1 to 60000"))?;
             Ok(TestAction::WaitLoaded { max_ms })
         }
+        "open-conflict" => Ok(TestAction::OpenConflict {
+            undoable: optional_flag(object, "undoable", index)?,
+            batch: optional_flag(object, "batch", index)?,
+        }),
         _ => Err(action_error(index, "unknown action")),
+    }
+}
+
+/// Reads an optional boolean flag; a non-boolean value is an error.
+fn optional_flag(object: &Map<String, Value>, field: &str, index: usize) -> Result<bool, String> {
+    match object.get(field) {
+        None => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(action_error(
+            index,
+            &format!("\"{field}\" must be a boolean"),
+        )),
     }
 }
 
@@ -616,7 +641,11 @@ pub fn execute_action(
                 window.dispatch_keystroke(key, cx);
             }
         }
-        TestAction::Wait { .. } | TestAction::WaitLoaded { .. } => {}
+        // Waits and the page-level conflict opening are driven by the host
+        // loop, which owns the timers and the page entity.
+        TestAction::Wait { .. }
+        | TestAction::WaitLoaded { .. }
+        | TestAction::OpenConflict { .. } => {}
     }
     Ok(())
 }
@@ -694,6 +723,35 @@ mod tests {
         );
         assert_eq!(actions[9], TestAction::Wait { ms: 25 });
         assert_eq!(actions[10], TestAction::WaitLoaded { max_ms: 30000 });
+    }
+
+    #[test]
+    fn parses_the_conflict_opening_with_default_and_explicit_flags() {
+        let parsed = parse_actions(
+            r#"{"version":1,"actions":[
+                {"action":"open-conflict"},
+                {"action":"open-conflict","undoable":true,"batch":true}
+            ]}"#,
+        )
+        .expect("the actions parse");
+        assert_eq!(
+            parsed,
+            vec![
+                TestAction::OpenConflict {
+                    undoable: false,
+                    batch: false,
+                },
+                TestAction::OpenConflict {
+                    undoable: true,
+                    batch: true,
+                },
+            ],
+        );
+        assert!(
+            parse_actions(r#"{"version":1,"actions":[{"action":"open-conflict","batch":"yes"}]}"#)
+                .is_err(),
+            "a non-boolean flag is rejected"
+        );
     }
 
     #[test]
