@@ -36,6 +36,7 @@ pub trait RecycleBin: Send + Sync {
     /// [`UndoError::Conflict`] when `target` is occupied,
     /// [`UndoError::EntryUnavailable`] when the recycle-bin item no longer
     /// exists, and [`UndoError::RollbackFailed`] for other restore errors.
+    /// These variants map to distinct [`MessageKey`] skip reasons.
     fn restore(&self, entry: &RecycleEntry, target: &Path) -> Result<(), UndoError>;
 }
 
@@ -494,7 +495,9 @@ fn move_back(
     }
     let renamer = context
         .no_replace_rename
-        .ok_or_else(|| conflict_error(operation, from))?;
+        .ok_or_else(|| UndoError::CapabilityUnavailable {
+            context: DiagnosticContext::with_path(operation, from),
+        })?;
     // A case-only rename undoes onto the same entry: Windows resolves paths
     // case-insensitively, so the desired target always "exists" as the entry
     // itself and conflict recovery would invent a spurious recovery name.
@@ -553,7 +556,9 @@ fn restore_staged_overwrite(
 ) -> Result<Option<EntryName>, UndoError> {
     let sink = context
         .overwrite_stage
-        .ok_or_else(|| conflict_error(operation, target))?;
+        .ok_or_else(|| UndoError::CapabilityUnavailable {
+            context: DiagnosticContext::with_path(operation, target),
+        })?;
     restore_with_conflict_recovery(operation, target, context, &|target_path| {
         sink.restore(staged, target_path).map_err(|source| {
             if source.kind() == io::ErrorKind::AlreadyExists {
@@ -602,9 +607,18 @@ fn remove_created_folder(path: &Path) -> Result<Option<EntryName>, UndoError> {
     match fs::symlink_metadata(extended_io_path(path)) {
         Ok(metadata) if metadata.is_dir() => {
             // A non-empty folder fails here and is kept: rollback removes only empty folders.
-            fs::remove_dir(extended_io_path(path)).map_err(|source| UndoError::RollbackFailed {
-                context: context(),
-                source,
+            fs::remove_dir(extended_io_path(path)).map_err(|source| {
+                if source.kind() == io::ErrorKind::DirectoryNotEmpty {
+                    UndoError::DirectoryNotEmpty {
+                        context: context(),
+                        source,
+                    }
+                } else {
+                    UndoError::RollbackFailed {
+                        context: context(),
+                        source,
+                    }
+                }
             })?;
             Ok(None)
         }

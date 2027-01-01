@@ -270,8 +270,8 @@ fn create_file_rolls_back_while_empty_and_keeps_user_content() {
     assert_eq!(outcome.skipped().len(), 1);
     assert_eq!(
         outcome.skipped()[0].reason(),
-        MessageKey::UNDO_FAILED,
-        "content-keeping skip maps to the undo failure reason",
+        MessageKey::UNDO_TARGET_OCCUPIED,
+        "content-keeping skip maps to the occupied target reason",
     );
     assert_eq!(
         fs::read_to_string(&body).expect("user content is preserved"),

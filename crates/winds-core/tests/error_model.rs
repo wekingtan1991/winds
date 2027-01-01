@@ -1,5 +1,6 @@
 //! Behavioral specifications for the domain error model and redacted summaries.
 
+use std::error::Error;
 use std::path::PathBuf;
 
 use winds_core::batch::{BatchCompletion, BatchOutcome, BatchUndoState};
@@ -113,6 +114,49 @@ fn each_module_error_maps_to_its_own_locale_key() {
     assert_eq!(operations.message_key(), MessageKey::OPERATIONS_COPY_FAILED);
     assert_eq!(undo.message_key(), MessageKey::UNDO_FAILED);
     assert_eq!(paths.user_summary().key(), MessageKey::PATHS_OUT_OF_BOUNDS);
+}
+
+#[test]
+fn undo_skip_reasons_are_distinct_per_cause() {
+    let rollback_failed = UndoError::RollbackFailed {
+        context: ctx("undo_create_folder"),
+        source: io_err(),
+    };
+    let directory_not_empty = UndoError::DirectoryNotEmpty {
+        context: ctx("undo_create_folder"),
+        source: io_err(),
+    };
+    let conflict = UndoError::Conflict {
+        context: ctx("undo_create_folder"),
+    };
+    let entry_unavailable = UndoError::EntryUnavailable {
+        context: ctx("undo_create_folder"),
+    };
+    let capability_unavailable = UndoError::CapabilityUnavailable {
+        context: ctx("undo_move"),
+    };
+
+    assert_eq!(rollback_failed.message_key(), MessageKey::UNDO_FAILED);
+    assert_eq!(
+        directory_not_empty.message_key(),
+        MessageKey::UNDO_DIRECTORY_NOT_EMPTY
+    );
+    assert_eq!(conflict.message_key(), MessageKey::UNDO_TARGET_OCCUPIED);
+    assert_eq!(
+        entry_unavailable.message_key(),
+        MessageKey::UNDO_ENTRY_UNAVAILABLE
+    );
+    assert_eq!(
+        capability_unavailable.message_key(),
+        MessageKey::UNDO_FAILED
+    );
+    assert_ne!(
+        directory_not_empty.message_key(),
+        conflict.message_key(),
+        "non-empty directory and replaced entry must render distinct reasons",
+    );
+    assert!(directory_not_empty.source().is_some());
+    assert!(format!("{directory_not_empty:?}").contains(&format!("{INTERNAL_PATH:?}")));
 }
 
 #[test]

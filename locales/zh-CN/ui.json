@@ -80,6 +80,8 @@
   "error.undo.failed": "撤销失败",
   "error.undo.degraded": "本次操作无法撤销",
   "error.undo.entry_unavailable": "撤销所需条目已不可用",
+  "error.undo.directory_not_empty": "目标目录非空，已保留",
+  "error.undo.target_occupied": "目标已被占用，已保留",
   "undo.conflict_recovery_name": "{stem} (冲突恢复){ext}",
   "error.paths.out_of_bounds": "路径越出允许范围",
   "error.paths.invalid_drive": "盘符无效",

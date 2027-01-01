@@ -35,6 +35,8 @@ impl MessageKey {
         Self::UNDO_FAILED,
         Self::UNDO_DEGRADED,
         Self::UNDO_ENTRY_UNAVAILABLE,
+        Self::UNDO_DIRECTORY_NOT_EMPTY,
+        Self::UNDO_TARGET_OCCUPIED,
         Self::PATHS_OUT_OF_BOUNDS,
         Self::PATHS_INVALID_DRIVE,
         Self::PATHS_INVALID_UNC,
@@ -101,6 +103,10 @@ impl MessageKey {
     pub const UNDO_DEGRADED: Self = Self("error.undo.degraded");
     /// Locale key for an undo step whose entry is no longer available.
     pub const UNDO_ENTRY_UNAVAILABLE: Self = Self("error.undo.entry_unavailable");
+    /// Locale key for a created directory kept because it is no longer empty.
+    pub const UNDO_DIRECTORY_NOT_EMPTY: Self = Self("error.undo.directory_not_empty");
+    /// Locale key for a restore target occupied by an entry the user placed there.
+    pub const UNDO_TARGET_OCCUPIED: Self = Self("error.undo.target_occupied");
 
     /// Locale key for a path escaping its root.
     pub const PATHS_OUT_OF_BOUNDS: Self = Self("error.paths.out_of_bounds");

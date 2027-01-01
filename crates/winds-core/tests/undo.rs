@@ -524,7 +524,7 @@ fn undoing_a_created_folder_skips_when_it_now_contains_new_entries() {
     assert_eq!(outcome.skipped().len(), 1);
     let skipped = &outcome.skipped()[0];
     assert_eq!(skipped.entry_id, id);
-    assert_eq!(skipped.reason(), MessageKey::UNDO_FAILED);
+    assert_eq!(skipped.reason(), MessageKey::UNDO_DIRECTORY_NOT_EMPTY);
     assert_eq!(
         skipped.error().diagnostic_context().path.as_deref(),
         Some(folder.as_path())
@@ -589,7 +589,7 @@ fn undo_skips_a_restore_when_both_the_original_and_recovery_names_are_occupied()
     assert_eq!(outcome.skipped().len(), 1);
     let skipped = &outcome.skipped()[0];
     assert_eq!(skipped.entry_id, id);
-    assert_eq!(skipped.reason(), MessageKey::UNDO_FAILED);
+    assert_eq!(skipped.reason(), MessageKey::UNDO_TARGET_OCCUPIED);
     assert_eq!(
         skipped.error().diagnostic_context().path.as_deref(),
         Some(recovery.as_path())
@@ -1047,7 +1047,10 @@ fn rollback_skips_when_both_desired_and_recovery_paths_are_occupied_after_preche
     assert!(outcome.rolled_back().is_empty());
     assert!(outcome.conflict_renames().is_empty());
     assert_eq!(outcome.skipped().len(), 1);
-    assert_eq!(outcome.skipped()[0].reason(), MessageKey::UNDO_FAILED);
+    assert_eq!(
+        outcome.skipped()[0].reason(),
+        MessageKey::UNDO_TARGET_OCCUPIED
+    );
     assert_eq!(
         fs::read_to_string(&from).expect("late occupant stays"),
         "late occupant"
