@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "behavior",
+      "id": "operation-card-paste-success",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 300, "y": 130 },
+        { "action": "key", "key": "ctrl-c" },
+        { "action": "click", "x": 300, "y": 102 },
+        { "action": "key", "key": "enter" },
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "key", "key": "ctrl-v" },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "cards": {
+            "active": 1,
+            "running": 0,
+            "succeeded": 1,
+            "undoable": 0,
+            "collapsed": false,
+            "hidden": 0
+          }
+        }
+      }
+    }
+  ]
+}

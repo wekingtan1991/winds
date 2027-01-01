@@ -7,9 +7,9 @@ use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, ShowContextMenu};
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, Subscription, TestSupportExt, UniformListScrollHandle,
-    Window, div, point, prelude::*, px,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, Render, Subscription, TestSupportExt,
+    UniformListScrollHandle, Window, div, point, prelude::*, px,
 };
 use winds_app::cancellation::CancelToken;
 use winds_app::ports::directory::{DirectoryPort, PageObservation};
@@ -38,6 +38,7 @@ use winds_view_logic::sort::{
 };
 use winds_view_logic::window::{LIST_PAGE_SIZE, PageRange, PageWindow, visible_rows};
 
+use super::cards::{self, CardFocusMap, CardGroup, CardHandler, CardKind, CardTexts};
 use super::dialogs::{
     self, ConfirmDecision, ConflictChoice, ConflictDialogModel, ConflictResolution,
 };
@@ -47,7 +48,7 @@ use super::menus::{self, ContextMenuPlan, MenuCommand};
 use super::regions::{self, ColumnHeader, HeaderSortState, LIST_CHROME_H, SortHeaderLabels};
 use super::tables::{self, ListTypeLabels, RowClickHandler, RowMenuHandler};
 use super::test_control::experience::{ExperienceRecorder, PAGE_FILL, SWITCH};
-use super::theme::{Fonts, Palette};
+use super::theme::{Fonts, Palette, with_alpha_factor};
 
 use crate::operations_port::EngineOperationsPort;
 
@@ -371,6 +372,16 @@ pub struct ProductPage<P: DirectoryPort> {
     paste_progress: Arc<Mutex<Option<TransferProgress>>>,
     /// Probe key of the last paste run's outcome.
     last_paste: Option<&'static str>,
+    /// Bottom-right card group (WND-143): the running paste card plus the
+    /// short-lived success cards of finished operations.
+    cards: CardGroup,
+    /// Card id of the running paste, so progress and cancel map back to it.
+    paste_card: Option<u64>,
+    /// Focus handles of the card roots, keyed by card id; focus inside a
+    /// card pauses its countdown like hovering does.
+    card_focuses: CardFocusMap,
+    /// Focus handle of the status-bar "operations in progress" button.
+    ops_button_focus: FocusHandle,
 }
 
 impl<P: DirectoryPort + 'static> ProductPage<P> {
@@ -472,6 +483,10 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             paste_cancel: None,
             paste_progress: Arc::new(Mutex::new(None)),
             last_paste: None,
+            cards: CardGroup::new(),
+            paste_card: None,
+            card_focuses: CardFocusMap::new(),
+            ops_button_focus: cx.focus_handle(),
         }
     }
 
@@ -498,6 +513,168 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 })
             })
             .unwrap_or(serde_json::Value::Null)
+    }
+
+    /// The status-bar "N operations in progress" button, present while a
+    /// transfer runs; folding or re-expanding the card group keeps the
+    /// task state, only the visual container hides. The button is
+    /// keyboard-focusable and does not steal focus from the page.
+    fn render_ops_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let running = self.cards.running_count();
+        if running == 0 {
+            return None;
+        }
+        let label = self.catalogs.resolve(
+            "summary.ops_in_progress",
+            &[("count", &running.to_string())],
+        );
+        Some(
+            div()
+                .id("ops-progress-button")
+                .test_support()
+                .track_focus(&self.ops_button_focus)
+                .cursor_pointer()
+                .flex_none()
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded(px(self.palette.radius_ctl / 2.0))
+                .border_1()
+                .border_color(self.palette.line_strong)
+                .text_color(self.palette.fg_muted)
+                .hover(|style| {
+                    style.bg(with_alpha_factor(self.palette.fg, self.palette.hover_tint))
+                })
+                .aria_label(label.clone())
+                .child(label)
+                .on_click(cx.listener(|this, _: &gpui_kit::ClickEvent, window, cx| {
+                    this.toggle_cards_collapsed(window, cx)
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Advances the card group one frame: feeds the running paste's latest
+    /// progress snapshot into its smoother, syncs the keyboard-focus pause
+    /// of every success card, drops expired countdowns and stale focus
+    /// handles, and reports whether the overlay still needs animation
+    /// frames so the frame loop stops once the last card left the screen.
+    fn pump_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let now = std::time::Instant::now();
+        let reduce_motion = cx.reduce_motion();
+        if let Some(id) = self.paste_card {
+            let snapshot = self
+                .paste_progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(progress) = snapshot {
+                self.cards.report_progress(id, &progress, now);
+            }
+        }
+        let focused_ids: Vec<u64> = self
+            .cards
+            .succeeded_ids()
+            .into_iter()
+            .filter(|id| {
+                self.card_focuses
+                    .get(id)
+                    .is_some_and(|handle| handle.contains_focused(window, cx))
+            })
+            .collect();
+        for id in focused_ids {
+            self.cards.set_focused(id, true, now);
+        }
+        self.cards.tick(now, reduce_motion);
+        let alive: Vec<u64> = self.cards.card_ids();
+        self.card_focuses.retain(|id, _| alive.contains(id));
+        self.cards.needs_frames()
+    }
+
+    /// The locale-resolved strings the card group renders.
+    fn card_texts(&self) -> CardTexts {
+        CardTexts {
+            undo: self.catalogs.resolve("action.undo", &[]),
+            cancelling: self.catalogs.resolve("progress.cancelling", &[]),
+            preparing: self.catalogs.resolve("progress.preparing", &[]),
+            close: self.catalogs.resolve("dialog.close", &[]),
+        }
+    }
+
+    /// First cancel press on a running card flips it to the disabled
+    /// cancelling state and signals the shared paste token.
+    fn on_card_cancel(&mut self, id: u64, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.cards.request_cancel(id) {
+            if let Some(cancel) = &self.paste_cancel {
+                cancel.cancel();
+            }
+            cx.notify();
+        }
+    }
+
+    /// The undo action on a success card runs the same rollback as the
+    /// menu command; the card leaves the screen either way.
+    fn on_card_undo(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.undo_busy {
+            return;
+        }
+        self.cards.remove(id);
+        self.card_focuses.remove(&id);
+        self.begin_undo(window, cx);
+    }
+
+    /// The close button removes a success card ahead of its countdown.
+    fn on_card_close(&mut self, id: u64, _window: &mut Window, cx: &mut Context<Self>) {
+        self.cards.remove(id);
+        self.card_focuses.remove(&id);
+        cx.notify();
+    }
+
+    /// Hovering a success card pauses its countdown until the pointer
+    /// leaves it again.
+    fn on_card_hover(
+        &mut self,
+        id: u64,
+        hovered: &bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cards
+            .set_hover(id, *hovered, std::time::Instant::now());
+        cx.notify();
+    }
+
+    /// The fold bar cycles which batch of cards the overlay expands.
+    fn on_fold_clicked(&mut self, _id: u64, _window: &mut Window, cx: &mut Context<Self>) {
+        self.cards.cycle_batch();
+        cx.notify();
+    }
+
+    /// The status-bar operations button folds or re-expands the card
+    /// group; only the visual container collapses, the state stays.
+    fn toggle_cards_collapsed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let collapsed = self.cards.collapsed();
+        self.cards.set_collapsed(!collapsed);
+        cx.notify();
+    }
+
+    /// Card-group section of the probe state, locale-independent so the
+    /// steps assert counts and flags without knowing the UI language.
+    fn cards_probe(&self) -> serde_json::Value {
+        let running = self.cards.running_probe(std::time::Instant::now());
+        serde_json::json!({
+            "active": self.cards.len(),
+            "collapsed": self.cards.collapsed(),
+            "running": self.cards.running_count(),
+            "succeeded": self.cards.succeeded_count(),
+            "undoable": self.cards.undoable_count(),
+            "hidden": self.cards.hidden_count(),
+            "runningPreparing": running.as_ref().map(|probe| probe.preparing),
+            "cancelRequested": running.as_ref().map(|probe| probe.cancel_requested),
+            "bytesTotal": running.as_ref().map(|probe| probe.bytes_total),
+            "bytesDone": running.as_ref().map(|probe| probe.bytes_done),
+            "entriesTotal": running.as_ref().map(|probe| probe.entries_total),
+            "entriesDone": running.as_ref().map(|probe| probe.entries_done),
+        })
     }
 
     /// Returns the displayed page texts as probe state assertions see them.
@@ -640,6 +817,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 "busy": self.paste_busy,
                 "progress": self.paste_progress_snapshot(),
             },
+            "cards": self.cards_probe(),
             "undo": {
                 "last": self.last_undo,
                 "depth": self.ops.undo_depth(),
@@ -1646,11 +1824,15 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.delete_busy = false;
         let mut irreversible: Vec<DeleteTarget> = Vec::new();
         let mut deleted = false;
+        let mut deleted_count = 0usize;
+        let mut any_undoable = false;
         let mut failure: Option<MessageKey> = None;
         for (target, result) in staged.results {
             match result {
                 Ok(record) => {
                     deleted = true;
+                    deleted_count += 1;
+                    any_undoable |= record.undoable;
                     self.last_delete = Some(if record.undoable {
                         "recycled"
                     } else {
@@ -1677,9 +1859,23 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         if let Some(key) = failure {
             self.op_error = Some(key);
         }
+        // A clean delete run ends in a success card: undoable after a
+        // recycle-bin delete, plain after a confirmed permanent delete.
+        // Partial runs and failures stay out of the corner and surface
+        // through the status summary instead.
+        let clean_run = deleted && failure.is_none() && irreversible.is_empty();
         if !irreversible.is_empty() {
             self.last_delete = Some("gate");
             self.open_delete_confirm(irreversible, window, cx);
+        }
+        if clean_run {
+            let id = self.cards.add_success(
+                CardKind::Delete,
+                deleted_count as u64,
+                any_undoable,
+                std::time::Instant::now(),
+            );
+            self.card_focuses.insert(id, cx.focus_handle());
         }
         cx.notify();
     }
@@ -2037,6 +2233,15 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         };
         let cancel = CancelToken::new();
         self.paste_cancel = Some(cancel.clone());
+        let card_kind = match intent {
+            PasteIntent::Move => CardKind::PasteMove,
+            PasteIntent::Copy => CardKind::PasteCopy,
+        };
+        let card_id = self
+            .cards
+            .begin_paste(card_kind, request.sources.len() as u64);
+        self.card_focuses.insert(card_id, cx.focus_handle());
+        self.paste_card = Some(card_id);
         let progress = Arc::new(Mutex::new(None));
         self.paste_progress = Arc::clone(&progress);
         self.op_error = None;
@@ -2084,12 +2289,25 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         };
         self.paste_busy = false;
         self.paste_cancel = None;
+        let now = std::time::Instant::now();
         match result {
             Ok(record) => {
                 let failures = !record.failures.is_empty()
                     || !record.skipped.is_empty()
                     || record.cancelled_unprocessed > 0;
                 self.last_paste = Some(if failures { "partial" } else { "done" });
+                if let Some(id) = self.paste_card.take() {
+                    self.card_focuses.remove(&id);
+                    if failures || record.undo_degraded {
+                        // Partial failures, cancelled runs and undo
+                        // degradation never linger in the corner; their
+                        // terminal state belongs to the status summary
+                        // (WND-133).
+                        self.cards.drop_card(id);
+                    } else {
+                        self.cards.finish_running(id, record.undoable, now);
+                    }
+                }
                 if let Some(failure) = record.failures.first() {
                     self.op_error = Some(failure.1);
                 }
@@ -2097,6 +2315,10 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 self.reload_current_page(window, cx);
             }
             Err(error) => {
+                if let Some(id) = self.paste_card.take() {
+                    self.card_focuses.remove(&id);
+                    self.cards.drop_card(id);
+                }
                 let cancelled = matches!(
                     error,
                     OperationsPortError::CancelledBeforeStart
@@ -2125,6 +2347,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.paste_busy = false;
         self.staged_paste = None;
         self.op_error = None;
+        // Cards of the old epoch never outlive their directory; the undo
+        // stack keeps the transactions reachable through the menu command.
+        self.cards.clear();
+        self.paste_card = None;
+        self.card_focuses.clear();
     }
 
     /// Starts the inline rename editor on the focused or selected row.
@@ -2738,6 +2965,55 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             .flatten();
         let viewport_height = f32::from(window.viewport_size().height);
         let bubble = self.edit_bubble_element(viewport_height, cx);
+        // The card group keeps one animation frame loop alive only while a
+        // card is on screen; once the group empties the loop stops.
+        let cards_need_frames = self.pump_cards(window, cx);
+        // The listeners borrow the id by reference; the card handlers hand
+        // it over by value, so a thin adapter bridges the two shapes.
+        let on_card_cancel: CardHandler = {
+            let listener =
+                cx.listener(|this, id: &u64, window, cx| this.on_card_cancel(*id, window, cx));
+            Rc::new(move |id, window: &mut Window, cx: &mut App| listener(&id, window, cx))
+        };
+        let on_card_undo: CardHandler = {
+            let listener =
+                cx.listener(|this, id: &u64, window, cx| this.on_card_undo(*id, window, cx));
+            Rc::new(move |id, window: &mut Window, cx: &mut App| listener(&id, window, cx))
+        };
+        let on_card_close: CardHandler = {
+            let listener =
+                cx.listener(|this, id: &u64, window, cx| this.on_card_close(*id, window, cx));
+            Rc::new(move |id, window: &mut Window, cx: &mut App| listener(&id, window, cx))
+        };
+        let on_fold_clicked: CardHandler = {
+            let listener =
+                cx.listener(|this, id: &u64, window, cx| this.on_fold_clicked(*id, window, cx));
+            Rc::new(move |id, window: &mut Window, cx: &mut App| listener(&id, window, cx))
+        };
+        let on_card_hover: cards::CardHoverHandler = {
+            let listener = cx.listener(|this, (id, hovered): &(u64, bool), window, cx| {
+                this.on_card_hover(*id, hovered, window, cx)
+            });
+            Rc::new(move |id, hovered, window: &mut Window, cx: &mut App| {
+                listener(&(id, hovered), window, cx)
+            })
+        };
+        let cards_overlay = cards::render_card_group(
+            &self.palette,
+            &self.fonts,
+            &self.catalogs,
+            &self.card_texts(),
+            &self.cards,
+            &self.card_focuses,
+            std::time::Instant::now(),
+            cx.reduce_motion(),
+            on_card_cancel,
+            on_card_undo,
+            on_card_close,
+            on_fold_clicked,
+            on_card_hover,
+        );
+        let ops_slot = self.render_ops_button(cx);
         let body = div()
             .size_full()
             .on_mouse_down(
@@ -2754,8 +3030,9 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             .open_menu
             .as_ref()
             .map(|(menu, _)| menus::menu_overlay(menu.clone(), self.menu_position));
-        div()
+        let root = div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(self.palette.canvas)
@@ -2810,12 +3087,20 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                 &self.palette,
                 &self.fonts,
                 &status,
+                ops_slot,
             ))
             .on_key_down(cx.listener(Self::on_key_down))
             .children(menu_overlay)
+            .children(cards_overlay);
+        if cards_need_frames {
+            window.request_animation_frame();
+        }
+        root
     }
 }
 
+#[cfg(test)]
+mod cards_tests;
 #[cfg(test)]
 mod delete_undo_tests;
 #[cfg(test)]

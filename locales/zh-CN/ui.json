@@ -100,5 +100,15 @@
   "error.dialog.cancelled": "对话框已取消",
   "error.update.failed": "更新操作失败",
   "error.settings.load_failed": "设置加载失败",
-  "error.settings.save_failed": "设置保存失败"
+  "error.settings.save_failed": "设置保存失败",
+  "action.undo": "撤销",
+  "progress.copy_running": "正在复制 {count} 个项目",
+  "progress.move_running": "正在移动 {count} 个项目",
+  "progress.copy_done": "已复制 {count} 个项目",
+  "progress.move_done": "已移动 {count} 个项目",
+  "progress.delete_done": "已删除 {count} 个项目",
+  "progress.cancelling": "正在取消…",
+  "progress.preparing": "正在准备…",
+  "progress.fold_overflow": "还有 {folded} 个任务，{running} 项进行中",
+  "summary.ops_in_progress": "{count} 项操作进行中"
 }
