@@ -29,6 +29,8 @@
             "open": true,
             "commands": [
               "open",
+              "copy",
+              "cut",
               "rename",
               "delete",
               "undo"

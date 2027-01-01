@@ -167,7 +167,7 @@ fn scenario_case_context_menu_navigates_by_keyboard(cx: &mut TestAppContext) {
     fixture.press(cx, "shift-f10");
     assert_eq!(
         fixture.state(cx),
-        serde_json::json!({"open": true, "commands": ["open", "rename", "delete", "undo"], "lastCommand": null})
+        serde_json::json!({"open": true, "commands": ["open", "copy", "cut", "rename", "delete", "undo"], "lastCommand": null})
     );
     fixture.press(cx, "escape");
     assert_eq!(
