@@ -24,8 +24,8 @@ use winds_core::contract::{
 };
 use winds_core::diagnostics::{MessageKey, UserFacingError};
 use winds_core::operations::{
-    CollisionAnswer, CollisionDecision, ConflictInfo, ConflictSide, OperationsError, PasteIntent,
-    TransferProgress,
+    CollisionAnswer, CollisionDecision, ConflictInfo, ConflictSide, MediaKind, OperationsError,
+    PasteIntent, TransferProgress,
 };
 use winds_core::paths::AddressLocation;
 use winds_view_logic::clipboard::{Clipboard, ClipboardEntry, ClipboardIntent};
@@ -44,7 +44,9 @@ use super::dialogs::{
 };
 use super::i18n::Catalogs;
 use super::keys;
-use super::menus::{self, ContextMenuPlan, MenuCommand};
+use super::menus::{
+    self, ContextMenuPlan, DeleteGrade, MenuCommand, MenuTargetKind, OPEN_SELECTION_LIMIT,
+};
 use super::regions::{self, ColumnHeader, HeaderSortState, LIST_CHROME_H, SortHeaderLabels};
 use super::tables::{self, ListTypeLabels, RowClickHandler, RowMenuHandler};
 use super::test_control::experience::{ExperienceRecorder, PAGE_FILL, SWITCH};
@@ -746,10 +748,24 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             "status": self.status_text(),
             "menu": {
                 "open": self.open_menu.is_some(),
+                "target": self
+                    .open_menu
+                    .as_ref()
+                    .map(|(_, plan)| plan.target.probe_key()),
                 "commands": self
                     .open_menu
                     .as_ref()
                     .map(|(_, plan)| plan.probe_keys())
+                    .unwrap_or_default(),
+                "disabled": self
+                    .open_menu
+                    .as_ref()
+                    .map(|(_, plan)| {
+                        plan.disabled
+                            .iter()
+                            .map(|command| command.probe_key())
+                            .collect::<Vec<_>>()
+                    })
                     .unwrap_or_default(),
                 "lastCommand": self.last_menu_command,
             },
@@ -1634,13 +1650,31 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         }
     }
 
-    /// The context menu plan for the current selection state; paste is
-    /// offered only while the window clipboard holds content.
-    fn context_menu_plan(&self) -> ContextMenuPlan {
-        ContextMenuPlan::for_selection(
-            !self.visible_selected_rows().is_empty(),
+    /// The context menu plan for the current selection state (WND-137): the
+    /// target kind follows the selection count and entry kinds, the delete
+    /// grade follows the medium of the current directory, and
+    /// `shift_variant` marks the Shift+right-click menu.
+    fn context_menu_plan(&self, shift_variant: bool) -> ContextMenuPlan {
+        let selected = self.visible_selected_rows();
+        let delete = match self.ops.medium_of(self.location.target()) {
+            Some(MediaKind::Fixed) => DeleteGrade::RecycleBin,
+            _ => DeleteGrade::PermanentOnly,
+        };
+        ContextMenuPlan::for_target(
+            self.menu_target_kind(&selected),
+            delete,
+            shift_variant,
             self.clipboard.can_paste(),
+            self.ops.undo_depth() > 0,
         )
+    }
+
+    /// Classifies the selection into the menu target kind (WND-137): a
+    /// single selected directory is the folder model, every other single
+    /// selection is the file model, and the count decides the multi-open
+    /// gating.
+    fn menu_target_kind(&self, selected_rows: &[usize]) -> MenuTargetKind {
+        menu_target_kind_for(&self.window, selected_rows)
     }
 
     /// Opens the context menu anchored at `position` and installs the
@@ -1648,13 +1682,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     fn open_context_menu(
         &mut self,
         position: Point<Pixels>,
+        shift_variant: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.open_menu.is_some() {
             return;
         }
-        let plan = self.context_menu_plan();
+        let plan = self.context_menu_plan(shift_variant);
         let menu = plan.build_menu(&self.catalogs, self.focus.clone(), window, cx);
         menu.update(cx, |menu, cx| menu.focus_handle(cx).focus(window, cx));
         let page = cx.entity().downgrade();
@@ -1674,14 +1709,18 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         cx.notify();
     }
 
-    /// Right click on a row: open the menu for the current selection state.
+    /// Right click on a row or the list background: open the menu for the
+    /// current selection state. The Shift modifier at dispatch time selects
+    /// the Shift variant with permanent delete (pointer-only per the design;
+    /// the Shift+F10 chord never opens it).
     fn on_row_context_menu(
         &mut self,
         position: &Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_context_menu(*position, window, cx);
+        let shift_variant = window.modifiers().shift;
+        self.open_context_menu(*position, shift_variant, window, cx);
     }
 
     /// Shift+F10 opens the menu of the current selection at the pointer.
@@ -1692,7 +1731,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         cx: &mut Context<Self>,
     ) {
         let position = window.mouse_position();
-        self.open_context_menu(position, window, cx);
+        self.open_context_menu(position, false, window, cx);
     }
 
     /// Menu commands dispatch into the page's action path. Refresh stays
@@ -1714,10 +1753,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             MenuCommand::NewFolder => self.begin_create(EditOrigin::NewFolder, window, cx),
             MenuCommand::NewFile => self.begin_create(EditOrigin::NewFile, window, cx),
             MenuCommand::DeleteEntry => self.begin_delete(window, cx),
+            MenuCommand::PermanentDeleteEntry => self.begin_permanent_delete(window, cx),
             MenuCommand::UndoEntry => self.begin_undo(window, cx),
             MenuCommand::CopyEntry => self.begin_copy(),
             MenuCommand::CutEntry => self.begin_cut(),
             MenuCommand::PasteEntry => self.begin_paste(window, cx),
+            MenuCommand::SelectAll => {
+                self.selection.select_all();
+            }
             MenuCommand::Refresh => {}
         }
         cx.notify();
@@ -3064,6 +3107,11 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             .on_action(cx.listener(|this, _: &menus::MenuDeleteEntry, window, cx| {
                 this.on_menu_command(MenuCommand::DeleteEntry, window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &menus::MenuDeleteEntryPermanent, window, cx| {
+                    this.on_menu_command(MenuCommand::PermanentDeleteEntry, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &menus::MenuNewFolder, window, cx| {
                 this.on_menu_command(MenuCommand::NewFolder, window, cx);
             }))
@@ -3084,6 +3132,9 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             }))
             .on_action(cx.listener(|this, _: &menus::MenuPasteEntry, window, cx| {
                 this.on_menu_command(MenuCommand::PasteEntry, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::MenuSelectAll, window, cx| {
+                this.on_menu_command(MenuCommand::SelectAll, window, cx);
             }))
             .child(address)
             .child(regions::render_list_region(
@@ -3116,11 +3167,39 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
     }
 }
 
+/// Classifies a selection's absolute row numbers into the menu target kind
+/// (WND-137).
+///
+/// `visible_selected_rows` carries absolute snapshot row numbers, so the
+/// single-selection branch resolves the row through the window's
+/// absolute-index accessor — indexing the page slice directly would read the
+/// row `start()` positions further into the page and misclassify scrolled
+/// selections.
+fn menu_target_kind_for(window: &PageWindow, selected_rows: &[usize]) -> MenuTargetKind {
+    match selected_rows.len() {
+        0 => MenuTargetKind::Background,
+        1 => {
+            let folder = window.row(selected_rows[0]).is_some_and(
+                |row| matches!(row, EntryRow::Data(entry) if entry.kind == EntryKind::Directory),
+            );
+            if folder {
+                MenuTargetKind::SingleFolder
+            } else {
+                MenuTargetKind::SingleFile
+            }
+        }
+        count if count <= OPEN_SELECTION_LIMIT => MenuTargetKind::MultiWithinOpenLimit,
+        _ => MenuTargetKind::MultiOverOpenLimit,
+    }
+}
+
 #[cfg(test)]
 mod cards_tests;
 #[cfg(test)]
 mod delete_undo_tests;
 #[cfg(test)]
 mod inline_edit_tests;
+#[cfg(test)]
+mod menu_target_tests;
 #[cfg(test)]
 mod paste_tests;
