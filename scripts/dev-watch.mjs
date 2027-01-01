@@ -33,7 +33,26 @@ function build() {
   building = false;
   if (result.error) console.error(`[dev-watch] ${result.error.message}`);
   if (result.status !== 0) console.error(`[dev-watch] build exited with ${result.status}`);
+  if (result.status === 0) merge_long_path_aware();
   if (pending) schedule();
+}
+
+// Keeps the dev binary's embedded manifest carrying longPathAware
+// (WND-120). Warn-only: a missing Windows SDK or a merge failure must not
+// break the rebuild loop.
+function merge_long_path_aware() {
+  const targetDir = process.env.CARGO_TARGET_DIR || path.join(repoRoot, 'target');
+  const exe = path.join(targetDir, 'debug', 'winds.exe');
+  const result = spawnSync(
+    process.execPath,
+    [path.join(repoRoot, 'scripts', 'manifest-longpath.mjs'), exe],
+    { cwd: repoRoot, stdio: 'pipe', encoding: 'utf8' },
+  );
+  if (result.error) {
+    console.error(`[dev-watch] manifest merge failed: ${result.error.message}`);
+  } else if (result.status !== 0) {
+    console.error(`[dev-watch] manifest merge failed (exit ${result.status})\n${result.stderr}`);
+  }
 }
 
 function schedule() {

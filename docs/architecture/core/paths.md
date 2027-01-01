@@ -14,7 +14,7 @@
 - **内部文件系统调用统一走扩展长度形式**：真实 IO（枚举、撤销回滚与后续文件操作）在调用点把规范化后的绝对路径转换为 `\\?\C:\...` 或 `\\?\UNC\server\share\...`（`PathEngine::extended_io_path`）。转换是幂等的，已带前缀的输入原样保留；驱动器根 `\\?\C:\` 是唯一保留尾分隔符的形态。展示文本、注册根与条目标识始终用普通形式，不携带前缀。
 - **超长路径在两种部署环境行为一致**：扩展长度形式不受机器 `LongPathsEnabled` 策略影响，策略开或关都按同一套行为工作（真实 >260 字符临时目录测试固定）。
 - **新建与重命名的名称合法性**（`validate_new_entry_name`，按 Windows 原生语义）：保留设备名（CON、PRN、AUX、NUL、COM1-9、LPT1-9，含带扩展名形式如 `CON.txt`，大小写不敏感）不可作文件名；尾点与尾空格按外壳惯例拒绝；`< > : " / \ | ? *` 与控制字符拒绝；单段以 UTF-16 计量不超过 255（`MAX_ENTRY_NAME_UNITS`）；前导点与空格合法。用户可见反馈走 `error.paths.invalid_entry_name` 键。
-- **清单 longPathAware 声明未落地**：目标形态是应用清单声明 `longPathAware`，使未带 `\\?\` 的 Win32 调用（外壳互操作等）在策略关闭的机器上也支持超长路径；但上游 `gpui_platform` 对 `gpui` 的 Windows 依赖写死了 `windows-manifest` 特性，清单资源 ID 1 已被 gpui 内嵌清单占用，链接期 `/MANIFEST:EMBED` 会因资源重复（CVT1100）失败且无特性开关可用。后续随打包或上游路线单独落地（见 Linear Backlog 对应票），在此之前非 `\\?\` 调用点的超长路径行为取决于机器策略。
+- **清单 longPathAware 声明随构建后合并落地**：上游 `gpui_platform` 对 `gpui` 的 Windows 依赖写死了 `windows-manifest` 特性，清单资源 ID 1 已被 gpui 内嵌清单占用，链接期 `/MANIFEST:EMBED` 会因资源重复（CVT1100）失败且无特性开关可用。落地方式是链接后合并：`scripts/manifest-longpath.mjs`（Windows Kits `mt.exe`）把 `longPathAware=true` 合入 `RT_MANIFEST` 资源 #1，保留既有 PerMonitorV2 与 SegmentHeap，含重抽取自检；`dev-watch` 在构建成功后自动执行，失败只告警不中断重建。`scripts/build.mjs` 打包链落地时须同票接入同一脚本（见打包落地票）。语义边界（2027-01-01 实测，策略关闭机器上清单注入前后探针均失败）：`longPathAware` 不能绕过机器 `LongPathsEnabled` 策略——策略开启时带声明的进程获得非 `\\?\` 调用的超长路径能力、未声明则仍截断在 260，策略关闭时所有进程都被截断；因此非 `\\?\` 调用点在策略关闭机器上的行为仍取决于机器策略。
 
 ## 测试要求
 
