@@ -368,6 +368,7 @@ pub fn render_list(
                 let selection = animations.selection_alpha(index, now, palette.motion_base);
                 render_entry_row(
                     &row, enter, selection, false, &palette, &fonts, &labels, None, None, None,
+                    None,
                 )
             })
             .collect::<Vec<AnyElement>>()
@@ -404,6 +405,7 @@ pub fn render_virtual_list(
     on_row_click: RowClickHandler,
     on_row_menu: RowMenuHandler,
     edit_cell: Option<(usize, Entity<InputState>)>,
+    edit_error: Option<String>,
 ) -> AnyElement {
     let palette = Rc::new(palette.clone());
     let fonts = Rc::new(fonts.clone());
@@ -427,6 +429,7 @@ pub fn render_virtual_list(
                         Some((index, &on_row_click)),
                         Some(&on_row_menu),
                         edit_here,
+                        edit_error.clone(),
                     )
                 }
                 None => placeholder_row(row_height),
@@ -459,6 +462,7 @@ fn render_entry_row(
     click: Option<(usize, &RowClickHandler)>,
     menu: Option<&RowMenuHandler>,
     edit_here: Option<Entity<InputState>>,
+    edit_error: Option<String>,
 ) -> AnyElement {
     let element = match row {
         EntryRow::GroupHeader(header) => div()
@@ -474,7 +478,7 @@ fn render_entry_row(
             .text_color(palette.fg_muted)
             .child(header.label.clone()),
         EntryRow::Data(entry) => render_file_row(
-            entry, enter, selection, focused, palette, fonts, labels, edit_here,
+            entry, enter, selection, focused, palette, fonts, labels, edit_here, edit_error,
         ),
     };
     if let Some((index, handler)) = click {
@@ -511,6 +515,7 @@ fn render_file_row(
     fonts: &Fonts,
     labels: &ListTypeLabels,
     edit_here: Option<Entity<InputState>>,
+    edit_error: Option<String>,
 ) -> Div {
     let is_dir = entry.kind == EntryKind::Directory;
     let glyph_color = if is_dir {
@@ -567,15 +572,23 @@ fn render_file_row(
                     .border_color(glyph_color),
             )
             .child(match edit_here {
-                Some(input) => Input::new(&input)
-                    .id("inline-edit")
-                    .appearance(false)
-                    .bordered(false)
-                    .text_size(px(palette.fs_sm))
-                    .text_color(palette.fg)
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .into_any_element(),
+                Some(input) => {
+                    // While the editor carries a rejection the message is
+                    // also its accessible label, pairing the focused input
+                    // with the bubble node below it.
+                    let mut editor = Input::new(&input)
+                        .id("inline-edit")
+                        .appearance(false)
+                        .bordered(false)
+                        .text_size(px(palette.fs_sm))
+                        .text_color(palette.fg)
+                        .flex_1()
+                        .min_w(px(0.0));
+                    if let Some(error) = edit_error {
+                        editor = editor.aria_label(error);
+                    }
+                    editor.into_any_element()
+                }
                 None => div()
                     .min_w(px(0.0))
                     .flex_1()
