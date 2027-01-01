@@ -6,6 +6,7 @@
 //! performs a deletion, and cancel paths (cancel button, Escape, close
 //! button) all record the same safe deny. Actual deletion wiring and the
 //! medium capability that chooses it land with their consuming tickets.
+//! The overwrite-conflict decision dialog lives in [`conflict`] (WND-142).
 //!
 //! Design rules come from `docs/design/file-operations-ui.md`: 440px width,
 //! title names the irreversible action, the body explains the medium keeps
@@ -13,6 +14,10 @@
 //! remaining count, the danger button label carries the count, initial
 //! keyboard focus sits on cancel, the backdrop does not close the dialog,
 //! and the entrance uses the theme's plain fade.
+
+pub mod conflict;
+
+pub use conflict::{ConflictChoice, ConflictDialogModel, ConflictResolution};
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -200,3 +205,5 @@ fn confirm_body(
 
 #[cfg(test)]
 mod confirm_tests;
+#[cfg(test)]
+mod conflict_tests;

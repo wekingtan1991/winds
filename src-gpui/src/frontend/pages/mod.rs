@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, ShowContextMenu};
 use gpui_kit::{
@@ -14,10 +15,11 @@ use winds_app::ports::operations::{DeleteRecord, OperationsPortError, UndoRecord
 use winds_app::usecases::directory_navigation::{DirectoryNavigation, PageLoad};
 use winds_app::usecases::entry_ops::{EntryMutation, EntryOperations};
 use winds_core::contract::{
-    EntryId, EntryKind, EntryRow, FilterIntent, PageRequest, SnapshotId, SortField, SortIntent,
+    EntryId, EntryKind, EntryName, EntryRow, FilterIntent, PageRequest, SnapshotId, SortField,
+    SortIntent,
 };
 use winds_core::diagnostics::{MessageKey, UserFacingError};
-use winds_core::operations::OperationsError;
+use winds_core::operations::{ConflictInfo, ConflictSide, OperationsError};
 use winds_core::paths::AddressLocation;
 use winds_view_logic::history::NavigationHistory;
 use winds_view_logic::keybinding::{CommandIntent, Modifiers as LogicalModifiers};
@@ -28,7 +30,9 @@ use winds_view_logic::sort::{
 };
 use winds_view_logic::window::{LIST_PAGE_SIZE, PageRange, PageWindow, visible_rows};
 
-use super::dialogs::{self, ConfirmDecision};
+use super::dialogs::{
+    self, ConfirmDecision, ConflictChoice, ConflictDialogModel, ConflictResolution,
+};
 use super::i18n::Catalogs;
 use super::keys;
 use super::menus::{self, ContextMenuPlan, MenuCommand};
@@ -140,6 +144,53 @@ struct ConfirmState {
     decision: Option<ConfirmDecision>,
 }
 
+/// A fixed sample conflict for test control and headless tests: the
+/// incoming entry is both newer and larger than the occupant. No real entry
+/// backs it; the dialog only decides.
+pub(crate) fn conflict_sample(undoable: bool) -> ConflictInfo {
+    ConflictInfo {
+        name: EntryName::new("报告.txt").expect("the sample name is valid"),
+        occupant: ConflictSide {
+            size: Some(20_480),
+            modified_unix: Some(1_798_790_400),
+        },
+        incoming: ConflictSide {
+            size: Some(40_960),
+            modified_unix: Some(1_798_794_000),
+        },
+        overwrite_undoable: undoable,
+    }
+}
+
+/// The open overwrite-conflict decision dialog (WND-142).
+///
+/// The dialog is owned by the window's dialog layer; the page keeps the
+/// conflict metadata it was opened with, to report the dialog through probe
+/// state and to record the resolution. The dialog never transfers on its
+/// own: the paste wiring (WND-139) consumes the resolution.
+struct ConflictState {
+    /// The dialog opening this state belongs to.
+    dialog_id: DialogId,
+    /// The conflict the dialog was opened with.
+    info: ConflictInfo,
+    /// Whether the conflict belongs to a batch paste.
+    batch: bool,
+    /// Resolution recorded so far in this opening, if any.
+    resolution: Option<ConflictResolution>,
+}
+
+impl ConflictState {
+    /// The conflicting destination name.
+    fn name(&self) -> &str {
+        self.info.name.as_str()
+    }
+
+    /// Whether the replace keeps the occupant restorable in this session.
+    fn undoable(&self) -> bool {
+        self.info.overwrite_undoable
+    }
+}
+
 /// One entry queued for deletion, addressed by its page-row name.
 ///
 /// Snapshot-issued identifiers cannot reach the path engine; the row name
@@ -220,6 +271,10 @@ pub struct ProductPage<P: DirectoryPort> {
     confirm: Option<ConfirmState>,
     /// Probe key of the last decision the strong confirm returned.
     last_confirm: Option<&'static str>,
+    /// The open overwrite-conflict decision dialog, if any (WND-142).
+    conflict: Option<ConflictState>,
+    /// Probe key of the last resolution the conflict dialog returned.
+    last_conflict: Option<String>,
     /// Entries the strong confirm will purge once the decision allows it.
     pending_delete: Vec<DeleteTarget>,
     /// Whether a delete run is still awaiting its outcomes; set
@@ -325,6 +380,8 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             experience: None,
             confirm: None,
             last_confirm: None,
+            conflict: None,
+            last_conflict: None,
             pending_delete: Vec::new(),
             delete_busy: false,
             staged_delete: None,
@@ -433,6 +490,31 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     .as_ref()
                     .and_then(|state| state.decision.map(ConfirmDecision::probe_key)),
                 "lastDecision": self.last_confirm,
+            },
+            "conflict": {
+                "open": self.conflict.is_some(),
+                "name": self.conflict.as_ref().map(|state| state.name().to_owned()),
+                "undoable": self.conflict.as_ref().map(|state| state.undoable()),
+                "batch": self.conflict.as_ref().map(|state| state.batch),
+                "targetBadges": self.conflict_badges(false),
+                "incomingBadges": self.conflict_badges(true),
+                "replaceLabel": self.conflict.as_ref().map(|state| {
+                    self.catalogs.resolve(
+                        if state.undoable() { "conflict.replace" } else { "conflict.replace_permanent" },
+                        &[],
+                    )
+                }),
+                "cancelLabel": self.conflict.as_ref().map(|state| {
+                    self.catalogs.resolve(
+                        if state.batch { "conflict.cancel_remaining" } else { "conflict.cancel" },
+                        &[],
+                    )
+                }),
+                "decision": self
+                    .conflict
+                    .as_ref()
+                    .and_then(|state| state.resolution.map(ConflictResolution::probe_key)),
+                "lastDecision": self.last_conflict,
             },
             "lastLoad": self.navigation.last_page_observation().map(|observation| {
                 serde_json::json!({
@@ -1337,7 +1419,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// raises the strong confirm here. No entry is deleted without that
     /// confirmation when its medium has no recycle bin.
     fn begin_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.delete_busy || self.undo_busy || self.confirm.is_some() {
+        if self.delete_busy || self.undo_busy || self.confirm.is_some() || self.conflict.is_some() {
             return;
         }
         let targets = self.selected_delete_targets();
@@ -1354,7 +1436,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
     /// to the permanent-delete run; a deny — cancel button, Escape or the
     /// close button — leaves everything untouched.
     fn begin_permanent_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.is_some() || self.delete_busy || self.undo_busy {
+        if self.confirm.is_some() || self.conflict.is_some() || self.delete_busy || self.undo_busy {
             return;
         }
         let targets = self.selected_delete_targets();
@@ -1463,7 +1545,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.confirm.is_some() {
+        if self.confirm.is_some() || self.conflict.is_some() {
             return;
         }
         let count = targets.len();
@@ -1551,6 +1633,121 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         }
     }
 
+    /// Badge probe keys of one side of the open conflict comparison: the
+    /// "newer" and "larger" badges the pure comparison derived.
+    fn conflict_badges(&self, incoming: bool) -> Vec<&'static str> {
+        let Some(state) = &self.conflict else {
+            return Vec::new();
+        };
+        let (target, incoming_card) = dialogs::conflict::conflict_cards(&state.info);
+        let card = if incoming { incoming_card } else { target };
+        let mut badges = Vec::new();
+        if card.newer {
+            badges.push("newer");
+        }
+        if card.larger {
+            badges.push("larger");
+        }
+        badges
+    }
+
+    /// Opens the overwrite-conflict decision dialog for `info` (WND-142).
+    ///
+    /// A dialog that is already open (strong confirm or conflict) keeps the
+    /// page from stacking a second one; the caller re-asks on its next
+    /// conflict. The dialog only decides: the paste wiring consumes the
+    /// resolution through the recorded probe state and its own callback.
+    pub(crate) fn open_conflict_dialog(
+        &mut self,
+        info: &ConflictInfo,
+        batch: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.confirm.is_some() || self.conflict.is_some() {
+            return;
+        }
+        let model = ConflictDialogModel::new(info, batch, |key| self.catalogs.resolve(key, &[]));
+        let page = cx.entity().downgrade();
+        let resolution_page = page.clone();
+        let closed_page = page.clone();
+        let dialog_id = dialogs::conflict::open_conflict_dialog(
+            model,
+            self.palette.clone(),
+            self.fonts.clone(),
+            Rc::new(move |resolution, cx: &mut gpui::App| {
+                // A failed update means the page entity is gone with the
+                // window; there is no state left to record a resolution on.
+                let _ = resolution_page.update(cx, |page, cx| {
+                    page.record_conflict_resolution(resolution, cx)
+                });
+            }),
+            Rc::new(
+                move |id: DialogId, window: &mut gpui::Window, cx: &mut gpui::App| {
+                    let page = closed_page.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = page.update(cx, |page, cx| page.finish_conflict(id, window, cx));
+                    });
+                },
+            ),
+            window,
+            cx,
+        );
+        self.conflict = Some(ConflictState {
+            dialog_id,
+            info: info.clone(),
+            batch,
+            resolution: None,
+        });
+        cx.notify();
+    }
+
+    /// Records the resolution the conflict dialog returned and exposes it
+    /// to probes. The dialog stays open until the library closes it.
+    fn record_conflict_resolution(
+        &mut self,
+        resolution: ConflictResolution,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(state) = &mut self.conflict {
+            state.resolution = Some(resolution);
+        }
+        self.last_conflict = Some(resolution.probe_key());
+        cx.notify();
+    }
+
+    /// Marks the conflict dialog closed: the state clears and focus returns
+    /// to the page. A close path that never resolved (close icon, backdrop)
+    /// records the same safe cancel as the cancel button, so no opening
+    /// leaves a stale resolution behind for the paste wiring to consume.
+    fn finish_conflict(
+        &mut self,
+        dialog_id: DialogId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A deferred close from an earlier opening must not clear the state
+        // of a newer conflict dialog.
+        if self
+            .conflict
+            .as_ref()
+            .is_some_and(|state| state.dialog_id == dialog_id)
+            && let Some(state) = self.conflict.take()
+        {
+            if state.resolution.is_none() {
+                self.last_conflict = Some(
+                    ConflictResolution {
+                        choice: ConflictChoice::Cancel,
+                        apply_to_all: false,
+                    }
+                    .probe_key(),
+                );
+            }
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
     /// Rolls the newest undoable operation back through the use case.
     ///
     /// The rollback runs on the background executor (ADR-0007); the outcome
@@ -1559,7 +1756,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         // While the strong confirm is open an undo must not race the pending
         // decision: a rollback under an open gate could resurrect an entry
         // the confirm is about to purge permanently.
-        if self.undo_busy || self.delete_busy || self.confirm.is_some() {
+        if self.undo_busy || self.delete_busy || self.confirm.is_some() || self.conflict.is_some() {
             return;
         }
         self.op_error = None;
