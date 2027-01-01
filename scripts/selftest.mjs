@@ -128,6 +128,7 @@ import {
   scaledBaselinePath,
 } from '../tools/winds-probe/ui-smoke.mjs';
 import { compareImages, decodePng, diffImage, encodePng } from './lib/pixel-compare.mjs';
+import { insert_long_path_aware, inspect_manifest } from './manifest-longpath.mjs';
 
 let passed = 0;
 const failures = [];
@@ -1852,6 +1853,58 @@ check(
       authorizationDecision({ auth: { ...valid, expiresAt: '2026-12-28T12:00:00Z' }, ticket: 'WND-90', nowMs: now }).ok === false &&
       authorizationDecision({ auth: { ticket: 'WND-90', expiresAt: 'bad' }, ticket: 'WND-90', nowMs: now }).ok === false;
   })()
+);
+
+// --- manifest-longpath helpers (WND-120) -------------------------------------
+const GPUI_MANIFEST = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">
+      <dpiAware>true/pm</dpiAware>
+      <dpiAwareness>PerMonitorV2</dpiAwareness>
+      <heapType>SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
+</assembly>`;
+check(
+  'manifest: inspect flags the gpui settings and no longPathAware yet',
+  (() => {
+    const flags = inspect_manifest(GPUI_MANIFEST);
+    return flags.hasPerMonitorV2 && flags.hasSegmentHeap && flags.hasWindowsSettings && !flags.hasLongPathAware;
+  })()
+);
+check(
+  'manifest: insert adds the element once inside windowsSettings',
+  (() => {
+    const merged = insert_long_path_aware(GPUI_MANIFEST);
+    if (!merged.changed) return false;
+    const count = (merged.xml.match(/<longPathAware/g) || []).length;
+    const flags = inspect_manifest(merged.xml);
+    return (
+      count === 1 &&
+      flags.hasLongPathAware &&
+      flags.hasPerMonitorV2 &&
+      flags.hasSegmentHeap &&
+      merged.xml.indexOf('longPathAware') > merged.xml.indexOf('<windowsSettings')
+    );
+  })()
+);
+check(
+  'manifest: insert is idempotent on an already-patched manifest',
+  (() => {
+    const first = insert_long_path_aware(GPUI_MANIFEST).xml;
+    const second = insert_long_path_aware(first);
+    return !second.changed && second.xml === first;
+  })()
+);
+check(
+  'manifest: insert without a windowsSettings block fails closed',
+  insert_long_path_aware('<assembly></assembly>').xml === null
+);
+check(
+  'manifest: a false longPathAware value does not satisfy inspection',
+  inspect_manifest('<windowsSettings><longPathAware>false</longPathAware></windowsSettings>')
+    .hasLongPathAware === false
 );
 
 // --- rule coverage (reverse completeness) -----------------------------------

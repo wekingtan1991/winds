@@ -27,7 +27,8 @@
 - `selftest.mjs`：脚本自检，覆盖各 lint 引擎、文案校验引擎、secret-scan 引擎（含路径、提交元数据、额外身份与 PNG 元数据检测）、帧计时判定引擎、性能层判定引擎、像素比对引擎、git 钩子纯逻辑、worktree 助手纯逻辑、守门纯引擎与 verify 映射，并保证每条 lint 规则、文案校验规则至少被一个用例覆盖、每条 secret 规则至少有一个正例。
 - `module-cycles.mjs`：检查各 crate 顶层模块之间的依赖环，发现环时退出码 1；`verify.mjs` 把 `src-gpui/`、`crates/` 下文件及本脚本映射到该检查。
 - `dev-hold.mjs`：`on [原因] | off | status`，开关 `.scratch/dev-hold`；存在时暂停 dev-watch 重建。
-- `dev-watch.mjs`：监听 `crates/`、`src-gpui/`、`Cargo.toml` 的变更并运行 `cargo build -p winds`；`start.bat` 调用它。
+- `dev-watch.mjs`：监听 `crates/`、`src-gpui/`、`Cargo.toml` 的变更并运行 `cargo build -p winds`；构建成功后调用 `manifest-longpath.mjs` 合并清单（失败只告警不中断重建）；`start.bat` 调用它。
+- `manifest-longpath.mjs`：链接后把 `<longPathAware>true</longPathAware>` 合入目标 exe 的 `RT_MANIFEST` 资源 #1（定位 Windows Kits 最新版 `mt.exe`，保留既有 PerMonitorV2 与 SegmentHeap，重抽取自检，幂等）；`--check` 只校验不写。缺显式目标时默认取 `CARGO_TARGET_DIR`（缺省仓库 `target/`）下 `debug/winds.exe`。`dev-watch` 每次构建成功后调用；纯函数（`inspect_manifest` / `insert_long_path_aware` / `find_mt_exe`）供 `selftest.mjs` 覆盖。
 - `stage-part.mjs`：列出某文件未暂存的各 hunk，可选暂存指定块（不改工作区）。
 - `worktree.mjs`：单票工作树助手。`add <票号> <短名>` 在主仓库的兄弟目录 `winds-worktrees/<票号>` 基于最新 `origin/main` 建工作树与分支 `<票号>-<短名>`（分支或目录已存在即停下，不覆盖），建 `.scratch/`，最后打印该工作树使用的 `CARGO_TARGET_DIR` 与 `WINDS_TEST_ID`，并列出主工作树里未归类的忽略文件供复查；`remove <票号>` 在工作树无未提交改动且该分支的 PR 已合入（以 PR 状态为准）后移除工作树、本地分支与独立 target。target 根目录依次取环境变量 `WINDS_PARALLEL_TARGET_ROOT`、`%LOCALAPPDATA%\Winds\parallel-gate\config.json` 的 `targetRoot`、该目录下的 `targets\`；机器路径不写进仓库。
 - `lib/worktree.mjs`：worktree 助手的纯逻辑（参数、路径推导、播种白名单、忽略文件分类、删除前校验）；无 I/O。

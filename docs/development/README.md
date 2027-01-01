@@ -38,6 +38,7 @@
 | `node scripts/workflow-lint.mjs [<文件…>]` | 检查 workflow 文件：不做 YAML 解析，只查推送后 GitHub 才报错的写法与未固定 SHA 的 action；无参数时检查全部 workflow |
 | `node scripts/secret-scan.mjs [<文件…>]`、`--staged`、`--diff <范围>`、`--history`、`--message <文件>` | 敏感信息扫描；无参数时扫描全部已跟踪文件与未忽略文件的文件名和内容，`--staged` 扫暂存区内容与路径，`--diff` 扫区间内提交新增的行与涉及路径，`--history` 遍历所有引用可达提交的元数据、历史路径与去重后的 blob（仅本地按需运行），`--message` 只扫提交说明内容（供 `commit-msg` 钩子）；额外身份字面量见下方说明 |
 | `node scripts/module-cycles.mjs` | 检查 crate 顶层模块之间的依赖环 |
+| `node scripts/manifest-longpath.mjs [<exe>]`、`--check [<exe>]` | 把 `longPathAware` 合入目标 exe 内嵌清单（保留 PerMonitorV2 与 SegmentHeap，含自检）；`--check` 只校验；`dev-watch` 构建成功后自动执行，语义边界见[路径与标识](../architecture/core/paths.md) |
 | `start.bat` | 启动 dev-watch 的自动重建循环 |
 | `node scripts/dev-hold.mjs on [原因]`、`off`、`status` | 暂停、恢复或查看自动重建 |
 | `node scripts/stage-part.mjs <文件>` | 列出或暂存单个文件的部分 hunk，不改工作区 |
