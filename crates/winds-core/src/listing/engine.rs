@@ -3,6 +3,12 @@
 //! The engine owns a `PathEngine` plus active snapshots keyed by directory target. It
 //! returns only `PageResponse` values through `DirectoryEnumerator`; snapshot
 //! storage and per-entry sort keys stay private to `winds-core`.
+//!
+//! Lock discipline: the sort and the row building of a large resort or
+//! refresh run outside the store lock. The lock keeps request validation,
+//! bounded state extraction (row copies, previous-entry snapshots), map
+//! replacement, and page slicing, so sorting never extends the critical
+//! section that target resolution waits on.
 
 use std::collections::HashMap;
 use std::io;
@@ -54,6 +60,8 @@ pub struct ListingEngine {
     store: Mutex<SnapshotStore>,
     #[cfg(test)]
     read_hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    sort_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for ListingEngine {
@@ -71,6 +79,8 @@ impl ListingEngine {
             store: Mutex::new(SnapshotStore::default()),
             #[cfg(test)]
             read_hook: None,
+            #[cfg(test)]
+            sort_hook: None,
         }
     }
 
@@ -148,17 +158,87 @@ impl ListingEngine {
     ///
     /// An existing active snapshot keeps its sort intent; without one the
     /// default sort intent is used. The previous snapshot is invalidated.
+    /// Rebuilding and sorting the replacement rows happen outside the store
+    /// lock; only the previous-entry extraction and the final map replacement
+    /// hold it. The retained intent and the diff baseline are read when
+    /// preparation starts: a resort that commits between preparation and
+    /// installation is superseded, and its intent reapplies on the next
+    /// resort request.
     pub fn refresh(&self, target: &DirTarget) -> Result<RefreshReport, ListingError> {
         let resolved = self.resolve_target(target)?;
         let stable_capable = identity::supports_stable_ids(resolved.root_kind());
         let raw_entries = self.read_entries(&resolved, stable_capable)?;
+        let all_stable = stable_capable && raw_entries.iter().all(|entry| entry.identity.is_some());
+
+        // One short lock copies the previous entries for the diff and grabs
+        // the degraded-identifier generation; everything below runs unlocked.
+        let (previous, generation) = {
+            let mut store = self.lock_store();
+            let previous = store
+                .active
+                .get(target)
+                .and_then(|id| store.snapshots.get(id))
+                .map(|snapshot| {
+                    let entries = snapshot
+                        .rows
+                        .iter()
+                        .map(|row| (row.entry.id.token().to_owned(), row.entry.clone()))
+                        .collect::<HashMap<_, _>>();
+                    (snapshot.sort, snapshot.filter, entries)
+                });
+            let generation = store.allocate_generation(all_stable);
+            (previous, generation)
+        };
+        let (sort, filter, mut old_entries) = match previous {
+            Some((sort, filter, entries)) => (sort, filter, entries),
+            None => (DEFAULT_SORT, FilterIntent::None, HashMap::new()),
+        };
+
+        let (id_stability, rows) = build_rows(
+            resolved.root_id(),
+            raw_entries,
+            all_stable,
+            generation,
+            sort,
+        );
+
+        let mut added = 0u64;
+        let mut updated = 0u64;
+        for row in &rows {
+            match old_entries.remove(row.entry.id.token()) {
+                Some(old_entry) if old_entry != row.entry => updated += 1,
+                Some(_) => {}
+                None => added += 1,
+            }
+        }
+        let removed = old_entries.len() as u64;
+        let total = rows.len() as u64;
+
         let mut store = self.lock_store();
-        Ok(store.commit_refresh(target, resolved, raw_entries, stable_capable))
+        let id = store.allocate_id();
+        store.replace_snapshot(Snapshot {
+            id,
+            target: target.clone(),
+            sort,
+            filter,
+            id_stability,
+            resolved,
+            rows,
+        });
+        Ok(RefreshReport {
+            snapshot: id,
+            total,
+            added,
+            removed,
+            updated,
+            id_stability,
+        })
     }
 
     /// Resolves `target` while holding the store and path locks in the
     /// established `store` then `paths` order; both guards drop before any
-    /// directory IO starts so address resolution is never blocked by reads.
+    /// directory IO starts, and resort sorts run with the store lock
+    /// released, so resolution is never blocked by reads or sorting.
     pub(crate) fn resolve_target(&self, target: &DirTarget) -> Result<ResolvedPath, ListingError> {
         let store = self.lock_store();
         let paths = self.lock_paths();
@@ -179,6 +259,69 @@ impl ListingEngine {
         Ok(entries)
     }
 
+    /// Serves a snapshot-paged request, resorting the snapshot rows outside
+    /// the store lock when the requested sort intent differs.
+    ///
+    /// Phase one validates the request and copies the rows under the lock;
+    /// phase two sorts the copy with the lock released; phase three swaps
+    /// the sorted rows back atomically. A snapshot replaced by a concurrent
+    /// refresh is gone in phase three, and the request degrades to the
+    /// invalid-snapshot response like any other stale snapshot.
+    fn resort_page(
+        &self,
+        request: &PageRequest,
+        snapshot_id: SnapshotId,
+    ) -> Result<PageResponse, ListingError> {
+        let (effective_sort, mut rows) = {
+            let store = self.lock_store();
+            let Some(snapshot) = store
+                .snapshots
+                .get(&snapshot_id)
+                .filter(|snapshot| snapshot.target == request.target)
+            else {
+                return store.invalid_snapshot_page(snapshot_id, &request.target);
+            };
+            if snapshot.filter != request.filter {
+                return store.invalid_snapshot_page(snapshot_id, &request.target);
+            }
+            let effective_sort = request.sort.unwrap_or(snapshot.sort);
+            if effective_sort == snapshot.sort {
+                return slice_snapshot(snapshot, request.start, request.page_size);
+            }
+            (effective_sort, snapshot.rows.clone())
+        };
+
+        // The store lock is released above; a large resort must not block
+        // concurrent target resolution or page requests.
+        #[cfg(test)]
+        if let Some(hook) = self.sort_hook.as_ref() {
+            hook();
+        }
+        sort_rows(&mut rows, effective_sort);
+
+        let mut store = self.lock_store();
+        let Some(mut snapshot) = store.snapshots.remove(&snapshot_id) else {
+            return store.invalid_snapshot_page(snapshot_id, &request.target);
+        };
+        let old_id = snapshot.id;
+        let target = snapshot.target.clone();
+        let new_id = store.allocate_id();
+        snapshot.id = new_id;
+        snapshot.sort = effective_sort;
+        snapshot.rows = rows;
+        store.snapshots.insert(new_id, snapshot);
+        if let Some(active) = store.active.get_mut(&target)
+            && *active == old_id
+        {
+            *active = new_id;
+        }
+        let resorted = store
+            .snapshots
+            .get(&new_id)
+            .ok_or_else(internal_listing_error)?;
+        slice_snapshot(resorted, request.start, request.page_size)
+    }
+
     fn lock_paths(&self) -> MutexGuard<'_, PathEngine> {
         self.paths.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -195,6 +338,11 @@ impl ListingEngine {
     fn set_read_hook(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
         self.read_hook = Some(hook);
     }
+
+    #[cfg(test)]
+    fn set_sort_hook(&mut self, hook: Arc<dyn Fn() + Send + Sync>) {
+        self.sort_hook = Some(hook);
+    }
 }
 
 impl DirectoryEnumerator for ListingEngine {
@@ -203,47 +351,39 @@ impl DirectoryEnumerator for ListingEngine {
         let FilterIntent::None = request.filter;
 
         if let Some(snapshot_id) = request.snapshot {
-            let mut store = self.lock_store();
-            let Some(snapshot) = store
-                .snapshots
-                .get(&snapshot_id)
-                .filter(|snapshot| snapshot.target == request.target)
-            else {
-                return store.invalid_snapshot_page(snapshot_id, &request.target);
-            };
-            let snapshot_sort = snapshot.sort;
-            let snapshot_filter = snapshot.filter;
-            if snapshot_filter != request.filter {
-                return store.invalid_snapshot_page(snapshot_id, &request.target);
-            }
-            let effective_sort = request.sort.unwrap_or(snapshot_sort);
-            if effective_sort != snapshot_sort {
-                let new_id = store.resort_snapshot(snapshot_id, effective_sort)?;
-                let resorted = store
-                    .snapshots
-                    .get(&new_id)
-                    .ok_or_else(internal_listing_error)?;
-                return slice_snapshot(resorted, request.start, request.page_size);
-            }
-            return slice_snapshot(snapshot, request.start, request.page_size);
+            return self.resort_page(request, snapshot_id);
         }
 
         let sort = request.sort.unwrap_or(DEFAULT_SORT);
         let resolved = self.resolve_target(&request.target)?;
         let stable_capable = identity::supports_stable_ids(resolved.root_kind());
         let raw_entries = self.read_entries(&resolved, stable_capable)?;
-        let mut store = self.lock_store();
-        let snapshot_id = store.commit_fresh(
-            &request.target,
-            resolved,
+        let all_stable = stable_capable && raw_entries.iter().all(|entry| entry.identity.is_some());
+        let generation = {
+            let mut store = self.lock_store();
+            store.allocate_generation(all_stable)
+        };
+        let (id_stability, rows) = build_rows(
+            resolved.root_id(),
             raw_entries,
-            stable_capable,
+            all_stable,
+            generation,
             sort,
-            request.filter,
         );
+        let mut store = self.lock_store();
+        let id = store.allocate_id();
+        store.replace_snapshot(Snapshot {
+            id,
+            target: request.target.clone(),
+            sort,
+            filter: request.filter,
+            id_stability,
+            resolved,
+            rows,
+        });
         let snapshot = store
             .snapshots
-            .get(&snapshot_id)
+            .get(&id)
             .ok_or_else(internal_listing_error)?;
         slice_snapshot(snapshot, request.start, request.page_size)
     }
@@ -259,6 +399,9 @@ struct Snapshot {
     rows: Vec<SnapshotRow>,
 }
 
+/// One snapshot row; `Clone` lets a resort copy the rows under the store
+/// lock and sort the copy outside it.
+#[derive(Clone)]
 struct SnapshotRow {
     entry: FileEntry,
     sort_key: SortKey,
@@ -292,128 +435,6 @@ impl SnapshotStore {
             .unwrap_or(EntryIdStability::ReissuedOnRefresh);
         let cursor = PageCursor::new(snapshot_id, 0, 0, 0, false);
         PageResponse::new(Vec::new(), cursor, stability)
-    }
-
-    fn commit_fresh(
-        &mut self,
-        target: &DirTarget,
-        resolved: ResolvedPath,
-        raw_entries: Vec<RawEntry>,
-        stable_capable: bool,
-        sort: SortIntent,
-        filter: FilterIntent,
-    ) -> SnapshotId {
-        let (id_stability, rows) =
-            self.build_rows(resolved.root_id(), raw_entries, stable_capable, sort);
-        let id = self.allocate_id();
-        self.replace_snapshot(Snapshot {
-            id,
-            target: target.clone(),
-            sort,
-            filter,
-            id_stability,
-            resolved,
-            rows,
-        });
-        id
-    }
-
-    fn resort_snapshot(
-        &mut self,
-        snapshot_id: SnapshotId,
-        new_sort: SortIntent,
-    ) -> Result<SnapshotId, ListingError> {
-        let Some(mut snapshot) = self.snapshots.remove(&snapshot_id) else {
-            return Err(internal_listing_error());
-        };
-        let old_id = snapshot.id;
-        let target = snapshot.target.clone();
-        sort_rows(&mut snapshot.rows, new_sort);
-        let new_id = self.allocate_id();
-        snapshot.id = new_id;
-        snapshot.sort = new_sort;
-        self.snapshots.insert(new_id, snapshot);
-        if let Some(active) = self.active.get_mut(&target)
-            && *active == old_id
-        {
-            *active = new_id;
-        }
-        Ok(new_id)
-    }
-
-    fn commit_refresh(
-        &mut self,
-        target: &DirTarget,
-        resolved: ResolvedPath,
-        raw_entries: Vec<RawEntry>,
-        stable_capable: bool,
-    ) -> RefreshReport {
-        let previous = self.active.get(target).and_then(|id| {
-            self.snapshots.get(id).map(|snapshot| {
-                let entries = snapshot
-                    .rows
-                    .iter()
-                    .map(|row| (row.entry.id.token().to_owned(), row.entry.clone()))
-                    .collect::<HashMap<_, _>>();
-                (snapshot.sort, snapshot.filter, entries)
-            })
-        });
-        let (sort, filter, mut old_entries) = match previous {
-            Some((sort, filter, entries)) => (sort, filter, entries),
-            None => (DEFAULT_SORT, FilterIntent::None, HashMap::new()),
-        };
-
-        let (id_stability, rows) =
-            self.build_rows(resolved.root_id(), raw_entries, stable_capable, sort);
-
-        let mut added = 0u64;
-        let mut updated = 0u64;
-        for row in &rows {
-            match old_entries.remove(row.entry.id.token()) {
-                Some(old_entry) if old_entry != row.entry => updated += 1,
-                Some(_) => {}
-                None => added += 1,
-            }
-        }
-        let removed = old_entries.len() as u64;
-        let total = rows.len() as u64;
-        let id = self.allocate_id();
-        self.replace_snapshot(Snapshot {
-            id,
-            target: target.clone(),
-            sort,
-            filter,
-            id_stability,
-            resolved,
-            rows,
-        });
-        RefreshReport {
-            snapshot: id,
-            total,
-            added,
-            removed,
-            updated,
-            id_stability,
-        }
-    }
-
-    fn build_rows(
-        &mut self,
-        root_id: &RootId,
-        raw_entries: Vec<RawEntry>,
-        stable_capable: bool,
-        sort: SortIntent,
-    ) -> (EntryIdStability, Vec<SnapshotRow>) {
-        let all_stable = stable_capable && raw_entries.iter().all(|entry| entry.identity.is_some());
-        let id_stability = if all_stable {
-            EntryIdStability::Stable
-        } else {
-            EntryIdStability::ReissuedOnRefresh
-        };
-        let generation = self.allocate_generation(all_stable);
-        let mut rows = build_snapshot_rows(root_id, raw_entries, all_stable, generation);
-        sort_rows(&mut rows, sort);
-        (id_stability, rows)
     }
 
     fn allocate_generation(&mut self, all_stable: bool) -> u64 {
@@ -595,6 +616,26 @@ fn classify_metadata(metadata: &std::fs::Metadata) -> (EntryKind, EntryAttribute
     (kind, attributes)
 }
 
+/// Builds the sorted snapshot rows for raw enumeration results outside any
+/// lock. Callers read `all_stable` from the raw entries themselves and take
+/// `generation` from a short store interaction before this call.
+fn build_rows(
+    root_id: &RootId,
+    raw_entries: Vec<RawEntry>,
+    all_stable: bool,
+    generation: u64,
+    sort: SortIntent,
+) -> (EntryIdStability, Vec<SnapshotRow>) {
+    let id_stability = if all_stable {
+        EntryIdStability::Stable
+    } else {
+        EntryIdStability::ReissuedOnRefresh
+    };
+    let mut rows = build_snapshot_rows(root_id, raw_entries, all_stable, generation);
+    sort_rows(&mut rows, sort);
+    (id_stability, rows)
+}
+
 fn build_snapshot_rows(
     root_id: &RootId,
     raw_entries: Vec<RawEntry>,
@@ -668,7 +709,10 @@ mod tests {
     use tempfile::tempdir;
 
     use super::ListingEngine;
-    use crate::contract::{DirectoryEnumerator, FilterIntent, PageRequest, RootId};
+    use crate::contract::{
+        DirectoryEnumerator, FilterIntent, PageRequest, RootId, SortDirection, SortField,
+        SortIntent,
+    };
 
     #[derive(Default)]
     struct SlowEnumerationGate {
@@ -829,5 +873,72 @@ mod tests {
         assert_eq!(report.added, 0);
         assert_eq!(report.removed, 0);
         assert_eq!(report.updated, 0);
+    }
+
+    #[test]
+    fn resort_sorting_does_not_block_concurrent_target_resolution() {
+        let dir = tempdir().expect("temporary directory");
+        for ordinal in 0..8 {
+            fs::write(dir.path().join(format!("entry-{ordinal:02}.txt")), "x").expect("write file");
+        }
+        let (mut engine, root) = engine_with_root(dir.path());
+        let target = engine.directory_target(&root, "").expect("root target");
+        let initial = engine
+            .list_page(&page_request(&target))
+            .expect("initial snapshot page");
+        assert_eq!(initial.cursor().total, 8);
+
+        let (gate, hook) = SlowEnumerationGate::shared();
+        engine.set_sort_hook(hook);
+        let engine = Arc::new(engine);
+
+        // A different sort intent on the same snapshot cursor triggers a
+        // resort instead of a fresh enumeration.
+        let mut resort_request = page_request(&target);
+        resort_request.snapshot = Some(initial.cursor().snapshot);
+        resort_request.sort = Some(SortIntent {
+            field: SortField::Size,
+            direction: SortDirection::Descending,
+        });
+
+        let resorting = {
+            let engine = Arc::clone(&engine);
+            thread::spawn(move || engine.list_page(&resort_request))
+        };
+        if !gate.wait_until_entered() {
+            gate.release();
+            panic!("the resort reaches the gated sort step");
+        }
+
+        // Target resolution takes the store lock first, so while the resort
+        // sort is parked in the gate outside the lock, resolution must
+        // complete instead of waiting for the sort to finish.
+        let (done_tx, done_rx) = mpsc::channel();
+        let resolving = {
+            let engine = Arc::clone(&engine);
+            let target = target.clone();
+            thread::spawn(move || {
+                let _ = done_tx.send(engine.resolve_target(&target).is_ok());
+            })
+        };
+
+        let resolved_in_time = done_rx.recv_timeout(Duration::from_secs(2));
+        gate.release();
+        let page = resorting
+            .join()
+            .expect("resort thread joins")
+            .expect("resort page succeeds");
+        resolving.join().expect("resolution thread joins");
+        assert!(
+            resolved_in_time.expect("target resolution must not wait for the resort sort"),
+            "target resolution succeeds while the resort sort is in flight"
+        );
+        assert!(page.cursor().snapshot_valid);
+        assert_eq!(page.cursor().total, 8);
+        assert_ne!(
+            page.cursor().snapshot,
+            initial.cursor().snapshot,
+            "a resort issues a new snapshot id"
+        );
     }
 }
