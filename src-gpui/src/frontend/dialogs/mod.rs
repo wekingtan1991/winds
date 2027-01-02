@@ -14,6 +14,10 @@
 //! remaining count, the danger button label carries the count, initial
 //! keyboard focus sits on cancel, the backdrop does not close the dialog,
 //! and the entrance uses the theme's plain fade.
+//!
+//! The operation-summary notice (WND-133) is the informational counterpart:
+//! it reports a zero-success or wholesale failed run, focuses its details
+//! action, and lets the backdrop and Escape close it like the close button.
 
 pub mod conflict;
 
@@ -203,7 +207,149 @@ fn confirm_body(
     body
 }
 
+/// What the user decided inside the operation-summary notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeDecision {
+    /// The user pressed the details button; the caller opens the summary.
+    ViewDetails,
+    /// A dismiss path: close button, Escape or the backdrop.
+    Close,
+}
+
+impl NoticeDecision {
+    /// Stable probe key of the decision.
+    pub fn probe_key(self) -> &'static str {
+        match self {
+            Self::ViewDetails => "viewDetails",
+            Self::Close => "close",
+        }
+    }
+}
+
+/// Everything the operation-summary notice renders, resolved by the caller
+/// so this module stays free of locale concerns.
+pub struct NoticeTexts {
+    /// Dialog title naming the failed run.
+    pub title: String,
+    /// The count line above the reason summary.
+    pub count_line: String,
+    /// One line per distinct failure reason.
+    pub reasons: Vec<String>,
+    /// Label of the details button that opens the summary panel.
+    pub view_details: String,
+    /// Label of the plain close button.
+    pub close: String,
+}
+
+/// Called once with the decision, before the notice closes.
+pub type NoticeDecisionHandler = Rc<dyn Fn(NoticeDecision, &mut App)>;
+
+/// Opens the operation-summary notice on the window's dialog layer.
+///
+/// Unlike the strong confirm this is informational: the backdrop and Escape
+/// close it like the close button, and the initial keyboard focus sits on
+/// the details button. [`NoticeDecision::Close`] covers every dismiss path.
+pub fn open_summary_notice(
+    texts: NoticeTexts,
+    view_focus: FocusHandle,
+    on_decision: NoticeDecisionHandler,
+    on_closed: ClosedHandler,
+    window: &mut Window,
+    cx: &mut App,
+) -> DialogId {
+    let initial_focus = Rc::new(Cell::new(true));
+    let title = SharedString::from(texts.title);
+    let count_line = SharedString::from(texts.count_line);
+    let reasons: Vec<SharedString> = texts.reasons.into_iter().map(SharedString::from).collect();
+    let view_label = SharedString::from(texts.view_details);
+    let close_label = SharedString::from(texts.close);
+    let builder_view_focus = view_focus.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if initial_focus.replace(false) {
+            builder_view_focus.focus(window, cx);
+        }
+        let on_ok = Rc::clone(&on_decision);
+        let on_cancel = Rc::clone(&on_decision);
+        let closed = Rc::clone(&on_closed);
+        let closed_view = Rc::clone(&on_closed);
+        let closed_close = Rc::clone(&on_closed);
+        let view_click = Rc::clone(&on_decision);
+        let close_click = Rc::clone(&on_decision);
+        dialog
+            .title(title.clone())
+            .w(px(CONFIRM_WIDTH))
+            .shadow_none()
+            .entrance(DialogEntrance::Fade)
+            .on_ok(move |_, _, cx| {
+                on_ok(NoticeDecision::ViewDetails, cx);
+                true
+            })
+            .on_cancel(move |_, _, cx| {
+                on_cancel(NoticeDecision::Close, cx);
+                true
+            })
+            .on_close(move |_, window, cx| closed(window, cx))
+            .footer(
+                DialogFooter::new()
+                    .child(
+                        Button::new("notice-view")
+                            .label(view_label.clone())
+                            .primary()
+                            .track_focus(&builder_view_focus)
+                            .on_click({
+                                let view = Rc::clone(&view_click);
+                                let closed = Rc::clone(&closed_view);
+                                move |_, window, cx| {
+                                    view(NoticeDecision::ViewDetails, cx);
+                                    closed(window, cx);
+                                    window.close_dialog(cx);
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("notice-close")
+                            .label(close_label.clone())
+                            .on_click({
+                                let close = Rc::clone(&close_click);
+                                let closed = Rc::clone(&closed_close);
+                                move |_, window, cx| {
+                                    close(NoticeDecision::Close, cx);
+                                    closed(window, cx);
+                                    window.close_dialog(cx);
+                                }
+                            }),
+                    ),
+            )
+            .child(notice_body(count_line.clone(), reasons.clone()))
+    })
+}
+
+/// The notice body: the count line and one line per reason.
+fn notice_body(count_line: SharedString, reasons: Vec<SharedString>) -> impl IntoElement {
+    let mut body = div()
+        .id("notice-body")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().id("notice-count").test_support().child(count_line));
+    for (index, reason) in reasons.into_iter().enumerate() {
+        body = body.child(
+            div()
+                .id(("notice-reason", index))
+                .test_support()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(reason),
+        );
+    }
+    body
+}
+
 #[cfg(test)]
 mod confirm_tests;
 #[cfg(test)]
 mod conflict_tests;
+#[cfg(test)]
+mod notice_tests;

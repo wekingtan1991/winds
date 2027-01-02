@@ -484,7 +484,7 @@ pub struct BatchPasteFailure {
 #[derive(Clone, Debug)]
 pub struct BatchPasteReport {
     transferred: Vec<TransferredEntry>,
-    skipped: Vec<EntryName>,
+    skipped: Vec<SkippedEntry>,
     failures: Vec<BatchPasteFailure>,
     cancelled_unprocessed: usize,
     transaction: Transaction,
@@ -495,7 +495,7 @@ impl BatchPasteReport {
     /// canned reports with it.
     pub fn new(
         transferred: Vec<TransferredEntry>,
-        skipped: Vec<EntryName>,
+        skipped: Vec<SkippedEntry>,
         failures: Vec<BatchPasteFailure>,
         cancelled_unprocessed: usize,
         transaction: Transaction,
@@ -514,8 +514,8 @@ impl BatchPasteReport {
         &self.transferred
     }
 
-    /// Returns the destination names of the skipped entries, in source order.
-    pub fn skipped(&self) -> &[EntryName] {
+    /// Returns the entries the collision policy skipped, in source order.
+    pub fn skipped(&self) -> &[SkippedEntry] {
         &self.skipped
     }
 
@@ -973,7 +973,7 @@ impl<'a> FileOperationsEngine<'a> {
         }
         let progress = BatchProgress::new(observer);
         let mut placed: Vec<TransferredEntry> = Vec::new();
-        let mut skipped: Vec<EntryName> = Vec::new();
+        let mut skipped: Vec<SkippedEntry> = Vec::new();
         let mut failures: Vec<BatchPasteFailure> = Vec::new();
         let mut merged_steps: Vec<UndoStep> = Vec::new();
         let mut remembered: Option<CollisionAnswer> = None;
@@ -1020,7 +1020,9 @@ impl<'a> FileOperationsEngine<'a> {
                     placed.push(entry);
                 }
                 Ok(TransferStep::Skipped(entry)) => {
-                    skipped.push(entry.name);
+                    // The skip keeps the source identity so the interface can
+                    // locate the untouched entry in the list.
+                    skipped.push(entry);
                 }
                 Err(OperationsError::Cancelled { .. }) => {
                     return Err(cancelled_error(OPERATION, &dest.absolute));

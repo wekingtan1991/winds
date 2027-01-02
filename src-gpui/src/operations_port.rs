@@ -14,6 +14,7 @@
 //! path-engine lock for the classification alone, so a blocking transfer run
 //! that owns the lock can delay it until the run finishes.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::BackgroundExecutor;
@@ -22,12 +23,12 @@ use winds_app::ports::operations::{
     BatchTransferRequest, CreateEntryRequest, DeleteOutcome, DeleteRequest, EntryMutationOutcome,
     NewEntryKind, OperationsPort, OperationsPortError, UndoRecord, UndoSkipRecord,
 };
-use winds_core::contract::DirTarget;
+use winds_core::contract::{DirTarget, EntryId};
 use winds_core::listing::ListingEngine;
 use winds_core::operations::{
-    BatchPasteReport, CollisionDecision, ConflictInfo, CreatedEntry, DeletedEntry,
-    FileOperationsEngine, MediaKind, MediaProbe, OperationsError, RecycleBinSink, TransferObserver,
-    TransferProgress, TransferRun,
+    BatchPasteFailure, BatchPasteReport, CollisionDecision, ConflictInfo, CreatedEntry,
+    DeletedEntry, FileOperationsEngine, MediaKind, MediaProbe, OperationsError, RecycleBinSink,
+    TransferObserver, TransferProgress, TransferRun,
 };
 use winds_core::paths::PathIntent;
 use winds_core::undo::{
@@ -209,11 +210,13 @@ impl OperationsPort for EngineOperationsPort {
         // an entry that vanished after the copy fails per entry inside the
         // engine's batch report.
         let mut sources = Vec::with_capacity(request.sources.len());
+        let mut view_ids: HashMap<EntryId, EntryId> = HashMap::new();
         for source in &request.sources {
             let target = self
                 .engine
                 .child_entry_target(&source.parent, &source.name)
                 .map_err(|error| OperationsPortError::Core(error.into()))?;
+            view_ids.insert(target.entry_id().clone(), source.entry_id.clone());
             sources.push(target);
         }
         let task_cancel = cancel.clone();
@@ -247,7 +250,28 @@ impl OperationsPort for EngineOperationsPort {
         if result.is_err() && cancel.is_cancelled() {
             Err(OperationsPortError::CancelledBeforeStart)
         } else {
-            result
+            // The engine reports failures with path-derived ids; map them
+            // back to the snapshot ids the view uses to name and locate rows.
+            result.map(|report| {
+                let failures = report
+                    .failures()
+                    .iter()
+                    .map(|failure| BatchPasteFailure {
+                        source: view_ids
+                            .get(&failure.source)
+                            .cloned()
+                            .unwrap_or_else(|| failure.source.clone()),
+                        reason: failure.reason,
+                    })
+                    .collect();
+                BatchPasteReport::new(
+                    report.transferred().to_vec(),
+                    report.skipped().to_vec(),
+                    failures,
+                    report.cancelled_unprocessed(),
+                    report.into_transaction(),
+                )
+            })
         }
     }
 

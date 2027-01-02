@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "type": "behavior",
+      "id": "error-summary-delete-failure-notice",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 300, "y": 130 },
+        { "action": "key", "key": "delete" },
+        { "action": "wait", "ms": 400 },
+        { "action": "wait-loaded", "maxMs": 20000 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "summary": {
+            "present": true,
+            "open": false,
+            "severity": "error",
+            "failed": 1,
+            "notice": { "open": true }
+          }
+        }
+      }
+    },
+    {
+      "type": "behavior",
+      "id": "error-summary-notice-close-keeps-slot",
+      "fixture": "typical-500",
+      "actions": [
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "click", "x": 300, "y": 130 },
+        { "action": "key", "key": "delete" },
+        { "action": "wait", "ms": 400 },
+        { "action": "wait-loaded", "maxMs": 20000 },
+        { "action": "key", "key": "escape" },
+        { "action": "wait", "ms": 200 }
+      ],
+      "expect": {
+        "window": { "active": false, "visible": true },
+        "page": {
+          "summary": {
+            "present": true,
+            "open": false,
+            "reminder": true,
+            "notice": { "open": false, "lastDecision": "close" }
+          }
+        }
+      }
+    }
+  ]
+}

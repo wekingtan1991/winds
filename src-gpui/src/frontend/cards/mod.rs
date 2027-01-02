@@ -10,7 +10,9 @@
 //! they belong to the status-bar summary channel (WND-133). During a modal
 //! dialog the cards stay inside the page tree, so the library's dialog
 //! scrim draws above them and swallows their pointer input without any
-//! extra stacking token.
+//! extra stacking token. [`render_card_group`] also accepts an `extra_top`
+//! element: the partial-success reminder card stacks in the same column
+//! above the live cards so the two overlays never overlap physically.
 //!
 //! Design rules come from `docs/design/file-operations-ui.md`: 360px cards
 //! with an 8px gap, 12px margins to the right edge and the status bar, a
@@ -674,8 +676,11 @@ fn card_alpha(card: &OperationCard, now: Instant, reduce_motion: bool) -> f32 {
 /// Renders the whole overlay: the stacked visible cards plus the fold bar
 /// when cards hide behind it. `bottom` is the clearance from the window
 /// bottom edge; callers add the status bar height so the stack never
-/// covers the bar. `None` when the group is empty or the status bar
-/// collapsed it.
+/// covers the bar. `extra_top` mounts one more child above every card —
+/// the operation-summary reminder card (WND-133) keeps its physical place
+/// at the head of the same column so the two overlays never overlap.
+/// `None` when the group is empty, the status bar collapsed it, and there
+/// is no extra child.
 #[allow(clippy::too_many_arguments)]
 pub fn render_card_group(
     palette: &Palette,
@@ -692,8 +697,9 @@ pub fn render_card_group(
     on_close: CardHandler,
     on_fold: CardHandler,
     on_hover: CardHoverHandler,
+    extra_top: Option<gpui::AnyElement>,
 ) -> Option<gpui::AnyElement> {
-    if group.is_empty() || group.collapsed() {
+    if (group.is_empty() || group.collapsed()) && extra_top.is_none() {
         return None;
     }
     let mut stack = div()
@@ -704,6 +710,9 @@ pub fn render_card_group(
         .flex()
         .flex_col()
         .gap(px(CARD_GAP));
+    if let Some(extra) = extra_top {
+        stack = stack.child(extra);
+    }
     let hidden = group.hidden_count();
     for card in group.visible_cards() {
         let alpha = card_alpha(card, now, reduce_motion);

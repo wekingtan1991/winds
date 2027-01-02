@@ -4,7 +4,7 @@
 
 ## 当前结构
 
-`src-gpui` 的包名是 `winds`，入口为 `src/main.rs`。主题、列表动画、帧计时探针、产品窗口宿主底座、单窗格三区骨架、分页列表、地址栏导航、行选区与键盘导航、自绘上下文菜单基座、内联重命名/新建、文件操作对话框与右下角操作卡组已落地，其余界面模块随实现票完成。
+`src-gpui` 的包名是 `winds`，入口为 `src/main.rs`。主题、列表动画、帧计时探针、产品窗口宿主底座、单窗格三区骨架、分页列表、地址栏导航、行选区与键盘导航、自绘上下文菜单基座、内联重命名/新建、文件操作对话框、右下角操作卡组与操作汇总槽/详情面板已落地，其余界面模块随实现票完成。
 
 | 路径 | 当前状态 | 计划职责 |
 | --- | --- | --- |
@@ -16,10 +16,10 @@
 | `src/frontend/regions.rs` | 已实现单窗格三区区域渲染、地址栏/面包屑与编辑态、可点击排序列头（指示箭头与无障碍标签）及列表状态文案 | 区域视图与缓存 |
 | `src/frontend/keys.rs` | 已实现 GPUI 按键到 `KeyChord` / 命令意图转换、修饰键归一与 Shift 导航键解析，复用默认键表 | 宿主按键转换与分发 |
 | `src/frontend/tables/` | 已实现基于 `winds-core` 条目行的虚拟化列表、行点击、主题色选区高亮、行内编辑挂载与探针动画 | 文件列表（`uniform_list` 与 delegate） |
-| `src/frontend/pages/` | 已实现 `ProductPage` 分页加载、导航历史、选区与排序控制、行内重命名/新建编辑器、菜单分发与测试控制 | 页面视图与用例协调 |
+| `src/frontend/pages/` | 已实现 `ProductPage` 分页加载、导航历史、选区与排序控制、行内重命名/新建编辑器、菜单分发、操作汇总接线与测试控制 | 页面视图与用例协调 |
 | `src/frontend/menus/` | 已实现自绘上下文菜单基座：组件库 `PopupMenu`、按选区生成基础命令、键盘导航与延迟锚定弹层 | 菜单模型与自绘菜单呈现 |
-| `src/frontend/dialogs/` | 已实现永久删除强确认与覆盖冲突对话框：组件库 `Dialog` 自绘壳、决定回调回传页面与 headless 测试 | 文件操作对话框视图 |
-| `src/frontend/cards/` | 已实现右下角操作卡组：运行中粘贴卡的取消与字节平滑进度条、成功卡 5/10 秒倒计时与悬停/聚焦暂停、超三张折叠条循环与状态栏按钮收放、模态遮罩下不响应指针、减少动画时长归零；部分失败/取消/撤销降级不入卡组，错误汇总面板随 WND-133 完成 | 非模态操作反馈覆盖层 |
+| `src/frontend/dialogs/` | 已实现永久删除强确认、覆盖冲突与零成功告知对话框：组件库 `Dialog` 自绘壳、决定回调回传页面与 headless 测试 | 文件操作对话框视图 |
+| `src/frontend/cards/` | 已实现右下角操作卡组：运行中粘贴卡的取消与字节平滑进度条、成功卡 5/10 秒倒计时与悬停/聚焦暂停、超三张折叠条循环与状态栏按钮收放、模态遮罩下不响应指针、减少动画时长归零；部分失败/取消/撤销降级不入卡组，由状态栏汇总槽与提醒卡承载 | 非模态操作反馈覆盖层 |
 | `src/frontend/test_control/` | 已实现探针参数、时间线、帧事件记录、trace 序列化、隔离实例模拟输入动作、窗口截图与状态快照 | 测试控制钩子 |
 | `src/platform/` | 已实现数据目录布局、隔离目录清理、实例准备（`instance.rs`）与 Windows 单实例锁 | 平台适配与系统集成（叶子模块，不依赖 `frontend` 或 `host`） |
 
@@ -77,7 +77,7 @@
 | 排序与选区 | 点击列头时清空选区并把滚动偏移重置到顶部 | 按 `EntryId` 保持选区并滚动到首个选中项可见 |
 | 内联重命名与新建 | 已用 `InputState` 处理输入法组合期按键与忙碌守卫；失焦尝试提交非空改动，失败恢复原值并暂存草稿，提供非模态「继续编辑」恢复；失败错误在编辑器下方的非交互气泡呈现，过期提交响应按草稿修订号丢弃 | 气泡与输入编辑器的无障碍关联暂以 accessible label 承载（组件库尚无 description 接口），danger 图标暂以色点替代，待图标管线落地后收敛 |
 | 右键菜单内容模型 | `ContextMenuPlan` 已按五类目标（单选文件、单选文件夹、多选开上限两侧、背景目录）生成模型，删除按介质分级（固定盘普通菜单只有删除、Shift 变体追加彻底删除、无回收站介质只有彻底删除），不可用条件置灰；无快捷键角标 | 已接入键位角标规则、打开方式与新建文件子菜单随对应端口落地 |
-| 批量结果与进度界面 | 状态栏显示项目计数与行内/地址错误文本；批量汇总槽、非模态详情面板、分级提醒与自绘进度卡组尚未接线 | 分级提醒、零成功告知框、非模态详情面板与状态栏常驻汇总 |
+| 批量结果与进度界面 | 已落地状态栏汇总槽、非模态详情面板（分组明细、重试失败项、点击行定位）、分级提醒卡、零成功/整体失败告知框与自绘进度卡组；状态栏同时显示项目计数与行内/地址错误文本。汇总槽与卡组同列叠放、提醒卡与卡组同列共存；明细定位只覆盖已加载窗口内的条目 | 跨页定位端口留待后续，其余规则已按设计收敛 |
 
 菜单弹层的实现方式按现行基座继续沿用，不另换手写裸定位容器：
 
@@ -86,6 +86,6 @@
 
 ## 测试与验证
 
-- 界面行为测试使用 gpui-kit 的 headless 测试（`#[gpui_kit::test]`，Windows 已实证可用），最小用例在 `src-gpui/src/frontend/tests.rs`，列头排序与快照游标衔接用例在 `src-gpui/src/frontend/sort_tests.rs`，选区、键盘导航与分页衔接用例在 `src-gpui/src/frontend/selection_tests.rs`，内联编辑器用例在 `src-gpui/src/frontend/pages/inline_edit_tests.rs`，强确认对话框用例在 `src-gpui/src/frontend/dialogs/confirm_tests.rs`；能力边界与限制见测试分层页的测试金字塔一节。headless 平台不读像素，视觉回归走窗口探针的 `behavior` 步骤（真实窗口截图回读、状态断言与像素对照）与[窗口探针](gpui/probe.md)。
+- 界面行为测试使用 gpui-kit 的 headless 测试（`#[gpui_kit::test]`，Windows 已实证可用），最小用例在 `src-gpui/src/frontend/tests.rs`，列头排序与快照游标衔接用例在 `src-gpui/src/frontend/sort_tests.rs`，选区、键盘导航与分页衔接用例在 `src-gpui/src/frontend/selection_tests.rs`，内联编辑器用例在 `src-gpui/src/frontend/pages/inline_edit_tests.rs`，强确认对话框用例在 `src-gpui/src/frontend/dialogs/confirm_tests.rs`，告知对话框用例在 `src-gpui/src/frontend/dialogs/notice_tests.rs`，操作汇总页面用例在 `src-gpui/src/frontend/pages/summary_tests.rs`；能力边界与限制见测试分层页的测试金字塔一节。headless 平台不读像素，视觉回归走窗口探针的 `behavior` 步骤（真实窗口截图回读、状态断言与像素对照）与[窗口探针](gpui/probe.md)。
 - 产品窗口宿主与单窗格三区骨架已接入，数据目录布局、隔离实例入口与帧计时探针步骤文件的说明见 `docs/development/gpui/`。
 - 分层与命令见[测试分层](testing.md)，按改动选择验证范围见根 `AGENTS.md`。

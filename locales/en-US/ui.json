@@ -113,5 +113,21 @@
   "progress.preparing": "Preparing…",
   "progress.fold_overflow": "{folded} more tasks, {running} running",
   "progress.expand": "Expand operation cards",
-  "summary.ops_in_progress": "{count} operations in progress"
+  "summary.ops_in_progress": "{count} operations in progress",
+  "summary.entry_partial": "Some items were not completed ({count} items)",
+  "summary.entry_undo_skipped": "Undo did not restore {count} items",
+  "summary.entry_conflict": "Conflict-renamed ({count} items)",
+  "summary.toggle_expand": "Expand summary",
+  "summary.toggle_collapse": "Collapse summary",
+  "summary.title": "Operation summary",
+  "summary.completed_count": "{count} items completed",
+  "summary.undo_restored_count": "{count} items restored",
+  "summary.failed_section": "Failed items ({count})",
+  "summary.skipped_section": "Skipped items ({count})",
+  "summary.undo_skipped_section": "Items not restored ({count})",
+  "summary.conflict_section": "Conflict renames ({count})",
+  "summary.unknown_entry": "An item",
+  "summary.retry_failed": "Retry failed ({count})",
+  "summary.locate_hint": "Click a detail row to locate it in the list (this panel stays open)",
+  "summary.action.view_details": "View details"
 }
