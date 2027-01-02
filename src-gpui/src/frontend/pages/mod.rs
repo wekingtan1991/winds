@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -48,6 +49,7 @@ use super::menus::{
     self, ContextMenuPlan, DeleteGrade, MenuCommand, MenuTargetKind, OPEN_SELECTION_LIMIT,
 };
 use super::regions::{self, ColumnHeader, HeaderSortState, LIST_CHROME_H, SortHeaderLabels};
+use super::summary;
 use super::tables::{self, ListTypeLabels, RowClickHandler, RowMenuHandler};
 use super::test_control::experience::{ExperienceRecorder, PAGE_FILL, SWITCH};
 use super::theme::{Fonts, Palette, with_alpha_factor};
@@ -384,6 +386,30 @@ pub struct ProductPage<P: DirectoryPort> {
     card_focuses: CardFocusMap,
     /// Focus handle of the status-bar "operations in progress" button.
     ops_button_focus: FocusHandle,
+    /// Terminal state of the last non-clean run (WND-133): the status-bar
+    /// slot shows its one-line verdict and the panel carries the details.
+    summary: Option<summary::OperationSummary>,
+    /// Whether the summary panel is expanded over the list corner.
+    summary_open: bool,
+    /// When the panel opened, driving its entrance animation.
+    summary_opened_at: Option<Instant>,
+    /// Focus handles of the summary slot, the panel container and its actions.
+    summary_focus: FocusHandle,
+    summary_panel_focus: FocusHandle,
+    summary_retry_focus: FocusHandle,
+    summary_close_focus: FocusHandle,
+    /// The brief corner reminder for a partial run: countdown state plus
+    /// its focus handle (hover or focus pauses the countdown).
+    reminder: Option<(summary::ReminderState, FocusHandle)>,
+    /// Whether the reminder card is hovered; the countdown pauses while it
+    /// is or while the card holds keyboard focus.
+    reminder_hovered: bool,
+    /// Whether the operation-summary notice modal is on screen.
+    notice_open: bool,
+    /// Decision recorded while the notice was open.
+    notice_decision: Option<dialogs::NoticeDecision>,
+    /// Probe key of the last notice decision.
+    last_notice: Option<&'static str>,
 }
 
 impl<P: DirectoryPort + 'static> ProductPage<P> {
@@ -489,6 +515,18 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             paste_card: None,
             card_focuses: CardFocusMap::new(),
             ops_button_focus: cx.focus_handle().tab_stop(true),
+            summary: None,
+            summary_open: false,
+            summary_opened_at: None,
+            summary_focus: cx.focus_handle().tab_stop(true),
+            summary_panel_focus: cx.focus_handle(),
+            summary_retry_focus: cx.focus_handle().tab_stop(true),
+            summary_close_focus: cx.focus_handle().tab_stop(true),
+            reminder: None,
+            reminder_hovered: false,
+            notice_open: false,
+            notice_decision: None,
+            last_notice: None,
         }
     }
 
@@ -673,6 +711,373 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         cx.notify();
     }
 
+    /// Drops the terminal operation-summary state a new run supersedes: the
+    /// slot verdict, the expanded panel and the corner reminder leave
+    /// together. Called from every operation's begin path.
+    fn clear_summary_state(&mut self) {
+        self.summary = None;
+        self.summary_open = false;
+        self.summary_opened_at = None;
+        self.reminder = None;
+        self.reminder_hovered = false;
+    }
+
+    /// Installs a run's terminal summary (WND-133): the status-bar slot
+    /// gains its one-line verdict, the corner reminder counts down, and a
+    /// zero-success or wholesale failure also opens the notice modal.
+    fn install_summary(
+        &mut self,
+        summary: summary::OperationSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let opens_notice = summary.opens_notice;
+        self.summary = Some(summary);
+        self.summary_open = false;
+        self.summary_opened_at = None;
+        self.reminder = Some((
+            summary::ReminderState::new(Instant::now()),
+            cx.focus_handle().tab_stop(true),
+        ));
+        self.reminder_hovered = false;
+        if opens_notice {
+            self.open_summary_notice(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the notice modal for the current wholesale failure, resolving
+    /// its texts from the locale catalogs. The decision handler records the
+    /// choice on the page; the closed handler dismisses the modal state and
+    /// applies the details action.
+    fn open_summary_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.notice_open || self.confirm.is_some() || self.conflict.is_some() {
+            return;
+        }
+        let Some(summary) = self.summary.as_ref() else {
+            return;
+        };
+        let mut reasons: Vec<MessageKey> = Vec::new();
+        for row in &summary.failed {
+            if let Some(key) = row.reason
+                && !reasons.contains(&key)
+            {
+                reasons.push(key);
+            }
+        }
+        let texts = dialogs::NoticeTexts {
+            title: self.catalogs.resolve("summary.title", &[]),
+            count_line: summary::slot_text(&self.catalogs, summary),
+            reasons: reasons
+                .iter()
+                .map(|key| self.catalogs.resolve(key.as_str(), &[]))
+                .collect(),
+            view_details: self.catalogs.resolve("summary.action.view_details", &[]),
+            close: self.catalogs.resolve("dialog.close", &[]),
+        };
+        let view_focus = cx.focus_handle().tab_stop(true);
+        let page = cx.entity().downgrade();
+        let decision_page = page.clone();
+        let closed_page = page.clone();
+        dialogs::open_summary_notice(
+            texts,
+            view_focus,
+            Rc::new(
+                move |decision: dialogs::NoticeDecision, cx: &mut gpui::App| {
+                    // A failed update means the page entity is gone with the
+                    // window; there is no state left to record a decision on.
+                    let _ = decision_page
+                        .update(cx, |page, cx| page.record_notice_decision(decision, cx));
+                },
+            ),
+            Rc::new(move |window: &mut gpui::Window, cx: &mut gpui::App| {
+                let page = closed_page.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = page.update(cx, |page, cx| page.finish_notice(window, cx));
+                });
+            }),
+            window,
+            cx,
+        );
+        self.notice_open = true;
+        self.notice_decision = None;
+        cx.notify();
+    }
+
+    /// Records the decision the notice returned and exposes it to probes.
+    fn record_notice_decision(
+        &mut self,
+        decision: dialogs::NoticeDecision,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice_decision = Some(decision);
+        self.last_notice = Some(decision.probe_key());
+        cx.notify();
+    }
+
+    /// Marks the notice closed. A close path that never dispatched a
+    /// decision still counts as the informational close, and the details
+    /// decision expands the summary panel with keyboard focus inside it.
+    fn finish_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.notice_open) {
+            let view_details = self.notice_decision == Some(dialogs::NoticeDecision::ViewDetails);
+            self.notice_decision = None;
+            if view_details && self.summary.is_some() {
+                self.expand_summary_panel(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Expands the summary panel and puts keyboard focus on its first
+    /// action: the retry button when the run offers one, otherwise close.
+    fn expand_summary_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.summary_open = true;
+        self.summary_opened_at = Some(Instant::now());
+        let focus = if self.summary_retry_available() {
+            self.summary_retry_focus.clone()
+        } else {
+            self.summary_close_focus.clone()
+        };
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// Whether the current summary offers a retry action (only failed
+    /// groups with a retry intent do).
+    fn summary_retry_available(&self) -> bool {
+        self.summary
+            .as_ref()
+            .is_some_and(|summary| !summary.failed.is_empty() && summary.retry.is_some())
+    }
+
+    /// Toggles the summary panel from the status-bar slot. Opening puts
+    /// keyboard focus inside the panel; closing returns it to the slot so
+    /// the keyboard path never strands.
+    fn toggle_summary_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.summary_open {
+            self.summary_open = false;
+            self.summary_opened_at = None;
+            window.focus(&self.summary_focus, cx);
+        } else {
+            self.expand_summary_panel(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Closes the summary panel and returns keyboard focus to the slot.
+    fn close_summary_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.summary_open {
+            self.summary_open = false;
+            self.summary_opened_at = None;
+            window.focus(&self.summary_focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether keyboard focus rests on one of the panel's own actions.
+    fn summary_panel_focused(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.summary_retry_focus.contains_focused(window, cx)
+            || self.summary_close_focus.contains_focused(window, cx)
+    }
+
+    /// The failed group's retry action: a delete re-issues the stored
+    /// names with their original irreversibility grade, a paste rebuilds
+    /// the transfer for exactly the failed sources out of the retained
+    /// clipboard. Either way the old summary leaves first so the new run
+    /// installs a fresh verdict.
+    fn on_summary_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(summary) = self.summary.as_ref() else {
+            return;
+        };
+        let Some(retry) = summary.retry.clone() else {
+            return;
+        };
+        self.clear_summary_state();
+        match retry {
+            summary::RetryIntent::Delete {
+                names,
+                allow_permanent,
+            } => {
+                let targets: Vec<DeleteTarget> = names
+                    .into_iter()
+                    .map(|name| DeleteTarget { name })
+                    .collect();
+                self.spawn_delete_run(targets, allow_permanent, window, cx);
+            }
+            summary::RetryIntent::Paste { names, intent } => {
+                let Some(source) = self.clipboard.source().cloned() else {
+                    return;
+                };
+                let sources: Vec<BatchTransferSource> = self
+                    .clipboard
+                    .entries()
+                    .iter()
+                    .filter(|entry| names.iter().any(|name| name == entry.name.as_str()))
+                    .map(|entry| BatchTransferSource {
+                        parent: source.clone(),
+                        entry_id: entry.entry_id.clone(),
+                        name: entry.name.as_str().to_owned(),
+                    })
+                    .collect();
+                if sources.is_empty() {
+                    return;
+                }
+                let request = BatchTransferRequest {
+                    sources,
+                    dest_parent: self.location.target().clone(),
+                    intent,
+                    allow_permanent_overwrite: false,
+                };
+                self.spawn_paste_request(request, window, cx);
+            }
+        }
+    }
+
+    /// A detail row click locates the entry in the list: the row becomes
+    /// the single selection and scrolls into view; the panel stays open and
+    /// keyboard focus never moves into the list (the red line keeps the
+    /// view to the loaded window, so entries outside it stay unlocatable).
+    fn on_summary_row(
+        &mut self,
+        group: usize,
+        row: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(summary) = self.summary.as_ref() else {
+            return;
+        };
+        let target = match group {
+            0 => summary
+                .failed
+                .get(row)
+                .and_then(|entry| entry.entry_id.clone()),
+            1 => summary
+                .skipped
+                .get(row)
+                .and_then(|entry| entry.entry_id.clone()),
+            3 => summary
+                .undo_skipped
+                .get(row)
+                .and_then(|entry| entry.entry_id.clone()),
+            _ => None,
+        };
+        let Some(id) = target else {
+            return;
+        };
+        let Some(page_row) = self.row_of_entry(&id) else {
+            return;
+        };
+        self.selection.select_one(id);
+        self.focused_row = Some(page_row);
+        let row_height = self.palette.row_h;
+        let list_height = (f32::from(window.viewport_size().height) - LIST_CHROME_H).max(0.0);
+        let current_scroll = -f32::from(self.scroll.0.borrow().base_handle.offset().y);
+        let viewport = visible_rows(current_scroll, list_height, row_height, self.window.total());
+        let follow_y = match scroll_follow(page_row, viewport) {
+            ScrollFollow::None => None,
+            ScrollFollow::ScrollUp { target_row } => Some(target_row as f32 * row_height),
+            ScrollFollow::ScrollDown { target_row } => {
+                Some(((target_row + 1) as f32 * row_height - list_height).max(0.0))
+            }
+        };
+        if let Some(follow_y) = follow_y {
+            self.scroll
+                .0
+                .borrow()
+                .base_handle
+                .set_offset(point(px(0.0), px(-follow_y)));
+        }
+        cx.notify();
+    }
+
+    /// The reminder card's details action expands the panel like the slot.
+    fn on_reminder_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.summary_open {
+            self.expand_summary_panel(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Hovering or keyboard focus on the reminder card pauses its
+    /// countdown until both leave.
+    fn on_reminder_active(&mut self, active: &bool, _window: &mut Window, cx: &mut Context<Self>) {
+        self.reminder_hovered = *active;
+        cx.notify();
+    }
+
+    /// Advances the reminder one frame: syncs the keyboard-focus pause,
+    /// starts the exit fade at the deadline, drops the card once the fade
+    /// finished, and reports whether the overlay still needs animation
+    /// frames (the panel entrance shares the same loop).
+    fn pump_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let now = Instant::now();
+        let reduce_motion = cx.reduce_motion();
+        if let Some((state, focus)) = &mut self.reminder {
+            let focused = focus.contains_focused(window, cx);
+            state.set_active(self.reminder_hovered || focused, now);
+            if !state.is_leaving() && state.expired_deadline(now) {
+                state.dismiss(now);
+            }
+        }
+        if self
+            .reminder
+            .as_ref()
+            .is_some_and(|(state, _)| state.expired(now))
+        {
+            self.reminder = None;
+            self.reminder_hovered = false;
+        }
+        let reminder_needs = self
+            .reminder
+            .as_ref()
+            .is_some_and(|(state, _)| state.needs_frames(now, reduce_motion));
+        let entrance_needs = self.summary_opened_at.is_some_and(|opened_at| {
+            !reduce_motion && now.duration_since(opened_at) < summary::SUMMARY_FADE
+        });
+        reminder_needs || entrance_needs
+    }
+
+    /// Operation-summary section of the probe state, locale-independent
+    /// except the resolved slot text the steps also assert against the
+    /// rendered string.
+    fn summary_probe(&self) -> serde_json::Value {
+        let groups = self.summary.as_ref();
+        serde_json::json!({
+            "present": self.summary.is_some(),
+            "open": self.summary_open && self.summary.is_some(),
+            "severity": groups.map(|summary| summary.severity.probe_key()),
+            "text": groups.map(|summary| summary::slot_text(&self.catalogs, summary)),
+            "partialCount": groups.map(|summary| summary.partial_count()),
+            "failed": groups.map(|summary| summary.failed.len()).unwrap_or(0),
+            "skipped": groups.map(|summary| summary.skipped.len()).unwrap_or(0),
+            "conflicts": groups.map(|summary| summary.conflicts.len()).unwrap_or(0),
+            "undoSkipped": groups.map(|summary| summary.undo_skipped.len()).unwrap_or(0),
+            "rows": groups
+                .map(|summary| {
+                    let mut names: Vec<String> = summary
+                        .failed
+                        .iter()
+                        .chain(summary.skipped.iter())
+                        .chain(summary.undo_skipped.iter())
+                        .filter_map(|entry| entry.name.clone())
+                        .collect();
+                    names.extend(summary.conflicts.iter().cloned());
+                    names
+                })
+                .unwrap_or_default(),
+            "reminder": self.reminder.is_some(),
+            "notice": {
+                "open": self.notice_open,
+                "decision": self
+                    .notice_decision
+                    .map(dialogs::NoticeDecision::probe_key),
+                "lastDecision": self.last_notice,
+            },
+        })
+    }
+
     /// Card-group section of the probe state, locale-independent so the
     /// steps assert counts and flags without knowing the UI language.
     fn cards_probe(&self) -> serde_json::Value {
@@ -848,6 +1253,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 "progress": self.paste_progress_snapshot(),
             },
             "cards": self.cards_probe(),
+            "summary": self.summary_probe(),
             "undo": {
                 "last": self.last_undo,
                 "depth": self.ops.undo_depth(),
@@ -1184,6 +1590,16 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 }
                 _ => {}
             }
+            return;
+        }
+        // Tab cycling inside the panel is handled by the presentation root's
+        // focus trap; only Escape needs the page's explicit close path.
+        if self.summary_open
+            && event.keystroke.key.as_str() == "escape"
+            && self.summary_panel_focused(window, cx)
+        {
+            self.close_summary_panel(window, cx);
+            cx.stop_propagation();
             return;
         }
         let modifiers = keys::logical_modifiers(&event.keystroke.modifiers);
@@ -1804,6 +2220,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             return;
         }
         self.op_error = None;
+        self.clear_summary_state();
         self.spawn_delete_run(targets, false, window, cx);
     }
 
@@ -1843,6 +2260,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_summary_state();
         self.delete_busy = true;
         let parent = self.location.target().clone();
         let ops = Rc::clone(&self.ops);
@@ -1883,13 +2301,15 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         let mut deleted = false;
         let mut deleted_count = 0usize;
         let mut any_undoable = false;
-        let mut failure: Option<MessageKey> = None;
+        let mut any_degraded = false;
+        let mut failures: Vec<(String, MessageKey)> = Vec::new();
         for (target, result) in staged.results {
             match result {
                 Ok(record) => {
                     deleted = true;
                     deleted_count += 1;
                     any_undoable |= record.undoable;
+                    any_degraded |= record.degraded;
                     self.last_delete = Some(if record.undoable {
                         "recycled"
                     } else {
@@ -1902,7 +2322,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                     irreversible.push(target);
                 }
                 Err(error) => {
-                    failure.get_or_insert(error.message_key());
+                    failures.push((target.name.clone(), error.message_key()));
                     self.last_delete = Some("failed");
                 }
             }
@@ -1913,14 +2333,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         if deleted {
             self.reload_current_page(window, cx);
         }
-        if let Some(key) = failure {
-            self.op_error = Some(key);
+        if let Some((_, key)) = failures.first() {
+            self.op_error = Some(*key);
         }
         // A clean delete run ends in a success card: undoable after a
         // recycle-bin delete, plain after a confirmed permanent delete.
         // Partial runs and failures stay out of the corner and surface
         // through the status summary instead.
-        let clean_run = deleted && failure.is_none() && irreversible.is_empty();
+        let clean_run = deleted && failures.is_empty() && irreversible.is_empty();
         if !irreversible.is_empty() {
             self.last_delete = Some("gate");
             self.open_delete_confirm(irreversible, window, cx);
@@ -1934,6 +2354,14 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             );
             self.card_focuses
                 .insert(id, cx.focus_handle().tab_stop(true));
+        }
+        if let Some(summary) = summary::OperationSummary::from_delete_run(
+            deleted_count,
+            any_degraded,
+            failures,
+            staged.allow_permanent,
+        ) {
+            self.install_summary(summary, window, cx);
         }
         cx.notify();
     }
@@ -2167,6 +2595,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             return;
         }
         self.op_error = None;
+        self.clear_summary_state();
         self.undo_busy = true;
         let ops = Rc::clone(&self.ops);
         let epoch = self.epoch;
@@ -2199,6 +2628,31 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 } else {
                     self.last_undo = Some("done");
                 }
+                let conflict_names = record
+                    .conflict_renames
+                    .iter()
+                    .map(|rename| rename.name.as_str().to_owned())
+                    .collect();
+                let skipped = record
+                    .skipped
+                    .iter()
+                    .map(|skip| (skip.entry_id.clone(), skip.reason))
+                    .collect();
+                let names = self.known_entry_names();
+                let name_of = |id: &EntryId| {
+                    names
+                        .iter()
+                        .find(|(known, _)| known == id)
+                        .map(|(_, name)| name.clone())
+                };
+                if let Some(summary) = summary::OperationSummary::from_undo(
+                    record.rolled_back.len(),
+                    conflict_names,
+                    skipped,
+                    &name_of,
+                ) {
+                    self.install_summary(summary, window, cx);
+                }
                 self.reload_current_page(window, cx);
             }
             Some(Err(error)) => {
@@ -2228,6 +2682,21 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 }
                 _ => None,
             })
+            .collect()
+    }
+
+    /// Display names the loaded page window and retained clipboard know
+    /// for logical entry ids. Summary detail rows resolve through this table
+    /// so the view never leaves its visible page window.
+    fn known_entry_names(&self) -> Vec<(EntryId, String)> {
+        self.clipboard
+            .entries()
+            .iter()
+            .map(|entry| (entry.entry_id.clone(), entry.name.as_str().to_owned()))
+            .chain(self.window.rows().iter().filter_map(|row| match row {
+                EntryRow::Data(entry) => Some((entry.id.clone(), entry.name.as_str().to_owned())),
+                _ => None,
+            }))
             .collect()
     }
 
@@ -2282,6 +2751,7 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 .iter()
                 .map(|entry| BatchTransferSource {
                     parent: source.clone(),
+                    entry_id: entry.entry_id.clone(),
                     name: entry.name.as_str().to_owned(),
                 })
                 .collect(),
@@ -2289,9 +2759,22 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             intent,
             allow_permanent_overwrite: false,
         };
+        self.clear_summary_state();
+        self.spawn_paste_request(request, window, cx);
+    }
+
+    /// Runs one paste batch on the background executor: creates the progress
+    /// card and cancel token, then hands the request to the transfer port.
+    /// Shared by the normal paste and the summary panel's failed-source retry.
+    fn spawn_paste_request(
+        &mut self,
+        request: BatchTransferRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let cancel = CancelToken::new();
         self.paste_cancel = Some(cancel.clone());
-        let card_kind = match intent {
+        let card_kind = match request.intent {
             PasteIntent::Move => CardKind::PasteMove,
             PasteIntent::Copy => CardKind::PasteCopy,
         };
@@ -2370,6 +2853,35 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 if let Some(failure) = record.failures.first() {
                     self.op_error = Some(failure.1);
                 }
+                // Build the retry intent before paste_finished clears a cut
+                // clipboard; names resolve only from the loaded window and
+                // the retained clipboard.
+                let names = self.known_entry_names();
+                let name_of = |id: &EntryId| {
+                    names
+                        .iter()
+                        .find(|(known, _)| known == id)
+                        .map(|(_, name)| name.clone())
+                };
+                let retry = self.clipboard.source().and_then(|_| {
+                    let retry_names: Vec<String> = record
+                        .failures
+                        .iter()
+                        .filter_map(|(id, _)| name_of(id))
+                        .collect();
+                    (!retry_names.is_empty()).then(|| summary::RetryIntent::Paste {
+                        names: retry_names,
+                        intent: match self.clipboard.intent() {
+                            Some(ClipboardIntent::Cut) => PasteIntent::Move,
+                            _ => PasteIntent::Copy,
+                        },
+                    })
+                });
+                if let Some(summary) =
+                    summary::OperationSummary::from_paste_run(&record, &name_of, retry)
+                {
+                    self.install_summary(summary, window, cx);
+                }
                 self.clipboard.paste_finished(!failures);
                 self.reload_current_page(window, cx);
             }
@@ -2385,6 +2897,11 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                 );
                 self.last_paste = Some(if cancelled { "cancelled" } else { "failed" });
                 self.op_error = Some(error.message_key());
+                self.install_summary(
+                    summary::OperationSummary::whole_run_error(error.message_key(), cancelled),
+                    window,
+                    cx,
+                );
             }
         }
         cx.notify();
@@ -2411,6 +2928,9 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
         self.cards.clear();
         self.paste_card = None;
         self.card_focuses.clear();
+        self.clear_summary_state();
+        self.notice_open = false;
+        self.notice_decision = None;
     }
 
     /// Starts the inline rename editor on the focused or selected row.
@@ -2745,6 +3265,13 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
                         origin: outcome.origin,
                         misses: 0,
                     });
+                    if mutation.degraded {
+                        self.install_summary(
+                            summary::OperationSummary::degraded_mutation(),
+                            window,
+                            cx,
+                        );
+                    }
                     self.reload_current_page(window, cx);
                 }
                 Err(error) => {
@@ -2766,10 +3293,17 @@ impl<P: DirectoryPort + 'static> ProductPage<P> {
             return;
         }
         match outcome.result {
-            Ok(_) => {
+            Ok(mutation) => {
                 self.edit_error = None;
                 self.edit_stash = None;
                 self.last_edit_commit = Some(outcome.origin.probe_key());
+                if mutation.degraded {
+                    self.install_summary(
+                        summary::OperationSummary::degraded_mutation(),
+                        window,
+                        cx,
+                    );
+                }
                 if self.inline_edit.take().is_some() {
                     // The editor was still open: return focus to the list.
                     window.focus(&self.focus, cx);
@@ -3027,6 +3561,7 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
         // The card group keeps one animation frame loop alive only while a
         // card is on screen; once the group empties the loop stops.
         let cards_need_frames = self.pump_cards(window, cx);
+        let summary_need_frames = self.pump_summary(window, cx);
         // The listeners borrow the id by reference; the card handlers hand
         // it over by value, so a thin adapter bridges the two shapes.
         let on_card_cancel: CardHandler = {
@@ -3057,6 +3592,32 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                 listener(&(id, hovered), window, cx)
             })
         };
+        // Build summary handlers before taking immutable borrows of the
+        // reminder and summary state for the overlay elements.
+        let on_reminder_view_listener =
+            cx.listener(|this, _: &gpui::ClickEvent, window, cx| this.on_reminder_view(window, cx));
+        let on_reminder_view: summary::SlotToggleHandler =
+            Rc::new(move |event, window, cx| on_reminder_view_listener(event, window, cx));
+        let on_reminder_active_listener = cx.listener(|this, active: &bool, window, cx| {
+            this.on_reminder_active(active, window, cx)
+        });
+        let on_reminder_active: summary::ReminderActiveHandler =
+            Rc::new(move |active, window, cx| on_reminder_active_listener(&active, window, cx));
+        let extra_top = self.reminder.as_ref().and_then(|(state, focus)| {
+            let summary = self.summary.as_ref()?;
+            Some(summary::render_reminder_card(
+                &self.palette,
+                &self.fonts,
+                summary::slot_text(&self.catalogs, summary),
+                self.catalogs.resolve("summary.action.view_details", &[]),
+                state,
+                Instant::now(),
+                cx.reduce_motion(),
+                focus,
+                on_reminder_view.clone(),
+                on_reminder_active.clone(),
+            ))
+        });
         let cards_overlay = cards::render_card_group(
             &self.palette,
             &self.fonts,
@@ -3072,7 +3633,77 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             on_card_close,
             on_fold_clicked,
             on_card_hover,
+            extra_top,
         );
+        let on_summary_toggle_listener = cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
+            this.toggle_summary_panel(window, cx)
+        });
+        let on_summary_toggle: summary::SlotToggleHandler =
+            Rc::new(move |event, window, cx| on_summary_toggle_listener(event, window, cx));
+        let summary_slot = self.summary.as_ref().map(|summary| {
+            div()
+                .on_mouse_down(MouseButton::Left, |_, _, cx: &mut App| {
+                    cx.stop_propagation()
+                })
+                .child(summary::render_summary_slot(
+                    &self.palette,
+                    &self.fonts,
+                    &self.catalogs,
+                    summary,
+                    self.summary_open,
+                    &self.summary_focus,
+                    on_summary_toggle.clone(),
+                ))
+                .into_any_element()
+        });
+        let summary_panel = if self.summary_open {
+            self.summary.as_ref().map(|summary| {
+                let now = Instant::now();
+                let entrance = self
+                    .summary_opened_at
+                    .map(|opened_at| {
+                        if cx.reduce_motion() {
+                            1.0
+                        } else {
+                            (now.duration_since(opened_at).as_secs_f32()
+                                / summary::SUMMARY_FADE.as_secs_f32())
+                            .min(1.0)
+                        }
+                    })
+                    .unwrap_or(1.0);
+                let on_close_listener =
+                    cx.listener(|this, _: &(), window, cx| this.close_summary_panel(window, cx));
+                let on_close: summary::SummaryHandler =
+                    Rc::new(move |window, cx| on_close_listener(&(), window, cx));
+                let on_retry_listener =
+                    cx.listener(|this, _: &(), window, cx| this.on_summary_retry(window, cx));
+                let on_retry: summary::SummaryHandler =
+                    Rc::new(move |window, cx| on_retry_listener(&(), window, cx));
+                let on_row_listener =
+                    cx.listener(|this, (group, row): &(usize, usize), window, cx| {
+                        this.on_summary_row(*group, *row, window, cx)
+                    });
+                let on_row: summary::SummaryRowHandler = Rc::new(move |group, row, window, cx| {
+                    on_row_listener(&(group, row), window, cx)
+                });
+                summary::render_summary_panel(
+                    &self.palette,
+                    &self.fonts,
+                    &self.catalogs,
+                    summary,
+                    window.viewport_size(),
+                    &self.summary_panel_focus,
+                    &self.summary_retry_focus,
+                    &self.summary_close_focus,
+                    entrance,
+                    on_close,
+                    on_retry,
+                    on_row,
+                )
+            })
+        } else {
+            None
+        };
         let ops_slot = self.render_ops_button(cx);
         let body = div()
             .size_full()
@@ -3097,6 +3728,14 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
             .flex_col()
             .bg(self.palette.canvas)
             .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    if this.summary_open {
+                        this.close_summary_panel(window, cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(Self::on_show_context_menu))
             .on_action(cx.listener(|this, _: &menus::MenuOpenEntry, window, cx| {
                 this.on_menu_command(MenuCommand::OpenEntry, window, cx);
@@ -3156,11 +3795,13 @@ impl<P: DirectoryPort + 'static> Render for ProductPage<P> {
                 &self.fonts,
                 &status,
                 ops_slot,
+                summary_slot,
             ))
             .on_key_down(cx.listener(Self::on_key_down))
             .children(menu_overlay)
-            .children(cards_overlay);
-        if cards_need_frames {
+            .children(cards_overlay)
+            .children(summary_panel);
+        if cards_need_frames || summary_need_frames {
             window.request_animation_frame();
         }
         root
@@ -3203,3 +3844,5 @@ mod inline_edit_tests;
 mod menu_target_tests;
 #[cfg(test)]
 mod paste_tests;
+#[cfg(test)]
+mod summary_tests;

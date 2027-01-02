@@ -113,5 +113,21 @@
   "progress.preparing": "正在准备…",
   "progress.fold_overflow": "还有 {folded} 个任务，{running} 项进行中",
   "progress.expand": "展开操作卡组",
-  "summary.ops_in_progress": "{count} 项操作进行中"
+  "summary.ops_in_progress": "{count} 项操作进行中",
+  "summary.entry_partial": "部分项目未完成（{count} 项）",
+  "summary.entry_undo_skipped": "撤销未完成（{count} 项）",
+  "summary.entry_conflict": "冲突改名（{count} 项）",
+  "summary.toggle_expand": "展开汇总",
+  "summary.toggle_collapse": "收起汇总",
+  "summary.title": "操作汇总",
+  "summary.completed_count": "已完成 {count} 项",
+  "summary.undo_restored_count": "已还原 {count} 项",
+  "summary.failed_section": "失败项目（{count}）",
+  "summary.skipped_section": "已跳过项目（{count}）",
+  "summary.undo_skipped_section": "未还原项目（{count}）",
+  "summary.conflict_section": "冲突改名（{count}）",
+  "summary.unknown_entry": "某个项目",
+  "summary.retry_failed": "重试失败项（{count}）",
+  "summary.locate_hint": "点击明细行可在列表中定位（本面板保持打开）",
+  "summary.action.view_details": "查看详情"
 }

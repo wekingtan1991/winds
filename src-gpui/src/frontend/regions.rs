@@ -391,13 +391,15 @@ pub fn render_list_message(
 }
 
 /// Renders the status bar: a surface-1 strip with the localized item count
-/// and an optional trailing slot — the operations-in-progress button the
-/// card group contributes while a transfer runs.
+/// and optional trailing slots — the operations-in-progress button the card
+/// group contributes while a transfer runs, and the operation-summary slot
+/// (WND-133) that toggles the result panel.
 pub fn render_status_bar(
     palette: &Palette,
     fonts: &Fonts,
     text: &str,
     ops_slot: Option<AnyElement>,
+    summary_slot: Option<AnyElement>,
 ) -> AnyElement {
     let region = with_ui_font(
         div()
@@ -426,7 +428,8 @@ pub fn render_status_bar(
             .child(text.to_owned()),
     )
     .child(div().flex_1().min_w(px(0.0)))
-    .children(ops_slot);
+    .children(ops_slot)
+    .children(summary_slot);
     region.into_any_element()
 }
 

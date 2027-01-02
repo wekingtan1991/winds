@@ -194,13 +194,13 @@ Winds 的单窗格界面由地址区、列表区与状态栏三区组成（见[�
 
 ## 实现挂点与现状
 
-`winds-core` 已提供 `BatchOutcome`、`BatchCompletion`、`BatchUndoState`、`UndoOutcome`、`UndoSkipped::reason()`、`MessageKey` 与 `UserFacingSummary`；`winds-app` 的 `OperationsPort::transfer` 已返回带 `undo_degraded` 的 `TransferOutcome`。字段定义见[数据契约](../architecture/core/contract.md)与[撤销语义](../architecture/core/undo.md)。
+`winds-core` 已提供 `BatchOutcome`、`BatchCompletion`、`BatchUndoState`、`UndoOutcome`、`UndoSkipped::reason()`、`MessageKey` 与 `UserFacingSummary`；`winds-app` 的 `EntryOperations::record` 与 `paste_batch` 已输出带 `undo_degraded` 的 `EntryMutation` 与 `PasteRecord`，`BatchPasteReport.skipped` 保留源身份。字段定义见[数据契约](../architecture/core/contract.md)与[撤销语义](../architecture/core/undo.md)。
 
-当前接线缺口如下，由消费本规范的界面票补齐：
+当前落地现状如下：
 
-- `EntryOperations::record` 丢弃 `UndoScope::push` 返回的 `RecordOutcome::Degraded`，创建与重命名结果尚未携带降级标记。
-- `EngineOperationsPort` 构造的 `TransferOutcome::undo_degraded` 恒为 `false`，单步预算与覆盖暂存区只留接口位。
-- `ProductPage` 状态栏当前显示项目计数、地址错误与行内编辑错误文本，尚无批量汇总槽、详情面板、分级提醒卡与零成功告知框；内联编辑器已实现输入法组合保护与忙碌防重入守卫，但失败错误仍在状态栏显示，且未订阅编辑器失焦提交。列表加载失败已有部分重试挂点，与本页分级提醒和就地气泡的目标设计差异集中登记在 [GPUI 开发](../development/gpui.md) 的差异表。
+- `EntryOperations::record` 把 `UndoScope::push` 的 `RecordOutcome::Degraded` 保留为 `EntryMutation.degraded`；创建与重命名在降级时上送状态栏汇总槽。
+- `EngineOperationsPort::transfer_batch` 已按单步预算与覆盖暂存区计算 `PasteRecord.undo_degraded`；每个失败源按请求携带的快照标识回映射，供汇总行命名、定位与重试。
+- `ProductPage` 已接线状态栏汇总槽、非模态详情面板、分级提醒卡与零成功告知框；内联编辑器已实现输入法组合保护与忙碌防重入守卫，失焦提交失败暂存草稿并提供非模态「继续编辑」入口，失败错误显示在编辑器下方非交互气泡。列表加载失败的重试入口与本页分级提醒和就地气泡的目标设计差异集中登记在 [GPUI 开发](../development/gpui.md) 的差异表。
 
 ## 界面消费约束
 
