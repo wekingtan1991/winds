@@ -27,11 +27,14 @@ use crate::cancellation::CancelToken;
 /// source folder plus the page-row name. Snapshot-issued identifiers cannot
 /// reach the path engine, so the port adapter bridges every source to a
 /// path-derived target before the engine runs (the same bridge the rename
-/// and delete calls use).
+/// and delete calls use). The snapshot identifier travels alongside so the
+/// adapter can map per-entry failures back to the view's logical identity.
 #[derive(Clone, Debug)]
 pub struct BatchTransferSource {
     /// Logical target of the folder holding the source entry.
     pub parent: DirTarget,
+    /// Snapshot-issued identifier of the source entry.
+    pub entry_id: EntryId,
     /// Name of the entry inside that folder.
     pub name: String,
 }

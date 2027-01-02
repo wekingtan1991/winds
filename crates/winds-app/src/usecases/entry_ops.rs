@@ -39,6 +39,10 @@ pub struct EntryMutation {
     pub entry_id: EntryId,
     /// Entry name after the mutation (the fallback suffix on create).
     pub name: EntryName,
+    /// Whether the single-step undo budget refused the transaction
+    /// (ADR-0004「单步上限」): the mutation succeeded but is not undoable,
+    /// so the interface must present it as degraded.
+    pub degraded: bool,
 }
 
 /// Result the use case reports for one batch paste run.
@@ -46,8 +50,9 @@ pub struct EntryMutation {
 pub struct PasteRecord {
     /// Logical identifiers and names of the placed entries, in source order.
     pub transferred: Vec<(EntryId, EntryName)>,
-    /// Destination names of the skipped entries, in source order.
-    pub skipped: Vec<EntryName>,
+    /// Logical identifiers and destination names of the entries the collision
+    /// policy skipped, in source order; the untouched sources stay locatable.
+    pub skipped: Vec<(EntryId, EntryName)>,
     /// Failed sources with their redacted reasons.
     pub failures: Vec<(EntryId, MessageKey)>,
     /// Entries that did not run after a cancel answer; neither failures nor
@@ -304,7 +309,11 @@ impl<P: OperationsPort> EntryOperations<P> {
             .map(|failure| (failure.source.clone(), failure.reason))
             .collect();
         let cancelled_unprocessed = report.cancelled_unprocessed();
-        let skipped = report.skipped().to_vec();
+        let skipped = report
+            .skipped()
+            .iter()
+            .map(|skip| (skip.entry_id().clone(), skip.name().clone()))
+            .collect();
         let transaction = report.into_transaction();
         let (undoable, undo_degraded) = match self
             .scope
@@ -361,18 +370,29 @@ impl<P: OperationsPort> EntryOperations<P> {
 
     /// Pushes the outcome's transaction into the scope and strips the
     /// transaction from what the caller sees.
+    ///
+    /// A transaction the single-step budget refuses is not dropped silently:
+    /// the mutation still happened on disk, so the result carries
+    /// `degraded == true` and the interface must present it as not undoable
+    /// (ADR-0004「单步上限」).
     fn record(&self, outcome: EntryMutationOutcome) -> Result<EntryMutation, OperationsPortError> {
         let EntryMutationOutcome {
             entry_id,
             name,
             transaction,
         } = outcome;
-        let mut scope = self
-            .scope
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        scope.push(transaction);
-        Ok(EntryMutation { entry_id, name })
+        let degraded = matches!(
+            self.scope
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(transaction),
+            RecordOutcome::Degraded
+        );
+        Ok(EntryMutation {
+            entry_id,
+            name,
+            degraded,
+        })
     }
 }
 
@@ -611,6 +631,7 @@ mod tests {
     fn source(name: &str) -> BatchTransferSource {
         BatchTransferSource {
             parent: root_target(),
+            entry_id: root_target().entry_id().clone(),
             name: name.to_owned(),
         }
     }
@@ -821,6 +842,18 @@ mod tests {
         assert!(!record.undoable, "a degraded delete is not undoable");
         assert!(record.degraded, "the degradation surfaces to the app");
         assert_eq!(ops.undo_depth(), 0);
+    }
+
+    #[test]
+    fn a_create_over_the_single_step_budget_reports_degraded() {
+        let (stub, _) = stub();
+        let ops = EntryOperations::new(stub);
+        let parent = root_target();
+        let long_name = "n".repeat(UNDO_STEP_BYTE_LIMIT + 1);
+
+        let mutation = block_on(ops.create_folder(&parent, &long_name)).expect("create commits");
+        assert!(mutation.degraded, "the refusal surfaces with the mutation");
+        assert_eq!(ops.undo_depth(), 0, "the refused transaction stays out");
     }
 
     #[test]
